@@ -1,0 +1,229 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Barotrauma;
+using Barotrauma.Items.Components;
+using Microsoft.Xna.Framework;
+
+namespace EnhancedReactorAI;
+
+internal sealed class FirefighterPreference
+{
+    private const double SuitSearchSeconds = 6;
+    private readonly Dictionary<Hull, Assignment> dispatched = new();
+    private readonly HashSet<(AIObjectiveExtinguishFires Objective, Hull Room)> deferred = new();
+
+    internal void Update(HashSet<Hull> burningRooms, IEnumerable<Character> eligible)
+    {
+        var responders = burningRooms.Count == 0 ? Array.Empty<Character>() : eligible.ToArray();
+        foreach (var (room, assignment) in dispatched.ToArray())
+        {
+            if (!burningRooms.Contains(room))
+            {
+                Stop(assignment.Objective);
+                dispatched.Remove(room);
+            }
+            else if (!responders.Contains(assignment.Responder) || !CanRespond(assignment.Responder, room) ||
+                !OutpostEquipment.HasSuit(assignment.Responder) && !assignment.Objective.CanPrepare)
+            {
+                // One attempt per fire. If the specialist drops out, the normal objectives are still available.
+                Stop(assignment.Objective);
+            }
+        }
+
+        var protectedRooms = responders.Where(npc => npc.CurrentHull is { } room &&
+                burningRooms.Contains(room) && IsProtectedFirefighter(npc, room))
+            .Select(npc => npc.CurrentHull!).ToHashSet();
+
+        Item[]? availableSuits = null;
+        foreach (Hull room in burningRooms)
+        {
+            if (protectedRooms.Contains(room) || dispatched.ContainsKey(room)) { continue; }
+            availableSuits ??= Item.ItemList.Where(OutpostEquipment.IsUsableSuit).ToArray();
+            var selected = responders.Where(npc => CanRespond(npc, room) &&
+                    !dispatched.Values.Any(current => current.Responder == npc &&
+                        !current.Objective.Abandon && !current.Objective.IsCompleted))
+                .Select(npc => (Npc: npc, Equipped: OutpostEquipment.HasSuit(npc)))
+                .Select(candidate => (candidate.Npc, candidate.Equipped,
+                    Suit: candidate.Equipped ? null : FindSuit(candidate.Npc, room, availableSuits)))
+                .Where(candidate => candidate.Equipped || candidate.Suit != null)
+                .OrderByDescending(candidate => candidate.Npc.HasJob("engineer"))
+                .ThenByDescending(candidate => candidate.Equipped)
+                .ThenByDescending(candidate => candidate.Npc.Inventory.FindItemByTag(Tags.FireExtinguisher) is { Condition: > 0 })
+                .ThenBy(candidate => Vector2.DistanceSquared(candidate.Npc.WorldPosition, room.WorldPosition))
+                .FirstOrDefault();
+            if (selected.Npc?.AIController is not HumanAIController ai) { continue; }
+            var manager = ai.ObjectiveManager;
+            var objective = new PreferredFirefighting(selected.Npc, room, manager, selected.Suit);
+            dispatched.Add(room, new Assignment(selected.Npc, objective));
+            manager.AddObjective(objective);
+            manager.SortObjectives();
+        }
+
+        // Give the designated firefighter time to put on the reserved suit before sending unprotected help.
+        foreach (var (room, assignment) in dispatched)
+        {
+            if (assignment.Objective.IsPreparing) { protectedRooms.Add(room); }
+        }
+        UpdateOtherResponders(protectedRooms, responders);
+    }
+
+    internal bool HasFireWork(Character npc) =>
+        dispatched.Values.Any(assignment => assignment.Responder == npc &&
+            !assignment.Objective.Abandon && !assignment.Objective.IsCompleted) ||
+        npc.AIController is HumanAIController ai && HasFireWork(ai.ObjectiveManager);
+
+    internal static bool HasFireWork(AIObjectiveManager manager) =>
+        manager.Objectives.Any(goal => !goal.Abandon && goal.Priority > 0 &&
+            goal is AIObjectiveExtinguishFires or AIObjectiveExtinguishFire);
+
+    internal bool IsSuitReserved(Item suit) => dispatched.Values.Any(current =>
+        !current.Objective.Abandon && !current.Objective.IsCompleted && current.Objective.Suit == suit);
+
+    private Item? FindSuit(Character npc, Hull fireRoom, Item[] suits) =>
+        OutpostEquipment.FindSuits(suits, npc).FirstOrDefault(suit =>
+            OutpostResponse.IsOnStation(suit, fireRoom.Submarine) &&
+            !IsSuitReserved(suit) &&
+            (suit.GetRootInventoryOwner() == npc ||
+                (suit.RootContainer ?? suit).CurrentHull is { } room && room.FireSources.Count == 0 &&
+                Vector2.DistanceSquared(npc.WorldPosition, suit.WorldPosition) <= 700 * 700 &&
+                npc.AIController is HumanAIController ai && !ai.UnreachableHulls.Contains(room)));
+
+    internal void Reset()
+    {
+        foreach (var assignment in dispatched.Values) { Stop(assignment.Objective); }
+        dispatched.Clear();
+        foreach (var (objective, room) in deferred)
+        {
+            if (!room.Removed) { objective.AddTarget(room); }
+        }
+        deferred.Clear();
+    }
+
+    private static void Stop(AIObjective objective)
+    {
+        if (!objective.Abandon && !objective.IsCompleted) { objective.Abandon = true; }
+    }
+
+    private void UpdateOtherResponders(HashSet<Hull> protectedRooms, Character[] responders)
+    {
+        var blocked = new HashSet<(AIObjectiveExtinguishFires Objective, Hull Room)>();
+        if (protectedRooms.Count != 0)
+        {
+            foreach (Character npc in responders)
+            {
+                if (OutpostEquipment.HasSuit(npc) ||
+                    npc.AIController is not HumanAIController ai) { continue; }
+                var manager = ai.ObjectiveManager;
+                var objective = manager.GetObjective<AIObjectiveExtinguishFires>();
+                if (objective == null || manager.IsOrder(objective)) { continue; }
+
+                foreach (Hull room in protectedRooms.Where(room => AIObjectiveExtinguishFires.IsValidTarget(room, npc)))
+                {
+                    var target = (objective, room);
+                    blocked.Add(target);
+                    // Suspend only this fire. Preserve the report so the native loop can pick it up again.
+                    bool reported = objective.ReportedTargets.Remove(room);
+                    bool targeted = objective.Targets.Remove(room);
+                    if (objective.Objectives.Remove(room, out var firefighting))
+                    {
+                        objective.RemoveSubObjective(ref firefighting);
+                        targeted = true;
+                    }
+                    if (reported || targeted)
+                    {
+                        deferred.Add(target);
+                        manager.SortObjectives();
+                    }
+                }
+            }
+        }
+
+        foreach (var target in deferred.Where(target => !blocked.Contains(target)).ToArray())
+        {
+            if (!target.Room.Removed) { target.Objective.AddTarget(target.Room); }
+            deferred.Remove(target);
+        }
+    }
+
+    private static bool IsProtectedFirefighter(Character npc, Hull room)
+    {
+        if (!CanRespond(npc, room) || !OutpostEquipment.HasSuit(npc) || npc.AIController is not HumanAIController ai ||
+            npc.Inventory.FindItemByTag(Tags.FireExtinguisher) is not { Condition: > 0 } item ||
+            !npc.HasEquippedItem(item) || item.GetComponent<RepairTool>() is not { } extinguisher)
+        {
+            return false;
+        }
+        var objective = ai.ObjectiveManager.CurrentObjective;
+        var firefighting = objective is AIObjectiveExtinguishFires loop &&
+            loop.Objectives.TryGetValue(room, out var task) && loop.CurrentSubObjective == task
+            ? task
+            : objective is PreferredFirefighting preferred && preferred.Room == room ? preferred : null;
+        return firefighting is { Abandon: false, IsCompleted: false } &&
+            room.FireSources.Any(fire => !fire.Removed && Math.Abs(npc.WorldPosition.X - fire.WorldPosition.X) < extinguisher.Range) &&
+            npc.CanSeeTarget(room);
+    }
+
+    private static bool CanRespond(Character npc, Hull room) =>
+        npc.CurrentHull?.Submarine == room.Submarine &&
+        npc.HasBothHands &&
+        npc.AIController is HumanAIController ai && !ai.UnreachableHulls.Contains(room) &&
+        AIObjectiveExtinguishFires.IsValidTarget(room, npc);
+
+    private sealed record Assignment(Character Responder, PreferredFirefighting Objective);
+
+    private sealed class PreferredFirefighting(Character responder, Hull room, AIObjectiveManager manager, Item? suit)
+        : AIObjectiveExtinguishFire(responder, room, manager)
+    {
+        private readonly double preparationDeadline = Timing.TotalTimeUnpaused + SuitSearchSeconds;
+        private AIObjectiveGoTo? getSuit;
+        internal Hull Room { get; } = room;
+        internal Item? Suit { get; } = suit;
+        internal bool CanPrepare => Suit is { Removed: false } && Timing.TotalTimeUnpaused < preparationDeadline &&
+            OutpostEquipment.IsUsableSuit(Suit) && OutpostEquipment.IsAvailableTo(Suit, character);
+        internal bool IsPreparing => !Abandon && !IsCompleted && CanPrepare &&
+            !OutpostEquipment.HasSuit(character) && objectiveManager.CurrentObjective == this;
+        public override Identifier Identifier { get; set; } = "enhancedreactorai.preferredfirefighter".ToIdentifier();
+
+        protected override float GetPriority()
+        {
+            float priority = base.GetPriority();
+            if (priority <= 0 || Abandon) { return priority; }
+            return Priority = Math.Max(priority, AIObjectiveManager.EmergencyObjectivePriority - 1);
+        }
+
+        protected override void Act(float deltaTime)
+        {
+            if (OutpostEquipment.HasSuit(character))
+            {
+                getSuit = null;
+                base.Act(deltaTime);
+                return;
+            }
+            if (!CanPrepare || Suit == null)
+            {
+                Abandon = true;
+                return;
+            }
+            if (OutpostEquipment.CanReachItem(character, Suit))
+            {
+                if (!character.Inventory.TryPutItem(Suit, character, new[] { InvSlotType.OuterClothes }))
+                {
+                    Abandon = true;
+                }
+                return;
+            }
+            var target = Suit.RootContainer ?? Suit;
+            if (getSuit?.Target != target)
+            {
+                getSuit = new AIObjectiveGoTo(target, character, objectiveManager, getDivingGearIfNeeded: false)
+                {
+                    AllowGoingOutside = false,
+                    SpeakIfFails = false
+                };
+            }
+            getSuit.TryComplete(deltaTime);
+            if (getSuit.Abandon) { Abandon = true; }
+        }
+    }
+}

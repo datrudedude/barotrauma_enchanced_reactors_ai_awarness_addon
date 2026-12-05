@@ -1,0 +1,14 @@
+/artifacts/
+/DLC/
+/LocalMods/
+/Directory.Build.local.props
+.env
+.env.*
+env.local
+config.vdf
+loginusers.vdf
+ssfn*
+*.maFile
+**/bin/
+**/obj/
+/.vs/

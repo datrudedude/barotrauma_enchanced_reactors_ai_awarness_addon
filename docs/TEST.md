@@ -1,0 +1,43 @@
+# Testing
+
+## Local runs and CI
+
+Install the Windows version of Barotrauma, Enhanced Reactors, and the .NET SDK as described in the [README](../README.md). Run the following command in PowerShell from the repository root.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Test-Mod.ps1
+```
+
+[Test-Mod.ps1](../Test-Mod.ps1) reads paths from explicit arguments, environment variables, or local configuration. `-GameDir` points to the folder containing `DedicatedServer.dll`. `-EnhancedReactorsDir` points to the dependency folder containing `filelist.xml`. The script builds the scenario runner and both addon DLLs, copies the game resources and mod packages to `artifacts/scenarios/<game-version>/`, writes the server configuration, and runs the checks there. Test mods and saves stay in `artifacts`. Subsequent runs update the resource copy. Run tests for a given version sequentially because they share the same directory.
+
+[Prepare-Workshop.ps1](../Prepare-Workshop.ps1) runs these scenarios before checking versions and packaging a release. A manual run of [Workshop CI](../.github/workflows/workshop.yml) runs the scenarios and C# analyzers on Windows. Leave `publish` disabled to get a checked artifact without uploading it. Pushes and pull requests run `actionlint` on the workflow YAML.
+
+## How the simulation works
+
+[Program.cs](../tests/OutpostScenarios/Program.cs) starts a dedicated server, approves and loads the staged C# package, and creates a campaign using the `Dugong` and the seed `reactor-ai-test`. [OutpostScenarios.cs](../tests/OutpostScenarios/OutpostScenarios.cs) verifies that the addon registered its update hook and spawns the characters and items the tests need. Scenarios advance the game in 1/60-second steps and wait for observable results within a time limit. Some checks control the order of operations through the update hook or inspect the NPC's current objective directly.
+
+Each scenario resets reputation before it starts. Cleanup removes temporary characters, items, and fires and gives the game time to update. All scenarios in a run share one round. The fixed seed establishes the starting level, and individual scenarios control additional conditions. For example, priority tests use active spent rods and disable some incidental damage so exposure or fire does not interrupt the behavior under test.
+
+## Coverage
+
+`OutpostScenarios.Run` lists all **32 scenarios** by name. The table summarizes what they check.
+
+| Group | Behavior under test |
+| --- | --- |
+| Outpost supplies | The scenario clears existing supplies from a generated outpost. The plugin adds one suit, one set of tongs, and one crate. The suit has oxygen, the items end up in suitable locations, and further updates leave the stock unchanged. |
+| Shielding and cleanup | A closed crate triggers neither a penalty nor an arrest. An unattended, radioactive spent rod is cleaned up with full gear, with tongs only, or without either item. A full crate remains untouched, and the deconstructor processes the rod. |
+| Witnesses and reputation | Carrying a rod in sight of residents and then dropping it leads to a single incident penalty and an arrest objective. The scenarios also check deaths from rod exposure, deaths from other damage, deaths without an identified carrier, the vanilla reputation cap, and reactor leaks that start before or after an attributable dose. |
+| Submarines and priorities | Crew members and mechanics react to rods carried by hand or with tongs, as well as rods in an open crate. An NPC can move to a neighboring compartment, and shielding ends avoidance. Floor cleanup interrupts routine work, uses available gear, and allows previous work to resume. Firefighting takes priority over both avoidance and cleanup. |
+| Reactor room | Idle NPCs avoid selecting the reactor room as a place to stay. Explicit objectives and scripted `StayInHull` behavior remain available. |
+| Firefighter selection | The scenarios cover an engineer without protection, a suited crew member, and vanilla firefighting when no specialist is available or the rod is shielded. Both settings test that unprotected help is deferred and that the vanilla target is restored. The engineer equips a suit before firefighting and can deal with the rod after the fire. |
+| Moving hazards and merchants | On a submarine and at an outpost, NPCs respond to the engineer's current compartment while the engineer carries a rod. A merchant leaves the hazard and returns to their original order. At both locations, another NPC can clean up when engineers and mechanics are unavailable. |
+| Airlocks | The scenarios remove the options for disposal inside the outpost. The engineer releases the rod through an airlock without a suit or switches from a standard suit to a reinforced one before pickup. The checks confirm the rod is outside, the engineer stays inside the outpost, and the outer hatch closes. |
+
+## Reading the results
+
+- A successful run prints `PASS` for each scenario and ends with `Outpost scenarios: 32/32 passed.` A failure returns a nonzero exit code and stops release preparation.
+- If the run fails before the first `PASS`, check the resolved paths, the game version, the dependency manifest, and the `Enabled packages` line. When package loading fails, the runner reports available manifest errors and plugin messages.
+- If a scenario fails, start with the `FAIL` line. The following output includes NPC compartments, coordinates, current objectives, condition, and inventory, as well as item owners and shielding. Compare this information with the setup in the scenario. Run it again if the game simulation may have affected the setup.
+- Add checks to the group whose behavior changes. When changing scenario setup, keep the assertion about the observable result. Update the table when coverage changes.
+
+The suite checks server behavior at one generated outpost and on one submarine with Enhanced Reactors installed. Use in-game sessions or a publishing run to verify the client interface, multiplayer connections, other outpost configurations, or an actual Workshop update. The scenarios use Enhanced Reactors XML effects without LuaCs and do not require the Home & Harbor DLC.

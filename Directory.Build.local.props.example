@@ -1,0 +1,8 @@
+<Project>
+  <PropertyGroup>
+    <!-- Use absolute paths. The LocalMods override is optional. -->
+    <BarotraumaDir></BarotraumaDir>
+    <EnhancedReactorsDir></EnhancedReactorsDir>
+    <LocalModsDir></LocalModsDir>
+  </PropertyGroup>
+</Project>

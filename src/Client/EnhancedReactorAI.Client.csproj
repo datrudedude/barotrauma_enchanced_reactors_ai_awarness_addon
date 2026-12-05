@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <BarotraumaAssembly>Barotrauma</BarotraumaAssembly>
+    <DefineConstants>$(DefineConstants);CLIENT</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <BarotraumaReference Include="$(BarotraumaDir)\MonoGame.Framework.Windows.NetStandard.dll" />
+    <BarotraumaReference Include="$(BarotraumaDir)\System.Collections.Immutable.dll" />
+    <BarotraumaReference Include="$(BarotraumaDir)\System.Reflection.Metadata.dll" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,34 @@
+# Gameplay rules
+
+This addon addresses a gap in NPC behavior. NPCs can be exposed to radiation and contamination from Enhanced Reactors without reacting to the threat.
+
+## What counts as a hazard
+
+An exposed active fuel rod is a hazard, including a spent rod that still emits radiation. Tongs help with handling, but nearby NPCs still react. NPCs treat rods inside a reactor or a closed shielded container as contained. When someone carries an exposed rod, the hazard moves with them, including during cleanup by an engineer.
+
+## Outposts
+
+- Civilians look for a safe compartment and use suitable protection when available. Merchants can leave their posts and return once the hazard is resolved.
+- A resident who sees a member of the player's team holding an exposed rod warns them. If the hazard persists, security attempts a vanilla arrest even if there is no suit nearby. Dropping the rod after a warning does not immediately clear responsibility.
+- A confirmed incident costs 5 reputation points. Each local NPC death attributable to exposure from the player's rod costs another 5 points, subject to the vanilla limit. An unattended rod with no identified culprit still prompts a response and carries no reputation penalty on its own.
+- Attributing a death requires a significant dose from the rod. If a faulty reactor or another known source could account for an increase in exposure, that increase is excluded. A new source does not erase a dose already attributed to the rod. Treatment reduces the remaining attributed dose.
+- Outposts can replenish standard hazmat suits, tongs, and shielded crates. This gives NPCs a chance to deal with a rod when the outpost layout lacks the equipment. Placement depends on the storage available at the outpost.
+
+## Submarines
+
+- Friendly NPCs of any role try to leave compartments with exposed active rods. Avoidance has low priority so NPCs can still fight fires and handle urgent work.
+- Cleaning up a rod on the floor has high priority and can interrupt routine work. The same preferences for personnel and gear apply as at outposts. NPCs use a shielded crate or a deconstructor.
+- Idle NPCs generally avoid choosing the reactor room as a place to wander or wait. They can still pass through, enter on assignment, or remain there when a scenario requires it. This keeps the room clearer for reactor maintenance.
+
+## Cleanup and firefighting
+
+Engineers and mechanics are preferred for cleanup at both locations. Another NPC can take over if they are busy or unavailable. The assigned NPC tries to get suitable protection and tongs before picking up the rod. Cleanup can proceed without protective gear. A usable suit needs oxygen, and availability depends on the item's condition and whether the NPC can reach it.
+
+NPCs look for a shielded crate with room first, then an available deconstructor. At an outpost, the last resort is to release the rod through the outer hatch of a suitable airlock. The NPC chooses the disposal method before picking up the rod. For airlock disposal, they try to get a reinforced hazmat suit and can switch from a standard suit before carrying the rod. They can still release it from inside the airlock without a suit. If no disposal method is available, the rod stays in the game and NPCs continue treating it as a hazard.
+
+When a compartment with a rod catches fire, firefighting takes precedence over cleanup. An engineer who already has protection or can get a suit gets first priority. That lets the engineer keep the protection for cleanup after the fire. Another suitable NPC can take the firefighting task. Unprotected NPCs hold back from automatically joining while the assigned firefighter is putting on a suit or a protected NPC is actively fighting the fire. Vanilla firefighting resumes if suitable protection cannot be obtained or the protected firefighter stops. Explicit firefighting orders remain in effect.
+
+## Deferred ideas
+
+- Respond to radiation levels from items, characters, and other sources. The response should distinguish weak background radiation from dangerous exposure so a contaminated character does not draw the same security response as someone holding an exposed rod. Thresholds and response rules are still open.
+- Let NPCs use Geiger counters and treat radiation sickness with medication. The conditions for finding equipment and administering treatment are still open.

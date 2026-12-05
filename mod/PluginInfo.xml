@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PluginInfo notsyncedinmultiplayer="false">
+  <MainAssemblyInfo assemblypath="%ModDir%/Windows/Client/EnhancedReactorAI.Client.dll" platforms="Windows" targets="Client" />
+  <MainAssemblyInfo assemblypath="%ModDir%/Windows/Server/EnhancedReactorAI.Server.dll" platforms="Windows" targets="Server" />
+</PluginInfo>

@@ -1,0 +1,982 @@
+using System.Reflection;
+using Barotrauma;
+using Barotrauma.Items.Components;
+using Microsoft.Xna.Framework;
+
+internal sealed class OutpostScenarios
+{
+    private const float Step = 1f / 60;
+    private static readonly InvSlotType[] Hands = { InvSlotType.LeftHand, InvSlotType.RightHand };
+    private static readonly Identifier RodId = "uraniumfuelrod_er".ToIdentifier();
+    private static readonly Identifier SpentRodId = "emptyfuelrod".ToIdentifier();
+    private static readonly Identifier Active = "activefuelrod".ToIdentifier();
+    private static readonly Identifier Shielding = "containradiation".ToIdentifier();
+    private static readonly Identifier CrateId = "fuelrodcrate".ToIdentifier();
+    private static readonly Identifier TongsId = "fuelrodtongs".ToIdentifier();
+    private static readonly Identifier SuitId = "hazmatsuit1".ToIdentifier();
+    private static readonly Identifier RadiationSickness = "radiationsickness".ToIdentifier();
+    private readonly Submarine outpost;
+    private readonly Reputation reputation;
+    private readonly Hull room;
+    private readonly PluginOnPostUpdateDelegate[] postUpdate;
+    private readonly List<Character> characters = new();
+    private readonly List<Item> items = new();
+
+    internal OutpostScenarios(Submarine outpost, Reputation reputation)
+    {
+        this.outpost = outpost;
+        this.reputation = reputation;
+        var pluginData = typeof(GameMain).Assembly.GetType("Barotrauma.PluginData", throwOnError: true)!;
+        var hookReader = pluginData.GetMethod("GetHooks", BindingFlags.Static | BindingFlags.NonPublic)!;
+        postUpdate = ((IEnumerable<Delegate>)hookReader
+            .MakeGenericMethod(typeof(PluginOnPostUpdateDelegate)).Invoke(null, null)!)
+            .Cast<PluginOnPostUpdateDelegate>().ToArray();
+        Check(postUpdate.Any(hook => hook.Method.DeclaringType?.Assembly.GetName().Name ==
+            "EnhancedReactorAI.Server"), "The production plugin did not register its update hook.");
+
+        room = Hull.HullList.Where(hull => hull.Submarine == outpost && hull.OxygenPercentage > 50 &&
+                hull.WaterPercentage < 5 && hull.WorldRect.Width >= 470)
+            .Where(hull => hull.GetConnectedHulls(includingThis: false, ignoreClosedGaps: true)
+                .Any(other => other.Submarine == outpost &&
+                    Vector2.Distance(other.WorldPosition, hull.WorldPosition) > 650))
+            .OrderBy(hull => hull.ID)
+            .First();
+    }
+
+    internal int Run()
+    {
+        var cases = new (string Name, Action Run)[]
+        {
+            ("emergency supplies in generated outpost", GeneratedOutpostSupplies),
+            ("shielded rod", ShieldedRod),
+            ("unattended rod with equipment", () => UnattendedRod(withSuit: true, withTongs: true)),
+            ("unattended rod without a suit", () => UnattendedRod(withSuit: false, withTongs: true)),
+            ("unattended rod without suit or tongs", () => UnattendedRod(withSuit: false, withTongs: false)),
+            ("full crate and deconstructor fallback", FullCrate),
+            ("witnessed carrier and dropped rod", WitnessedCarrier),
+            ("radiation death, unrelated death and reputation cap", RadiationDeaths),
+            ("radiation death from unattended rod", UnattributedRadiationDeath),
+            ("damaged reactor overlaps witnessed carrier", OverlappingReactorLeak),
+            ("later reactor leak preserves a confirmed rod dose", LaterReactorLeak),
+            ("crew avoid exposed rods aboard a submarine", CrewAvoidsRods),
+            ("crew prioritize firefighting over rod avoidance", () => CrewPrioritizesFire(cleanup: false)),
+            ("engineer prioritizes deck cleanup and fetches gear", CrewCleansUpRod),
+            ("engineer prioritizes firefighting over rod cleanup", () => CrewPrioritizesFire(cleanup: true)),
+            ("the reactor room is excluded from idle destinations without disallowing orders", ReactorRoomIdle),
+            ("scripted occupants are exempt from the reactor-room idle restriction", ReactorRoomAssignedOccupant),
+            ("engineer without a suit uses vanilla firefighting", () => FirefighterSelection("engineer")),
+            ("crew in a hazmat suit get the preferred firefighting task", () => FirefighterSelection("assistant")),
+            ("firefighting remains vanilla without a specialist", () => FirefighterSelection(null)),
+            ("shielded rod keeps ordinary firefighting", () => FirefighterSelection("assistant", shielded: true)),
+            ("active protected firefighter defers unprotected crew until the suit is removed",
+                () => FirefighterSelection("assistant", handoff: true)),
+            ("engineer equips protection before firefighting and cleans up after the fire",
+                () => EngineerPreparesForFire(onOutpost: false)),
+            ("crew avoidance follows the engineer carrying the rod", () => CrewAvoidanceFollowsEngineer(onOutpost: false)),
+            ("outpost engineer suits up for the fire before cleanup", () => EngineerPreparesForFire(onOutpost: true)),
+            ("outpost avoidance follows the engineer carrying the rod", () => CrewAvoidanceFollowsEngineer(onOutpost: true)),
+            ("outpost firefighting defers unprotected help and restores the target",
+                () => FirefighterSelection("assistant", handoff: true, onOutpost: true)),
+            ("merchant leaves the hazard and resumes the original trade post order", MerchantAvoidsRod),
+            ("another resident cleans up without an outpost technician", () => FallbackCleanup(onOutpost: true)),
+            ("another crew member cleans up without a submarine technician", () => FallbackCleanup(onOutpost: false)),
+            ("outpost engineer disposes of a rod through an airlock without a suit", () => OceanCleanup(upgradeSuit: false)),
+            ("outpost engineer upgrades the suit before collecting a rod for ocean disposal", () => OceanCleanup(upgradeSuit: true))
+        };
+        int failures = 0;
+        foreach (var scenario in cases) { RunCase(scenario.Name, scenario.Run); }
+        Console.WriteLine($"Outpost scenarios: {cases.Length - failures}/{cases.Length} passed.");
+        return failures == 0 ? 0 : 1;
+
+        void RunCase(string name, Action test)
+        {
+            try
+            {
+                reputation.SetReputation(reputation.ReputationAtRoundStart);
+                test();
+                Console.WriteLine("PASS " + name);
+            }
+            catch (Exception exception)
+            {
+                failures++;
+                Console.Error.WriteLine($"FAIL {name}: {exception.Message}");
+                foreach (Character npc in characters)
+                {
+                    var goal = (npc.AIController as HumanAIController)?.ObjectiveManager.CurrentObjective;
+                    Console.Error.WriteLine($"  {npc.Name}: room={npc.CurrentHull?.ID}, position={npc.WorldPosition}, goal={goal?.DebugTag}, removed={npc.Removed}, incapacitated={npc.IsIncapacitated}, inventory={string.Join(",", npc.Inventory.AllItems.Select(item => item.Prefab.Identifier))}");
+                }
+                foreach (Item item in items)
+                {
+                    Console.Error.WriteLine($"  {item.Prefab.Identifier}: room={item.CurrentHull?.ID}, position={item.WorldPosition}, parent={item.ParentInventory?.Owner}, shielded={item.HasTag(Shielding)}");
+                }
+            }
+            finally
+            {
+                foreach (Character npc in characters.Where(npc => !npc.Removed)) { npc.Remove(); }
+                foreach (Item item in items.Where(item => !item.Removed)) { item.Remove(); }
+                characters.Clear();
+                items.Clear();
+                RemoveEmergencyGear();
+                foreach (var fire in Hull.HullList.Where(hull => hull.Submarine == outpost)
+                    .SelectMany(hull => hull.FireSources).ToArray())
+                {
+                    fire.Remove();
+                }
+                Advance(4);
+            }
+        }
+    }
+
+    private void GeneratedOutpostSupplies()
+    {
+        // Let the game's initial loot spawn, then remove the emergency supplies before
+        // the production plugin takes its stock of the generated outpost.
+        Advance(1);
+        RemoveEmergencyGear();
+        var supplied = new[] { SuitId, TongsId, CrateId }
+            .ToDictionary(id => id, _ => Array.Empty<Item>());
+        Advance(7);
+        foreach (Identifier id in supplied.Keys.ToArray()) { supplied[id] = OnStation(id); }
+        Check(supplied.Values.All(gear => gear.Length > 0),
+            "Incomplete emergency kit: " + string.Join(", ", supplied.Select(pair => $"{pair.Key}={pair.Value.Length}")) +
+            ".");
+
+        foreach (var (id, gear) in supplied)
+        {
+            Check(gear.Length == 1, $"Expected exactly one {id}, found {gear.Length}.");
+        }
+        Check(supplied[SuitId][0].OwnInventory.AllItems.Any(item =>
+                item.HasTag("oxygensource".ToIdentifier()) && item.Condition > 0),
+            "The generated suit did not have a usable oxygen tank.");
+        Check(supplied[SuitId][0].ParentInventory?.Owner is Item &&
+            supplied[TongsId][0].ParentInventory?.Owner is Item, "The suit or tongs were not placed in storage.");
+        Check(supplied[CrateId][0].ParentInventory != null ||
+            supplied[CrateId][0].CurrentHull is { WaterPercentage: < 5, LethalPressure: <= 0 },
+            "The crate was not placed in a dry room or on a shelf.");
+        Advance(4);
+        foreach (Identifier id in supplied.Keys)
+        {
+            Check(OnStation(id).SequenceEqual(supplied[id]), $"Repeated updates changed the stock of {id}.");
+        }
+    }
+
+    private Item[] OnStation(Identifier id) =>
+        Item.ItemList.Where(item => item.Prefab.Identifier == id &&
+            item.GetRootInventoryOwner() is Item root && root.CurrentHull?.Submarine == outpost).ToArray();
+
+    private void ShieldedRod()
+    {
+        RemoveEmergencyGear();
+        Character carrier = SpawnCharacter("captain", -65, player: true);
+        Character guard = SpawnCharacter("securityofficer", 65);
+        Item crate = SpawnItem(CrateId, -65);
+        Item rod = SpawnRod(-65);
+        Check(crate.OwnInventory.TryPutItem(rod, carrier), "Could not place the test rod in the crate.");
+        Check(crate.HasTag(Shielding), "The crate was not closed.");
+        Check(carrier.Inventory.TryPutItem(crate, carrier, Hands), "Could not equip the test crate.");
+        float before = reputation.Value;
+        Advance(5);
+        Check(!carrier.IsCriminal && reputation.Value == before, "The shielded carrier was penalized.");
+        Check(!HasArrestOrder(guard, carrier), "The guard targeted a shielded carrier.");
+        Check(rod.ParentInventory?.Owner == crate && crate.HasTag(Shielding), "The rod is no longer shielded.");
+    }
+
+    private void UnattendedRod(bool withSuit, bool withTongs)
+    {
+        RemoveEmergencyGear();
+        float before = reputation.Value;
+        SpawnCharacter("captain", -65);
+        Item? tongs = withTongs ? SpawnItem(TongsId, 130) : null;
+        Item? suit = withSuit ? SpawnItem(SuitId, 200) : null;
+        if (suit != null && !suit.OwnInventory.AllItems.Any())
+        {
+            var oxygen = ItemPrefab.Prefabs["oxygentank".ToIdentifier()];
+            Entity.Spawner.AddItemToSpawnQueue(oxygen, suit.OwnInventory, spawnIfInventoryFull: false);
+            Entity.Spawner.Update(createNetworkEvents: false);
+        }
+        Item crate = SpawnItem(CrateId, -100);
+        Character engineer = SpawnCharacter("engineer", 165);
+        Item rod = SpawnItem(SpentRodId, -175);
+        Check(rod.HasTag(Active), "The spent fuel rod did not emit radiation.");
+        if (suit != null)
+        {
+            Until(() => engineer.HasEquippedItem(suit, InvSlotType.OuterClothes), 6,
+                "The engineer did not equip the available suit.");
+        }
+        if (tongs != null)
+        {
+            Until(() => engineer.HasEquippedItem(tongs, predicate: CharacterInventory.IsHandSlotType), 10,
+                "The engineer did not equip the available tongs.");
+        }
+        Until(() => rod.ParentInventory?.Owner == crate && crate.HasTag(Shielding),
+            25, "The engineer did not leave the rod in a closed crate.");
+        Check(reputation.Value == before, "An unattended rod changed reputation.");
+    }
+
+    private void FullCrate()
+    {
+        RemoveEmergencyGear();
+        Character engineer = SpawnCharacter("engineer", -100);
+        Item crate = SpawnItem(CrateId, -100);
+        while (!crate.OwnInventory.IsFull())
+        {
+            Item inactiveRod = SpawnItem(RodId, -105);
+            Check(crate.OwnInventory.TryPutItem(inactiveRod, engineer), "Could not fill the scenario crate.");
+        }
+        var originalContents = crate.OwnInventory.AllItems.ToArray();
+        float before = reputation.Value;
+        Item rod = SpawnItem(SpentRodId, -175);
+        Check(rod.HasTag(Active), "The spent fuel rod did not emit radiation.");
+        Until(() => rod.ParentInventory?.Owner is Item station &&
+                station.GetComponent<Deconstructor>() is { IsActive: true },
+            25, "The engineer did not start the deconstructor after finding the crate full.");
+        Check(originalContents.SequenceEqual(crate.OwnInventory.AllItems), "The engineer disturbed the full crate.");
+        Check(reputation.Value == before, "An unattended rod changed reputation.");
+        Until(() => rod.Removed, 15, "The deconstructor did not process the rod.");
+    }
+
+    private void WitnessedCarrier()
+    {
+        RemoveEmergencyGear();
+        Character carrier = SpawnCharacter("captain", -35, player: true);
+        // Keep the scenario under test control: the carrier must hold the rod until the
+        // explicit drop, even if Enhanced Reactors would incapacitate them first.
+        carrier.GodMode = true;
+        Character guard = SpawnCharacter("securityofficer", 55);
+        guard.GiveJobItems(isPvPMode: false, createNetworkEvent: false);
+        SpawnCharacter("captain", -115);
+        SpawnCharacter("mechanic", 15);
+        Item rod = SpawnRod(-35);
+        Check(carrier.Inventory.TryPutItem(rod, carrier, Hands), "The carrier could not equip the rod.");
+        float before = reputation.Value;
+        Advance(0.75f);
+        Check(!carrier.IsCriminal && reputation.Value == before, "The carrier was penalized before the warning interval.");
+        Until(() => carrier.IsCriminal && reputation.Value < before && HasArrestOrder(guard, carrier),
+            8, "A witnessed carrier did not receive both a reputation penalty and an arrest order.");
+        rod.Drop(carrier, createNetworkEvent: false);
+        float after = reputation.Value;
+        Advance(1);
+        Check(carrier.IsCriminal &&
+            (HasArrestOrder(guard, carrier) || carrier.IsHandcuffed || carrier.IsIncapacitated),
+            "Dropping the rod cleared the response to the carrier before the guard could intervene.");
+        Check(reputation.Value == after, "The same incident incurred more than one reputation penalty.");
+        CheckReputation(before - 5, "An incident without casualties cost more or less than 5 reputation.");
+    }
+
+    private void RadiationDeaths()
+    {
+        RemoveEmergencyGear();
+        var carrier = SpawnCharacter("captain", -35, player: true);
+        carrier.GodMode = true;
+        var victims = new[] { -115f, -80f, 5f, 45f, 85f }
+            .Select(offset => SpawnCharacter("captain", offset)).ToArray();
+        Item rod = SpawnRod(-35);
+        Check(carrier.Inventory.TryPutItem(rod, carrier, Hands), "The carrier could not equip the rod.");
+        float before = reputation.Value;
+        var radiation = AfflictionPrefab.Prefabs[RadiationSickness];
+        Advance(0.5f);
+        foreach (var victim in victims)
+        {
+            // Inject a controlled dose so this case does not depend on the source mod's damage tick timing.
+            victim.CharacterHealth.ApplyAffliction(null, radiation.Instantiate(15));
+        }
+        Advance(0.5f);
+        CheckReputation(before, "A nonfatal exposure was penalized before the warning interval.");
+        victims[0].Kill(CauseOfDeathType.Affliction, radiation.Instantiate(15), log: false);
+        Advance(0.5f);
+        CheckReputation(before - 10, "The first radiation death did not charge one incident and one casualty.");
+
+        // The second death occurs after this rod can no longer generate an active incident.
+        rod.Remove();
+        Advance(4);
+        victims[1].Kill(CauseOfDeathType.Drowning, null, log: false);
+        Advance(0.5f);
+        CheckReputation(before - 10, "An unrelated death was charged as a radiation casualty.");
+        victims[2].Kill(CauseOfDeathType.Affliction, radiation.Instantiate(15), log: false);
+        Advance(0.5f);
+        CheckReputation(before - 15, "A radiation death after cleanup was not counted.");
+        victims[3].Kill(CauseOfDeathType.Affliction, radiation.Instantiate(15), log: false);
+        victims[4].Kill(CauseOfDeathType.Affliction, radiation.Instantiate(15), log: false);
+        Advance(2);
+        CheckReputation(before - Reputation.MaxReputationLossFromNPCDamage,
+            "Late or repeated death accounting did not respect the vanilla reputation cap.");
+    }
+
+    private void UnattributedRadiationDeath()
+    {
+        RemoveEmergencyGear();
+        var victim = SpawnCharacter("captain", -90);
+        SpawnItem(SpentRodId, -125);
+        float before = reputation.Value;
+        var radiation = AfflictionPrefab.Prefabs[RadiationSickness];
+        Advance(0.5f);
+        victim.CharacterHealth.ApplyAffliction(null, radiation.Instantiate(15));
+        Advance(0.5f);
+        victim.Kill(CauseOfDeathType.Affliction, radiation.Instantiate(15), log: false);
+        Advance(1);
+        CheckReputation(before, "A death from a rod without an identified carrier was penalized.");
+    }
+
+    private void OverlappingReactorLeak()
+    {
+        RemoveEmergencyGear();
+        var (reactor, reactorFuel) = SpawnLeakingReactor();
+
+        var carrier = SpawnCharacter("captain", -35, player: true);
+        carrier.GodMode = true;
+        var victim = SpawnCharacter("captain", 20);
+        Item rod = SpawnRod(-35);
+        Check(carrier.Inventory.TryPutItem(rod, carrier, Hands), "Could not equip the test rod.");
+        float before = reputation.Value;
+        Advance(0.5f);
+        var radiation = AfflictionPrefab.Prefabs[RadiationSickness];
+        victim.CharacterHealth.ApplyAffliction(null, radiation.Instantiate(15));
+        Advance(0.5f);
+        Check(reactor.ConditionPercentage < 75 && reactorFuel.ParentInventory?.Owner == reactor,
+            "The source of background radiation disappeared before the casualty.");
+        victim.Kill(CauseOfDeathType.Affliction, radiation.Instantiate(15), log: false);
+        Advance(0.5f);
+        CheckReputation(before, "A death in an overlapping reactor leak was attributed to the carrier.");
+    }
+
+    private void LaterReactorLeak()
+    {
+        RemoveEmergencyGear();
+        var carrier = SpawnCharacter("captain", -35, player: true);
+        carrier.GodMode = true;
+        var confirmed = SpawnCharacter("captain", 0);
+        var minor = SpawnCharacter("captain", 40);
+        Item rod = SpawnRod(-35);
+        Check(carrier.Inventory.TryPutItem(rod, carrier, Hands), "Could not equip the test rod.");
+        float before = reputation.Value;
+        var radiation = AfflictionPrefab.Prefabs[RadiationSickness];
+        Advance(0.5f);
+        confirmed.CharacterHealth.ApplyAffliction(null, radiation.Instantiate(6));
+        minor.CharacterHealth.ApplyAffliction(null, radiation.Instantiate(5));
+        Advance(0.5f);
+        confirmed.CharacterHealth.ApplyAffliction(null, radiation.Instantiate(6));
+        Advance(0.5f);
+        rod.Remove();
+
+        SpawnLeakingReactor();
+        confirmed.CharacterHealth.ApplyAffliction(null, radiation.Instantiate(15));
+        minor.CharacterHealth.ApplyAffliction(null, radiation.Instantiate(15));
+        Advance(0.5f);
+        minor.Kill(CauseOfDeathType.Affliction, radiation.Instantiate(15), log: false);
+        Advance(0.5f);
+        CheckReputation(before, "A small rod dose and a later leak were combined into one attributable dose.");
+        confirmed.Kill(CauseOfDeathType.Affliction, radiation.Instantiate(15), log: false);
+        Advance(0.5f);
+        CheckReputation(before - 10, "A reactor leak erased a confirmed rod dose and its casualty penalty.");
+    }
+
+    private (Item Reactor, Item Fuel) SpawnLeakingReactor()
+    {
+        var reactor = SpawnItem("reactor1".ToIdentifier(), 160);
+        Item reactorFuel = SpawnItem(RodId, 150);
+        reactorFuel.AddTag(Active);
+        Check(reactor.OwnInventory.TryPutItem(reactorFuel, user: null),
+            "Could not load active fuel into the test reactor.");
+        reactor.Condition = reactor.MaxCondition * 0.6f;
+        return (reactor, reactorFuel);
+    }
+
+    private void CheckReputation(float expected, string message) =>
+        Check(Math.Abs(reputation.Value - expected) < 0.001f,
+            $"{message} Expected {expected}, found {reputation.Value}.");
+
+    private void CrewAvoidsRods()
+    {
+        Hull compartment = GetSubmarineRoom();
+        var crew = SpawnCharacter("captain", 25, compartment: compartment);
+        var mechanic = SpawnCharacter("mechanic", -25, compartment: compartment);
+        var carrier = SpawnCharacter("captain", 0, player: true, compartment: compartment);
+        crew.GodMode = true;
+        mechanic.GodMode = true;
+        carrier.GodMode = true;
+        var rod = SpawnItem(SpentRodId, 0, compartment);
+        var shielded = SpawnItem(CrateId, -60, compartment);
+        shielded.AddTag(Shielding);
+        Check(shielded.OwnInventory.TryPutItem(rod, user: null), "Could not shield the test rod.");
+        Advance(0.5f);
+        Check(RodAvoidance(crew) == null, "The closed crate caused avoidance.");
+
+        // Idle crew may already have wandered out while the rod was safely stored.
+        crew.TeleportTo(RoomCenter(compartment) + new Vector2(25, 0));
+        mechanic.TeleportTo(RoomCenter(compartment) + new Vector2(-25, 0));
+        Advance(Step);
+        Check(carrier.Inventory.TryPutItem(rod, carrier, Hands), "Could not carry the exposed rod.");
+        RunPluginUpdate();
+        Check(RodAvoidance(crew) != null, "The crew ignored a hand-held rod.");
+        Check(RodAvoidance(mechanic) != null, "The hired mechanic ignored a hand-held rod.");
+        Check(CleanupObjective(mechanic) == null, "The mechanic tried to take the rod from the carrier.");
+
+        var tongs = SpawnItem(TongsId, 0, compartment);
+        Check(tongs.OwnInventory.TryPutItem(rod, user: null), "Could not transfer the rod into tongs.");
+        Check(carrier.Inventory.TryPutItem(tongs, carrier, Hands), "Could not carry the filled tongs.");
+        Advance(0.5f);
+        Check(RodAvoidance(crew) != null, "The tongs blocked avoidance.");
+
+        var openCrate = SpawnItem(CrateId, 60, compartment);
+        Check(openCrate.OwnInventory.TryPutItem(rod, user: null), "Could not transfer the rod into the open crate.");
+        // The crate controller clears the shielding tag while the lid is open.
+        openCrate.Tags = string.Empty;
+        Advance(0.5f);
+        Check(RodAvoidance(crew) != null, "An open crate with no carrier blocked avoidance.");
+        Until(() => crew.CurrentHull != compartment && crew.CurrentHull?.Submarine == compartment.Submarine,
+            18, "The crew member did not reach another compartment.");
+
+        Check(shielded.OwnInventory.TryPutItem(rod, user: null), "Could not contain the rod again.");
+        Until(() => RodAvoidance(crew) == null, 2, "The crew still avoided the room after the rod was shielded.");
+    }
+
+    private void CrewCleansUpRod()
+    {
+        Hull compartment = GetSubmarineRoom();
+        float edge = Math.Min(205, compartment.WorldRect.Width / 2f - 30);
+        var engineer = SpawnCharacter("engineer", edge - 35, compartment: compartment);
+        var manager = ((HumanAIController)engineer.AIController).ObjectiveManager;
+        var routine = new AIObjectiveGoTo(engineer, engineer, manager, repeat: true)
+        {
+            OverridePriority = AIObjectiveManager.HighestOrderPriority
+        };
+        manager.AddObjective(routine);
+        var crate = SpawnItem(CrateId, -edge + 45, compartment);
+        var tongs = SpawnItem(TongsId, edge - 40, compartment);
+        var suit = SpawnItem(SuitId, edge, compartment);
+        if (!suit.OwnInventory.AllItems.Any())
+        {
+            Entity.Spawner.AddItemToSpawnQueue(ItemPrefab.Prefabs["oxygentank".ToIdentifier()],
+                suit.OwnInventory, spawnIfInventoryFull: false);
+            Entity.Spawner.Update(createNetworkEvents: false);
+        }
+        Advance(1);
+        engineer.TeleportTo(suit.WorldPosition + new Vector2(0, 20));
+        var rod = SpawnItem(SpentRodId, -edge, compartment);
+        var reactor = SpawnItem("reactor1".ToIdentifier(), 0, compartment);
+        Until(() => compartment.TemporaryAvoidStayingTime > 0 && reactor.CurrentHull == compartment, 2,
+            "The deck cleanup test room was not marked as a reactor compartment.");
+        Until(() => manager.CurrentObjective == CleanupObjective(engineer) &&
+            manager.CurrentObjective?.Priority > routine.Priority, 3,
+            "Rod cleanup did not preempt a routine task at order priority.");
+        Until(() => engineer.HasEquippedItem(suit, InvSlotType.OuterClothes), 6,
+            "The engineer did not equip the available suit aboard the submarine.");
+        Until(() => engineer.HasEquippedItem(tongs, predicate: CharacterInventory.IsHandSlotType), 9,
+            "The engineer did not equip the available tongs aboard the submarine.");
+        Until(() => rod.ParentInventory?.Owner == crate && crate.HasTag(Shielding), 25,
+            "The engineer did not put the loose rod in a closed crate aboard the submarine.");
+        Until(() => manager.CurrentObjective == routine, 3, "The routine task did not resume after cleanup.");
+    }
+
+    private void CrewPrioritizesFire(bool cleanup)
+    {
+        Hull compartment = GetSubmarineRoom();
+        Hull fireRoom = compartment.GetConnectedHulls(includingThis: false, ignoreClosedGaps: true)
+            .Where(hull => hull.Submarine == compartment.Submarine && hull.WaterPercentage < 5)
+            .OrderBy(hull => Vector2.DistanceSquared(hull.WorldPosition, compartment.WorldPosition))
+            .First();
+        var crew = SpawnCharacter(cleanup ? "engineer" : "captain", 0, compartment: compartment);
+        var extinguisher = SpawnItem("extinguisher".ToIdentifier(), 0, compartment);
+        Check(crew.Inventory.TryPutItem(extinguisher, crew, Hands), "Could not equip a fire extinguisher.");
+        if (cleanup) { SpawnItem(CrateId, -70, compartment); }
+        crew.GodMode = true;
+        var rod = SpawnItem(SpentRodId, 75, compartment);
+        Check(rod.HasTag(Active), "The firefighting scenario rod was inactive.");
+        Until(() => (cleanup ? CleanupObjective(crew) : RodAvoidance(crew)) != null, 2,
+            "The submarine rod response objective was missing.");
+        crew.TeleportTo(RoomCenter(compartment));
+        var fire = new FireSource(RoomCenter(fireRoom), fireRoom)
+        {
+            DamagesCharacters = false,
+            DamagesItems = false
+        };
+        try
+        {
+            Check(fireRoom.FireSources.Contains(fire), "Could not start a fire in the test room.");
+            var manager = ((HumanAIController)crew.AIController).ObjectiveManager;
+            manager.AddObjective(new AIObjectiveExtinguishFire(crew, fireRoom, manager));
+            Until(() => manager.CurrentObjective is AIObjectiveExtinguishFires or AIObjectiveExtinguishFire,
+                5, "The crew member did not switch to firefighting.");
+        }
+        finally
+        {
+            if (!fire.Removed) { fire.Remove(); }
+        }
+    }
+
+    private static AIObjective? RodAvoidance(Character crew) =>
+        ((HumanAIController)crew.AIController).ObjectiveManager.Objectives
+            .FirstOrDefault(goal => !goal.Abandon && goal.GetType().Name == "AvoidRodMovement");
+
+    private static AIObjective? CleanupObjective(Character crew) =>
+        ((HumanAIController)crew.AIController).ObjectiveManager.Objectives
+            .FirstOrDefault(goal => !goal.Abandon && goal.Identifier == "enhancedreactorai.cleanuprod".ToIdentifier());
+
+    private void ReactorRoomIdle()
+    {
+        Hull compartment = GetSubmarineRoom();
+        var reactor = SpawnItem("reactor1".ToIdentifier(), -100, compartment);
+        Until(() => compartment.TemporaryAvoidStayingTime > 0, 2,
+            "The installed reactor did not mark its compartment for idle NPCs.");
+        var npc = SpawnCharacter("captain", 0, compartment: compartment);
+        var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
+        Check(AIObjectiveIdle.IsForbidden(compartment), "Vanilla idle objectives still allow the reactor compartment.");
+        var enter = new AIObjectiveGoTo(compartment, npc, manager)
+        {
+            OverridePriority = AIObjectiveManager.HighestOrderPriority,
+            AllowGoingOutside = false
+        };
+        Check(enter.IsAllowed, "The idle restriction disallowed a movement task in the reactor room.");
+
+        reactor.Remove();
+        if (!Item.ItemList.Any(item => item.CurrentHull == compartment && item.GetComponent<Reactor>() != null))
+        {
+            Until(() => compartment.TemporaryAvoidStayingTime <= 0, 2,
+                "The idle restriction did not expire once the reactor was removed.");
+        }
+    }
+
+    private void ReactorRoomAssignedOccupant()
+    {
+        Hull compartment = GetSubmarineRoom();
+        SpawnItem("reactor1".ToIdentifier(), -100, compartment);
+        var npc = SpawnCharacter("assistant", 40, compartment: compartment);
+        var idle = ((HumanAIController)npc.AIController).ObjectiveManager.GetObjective<AIObjectiveIdle>();
+        idle.Behavior = AIObjectiveIdle.BehaviorType.StayInHull;
+        idle.TargetHull = compartment;
+        // Isolate the mod's timer from vanilla safety and the sub's authored AvoidStaying setting.
+        compartment.TemporaryAvoidStayingTime = 0;
+        RunPluginUpdate();
+        Check(idle.TargetHull == compartment && compartment.TemporaryAvoidStayingTime <= 0,
+            "The mod refreshed its idle restriction for the scripted occupant's assigned room.");
+    }
+
+    private void FirefighterSelection(string? specialistJob, bool shielded = false, bool handoff = false, bool onOutpost = false)
+    {
+        if (onOutpost) { RemoveEmergencyGear(); }
+        Hull startRoom = onOutpost ? room : GetSubmarineRoom();
+        Hull fireRoom = handoff ? startRoom : startRoom.GetConnectedHulls(includingThis: false, ignoreClosedGaps: true)
+            .Where(hull => hull.Submarine == startRoom.Submarine && hull.WaterPercentage < 5)
+            .OrderBy(hull => Vector2.DistanceSquared(hull.WorldPosition, startRoom.WorldPosition))
+            .First();
+        var crew = SpawnCharacter("captain", 35, compartment: startRoom);
+        var specialist = specialistJob == null ? null : SpawnCharacter(specialistJob, -35, compartment: startRoom);
+        Item? suit = null;
+        if (specialistJob == "assistant" && specialist != null)
+        {
+            suit = SpawnItem(SuitId, -35, startRoom);
+            if (!suit.OwnInventory.AllItems.Any())
+            {
+                Entity.Spawner.AddItemToSpawnQueue(ItemPrefab.Prefabs["oxygentank".ToIdentifier()],
+                    suit.OwnInventory, spawnIfInventoryFull: false);
+                Entity.Spawner.Update(createNetworkEvents: false);
+            }
+            Check(specialist.Inventory.TryPutItem(suit, specialist, new[] { InvSlotType.OuterClothes }),
+                "Could not equip the test radiation suit.");
+        }
+        foreach (var firefighter in characters.Where(npc => npc == crew || npc == specialist))
+        {
+            var extinguisher = SpawnItem("extinguisher".ToIdentifier(), 0, startRoom);
+            Check(firefighter.Inventory.TryPutItem(extinguisher, firefighter, Hands),
+                "Could not equip the test extinguisher.");
+        }
+
+        Item? crate = shielded ? SpawnItem(CrateId, 20, fireRoom) : null;
+        Item rod = SpawnItem(RodId, 20, fireRoom);
+        rod.AddTag(Active);
+        if (crate != null)
+        {
+            Check(crate.OwnInventory.TryPutItem(rod, user: null), "Could not shield the test rod.");
+            Check(crate.HasTag(Shielding), "The test crate was open.");
+        }
+        if (handoff)
+        {
+            var manager = ((HumanAIController)specialist!.AIController).ObjectiveManager;
+            // Keep the protected fixture on firefighting so native fire evacuation does not mask the handoff.
+            if (manager.GetObjective<AIObjectiveFindSafety>() is { } safety) { safety.Abandon = true; }
+        }
+        Vector2 firePosition = handoff ? specialist!.WorldPosition + new Vector2(30, 0) : RoomCenter(fireRoom);
+        var fire = new FireSource(firePosition, fireRoom)
+        {
+            DamagesCharacters = false,
+            DamagesItems = false
+        };
+        if (handoff) { fire.Size = new Vector2(60, 30); }
+        try
+        {
+            Check(fireRoom.FireSources.Contains(fire), "Could not start the reactor hazard test fire.");
+            var crewManager = ((HumanAIController)crew.AIController).ObjectiveManager;
+            var vanilla = crewManager.GetObjective<AIObjectiveExtinguishFires>();
+            if (vanilla == null)
+            {
+                vanilla = new AIObjectiveExtinguishFires(crew, crewManager);
+                crewManager.AddObjective(vanilla);
+            }
+            vanilla.AddTarget(fireRoom);
+
+            var preferredId = "enhancedreactorai.preferredfirefighter".ToIdentifier();
+            if (handoff)
+            {
+                var specialistManager = ((HumanAIController)specialist!.AIController).ObjectiveManager;
+                var updateTargets = typeof(AIObjectiveExtinguishFires).BaseType!.GetMethod("UpdateTargets",
+                    BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!;
+                updateTargets.Invoke(vanilla, null);
+                Check(vanilla.Objectives.ContainsKey(fireRoom), "The ordinary firefighter did not acquire the fire.");
+                RunPluginUpdate();
+                // Use vanilla objective selection while keeping NPCs in the arranged fire positions.
+                var getCurrentObjective = typeof(AIObjectiveManager).GetMethod("GetCurrentObjective",
+                    BindingFlags.Instance | BindingFlags.NonPublic)!;
+                Check(getCurrentObjective.Invoke(specialistManager, null) is AIObjective active &&
+                    active.Identifier == preferredId,
+                    "The protected firefighter did not activate the firefighting task inside the room.");
+                RunPluginUpdate();
+                Check(!vanilla.ReportedTargets.Contains(fireRoom) && !vanilla.Objectives.ContainsKey(fireRoom),
+                    "Unprotected crew kept the target while a protected firefighter was in the room.");
+                Check(!fire.Removed && specialist!.CurrentHull == fireRoom,
+                    "The test fire or protected responder left before the handoff.");
+                suit!.Drop(specialist);
+                RunPluginUpdate();
+                updateTargets.Invoke(vanilla, null);
+                Check(vanilla.ReportedTargets.Contains(fireRoom) && vanilla.Objectives.ContainsKey(fireRoom),
+                    "The vanilla target was not restored after the firefighter lost protection.");
+                return;
+            }
+            CheckSpecialist();
+            Check(crewManager.Objectives.All(goal => goal.Identifier != preferredId),
+                "The ordinary crew member received the preferred firefighting objective.");
+
+            void CheckSpecialist()
+            {
+                if (specialist != null && suit != null && !shielded)
+                {
+                    var manager = ((HumanAIController)specialist.AIController).ObjectiveManager;
+                    Until(() => manager.CurrentObjective?.Identifier == preferredId, 3,
+                        "The protected crew member did not take priority for the fire.");
+                }
+                else
+                {
+                    RunPluginUpdate();
+                    var updateTargets = typeof(AIObjectiveExtinguishFires).BaseType!.GetMethod("UpdateTargets",
+                        BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!;
+                    updateTargets.Invoke(vanilla, null);
+                    Check(vanilla.Objectives.ContainsKey(fireRoom), "Vanilla firefighting did not pick up the fire.");
+                    if (specialist?.AIController is HumanAIController ai)
+                    {
+                        Check(ai.ObjectiveManager.Objectives.All(goal => goal.Identifier != preferredId),
+                            "A shielded rod or an unprotected engineer triggered preferred firefighting.");
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (!fire.Removed) { fire.Remove(); }
+        }
+    }
+
+    private static Hull GetSubmarineRoom() =>
+        Hull.HullList.Where(hull => hull.Submarine == Submarine.MainSub && hull.WorldRect.Width > 200 &&
+                hull.OxygenPercentage > 50 && hull.WaterPercentage < 5)
+            .Where(hull => hull.GetConnectedHulls(includingThis: false, ignoreClosedGaps: true)
+                .Any(other => other.Submarine == hull.Submarine && other.WaterPercentage < 5))
+            .OrderByDescending(hull => hull.WorldRect.Width)
+            .First();
+
+    private void EngineerPreparesForFire(bool onOutpost)
+    {
+        if (onOutpost) { RemoveEmergencyGear(); }
+        Hull compartment = onOutpost ? room : GetSubmarineRoom();
+        Hull fireRoom = compartment.GetConnectedHulls(includingThis: false, ignoreClosedGaps: true)
+            .Where(hull => hull.Submarine == compartment.Submarine && hull.WaterPercentage < 5 && hull.WorldRect.Width > 100)
+            .OrderBy(hull => Vector2.DistanceSquared(hull.WorldPosition, compartment.WorldPosition))
+            .First();
+        var engineer = SpawnCharacter("engineer", -35, compartment: compartment);
+        var crew = SpawnCharacter("captain", 35, compartment: compartment);
+        Item engineerSuit = SpawnSuit(-35);
+        Item crewSuit = SpawnSuit(35);
+        Check(crew.Inventory.TryPutItem(crewSuit, crew, new[] { InvSlotType.OuterClothes }),
+            "Could not suit up the other crew member.");
+        Item crate = SpawnItem(CrateId, 35, fireRoom);
+        engineer.TeleportTo(engineerSuit.WorldPosition + new Vector2(0, 15));
+        Advance(Step);
+        var manager = ((HumanAIController)engineer.AIController).ObjectiveManager;
+        if (manager.GetObjective<AIObjectiveFindSafety>() is { } safety) { safety.Abandon = true; }
+        var fire = new FireSource(RoomCenter(fireRoom), fireRoom)
+        {
+            DamagesCharacters = false,
+            DamagesItems = false
+        };
+        try
+        {
+            Check(fireRoom.FireSources.Contains(fire), "Could not start the engineer's test fire.");
+            Item rod = SpawnItem(SpentRodId, -25, fireRoom);
+            Check(rod.HasTag(Active), "The engineer's firefighting scenario rod was inactive.");
+            RunPluginUpdate();
+            var getCurrentObjective = typeof(AIObjectiveManager).GetMethod("GetCurrentObjective",
+                BindingFlags.Instance | BindingFlags.NonPublic)!;
+            Check(getCurrentObjective.Invoke(manager, null) is AIObjectiveExtinguishFire,
+                "The protected crew member took precedence over the engineer with a suit available.");
+            Check(CleanupObjective(engineer) == null && rod.ParentInventory == null,
+                "The engineer started cleaning up the rod while its compartment was on fire.");
+            manager.CurrentObjective.TryComplete(Step);
+            Check(engineer.HasEquippedItem(engineerSuit), "The engineer did not equip the suit before firefighting.");
+            fire.Remove();
+            if (onOutpost)
+            {
+                engineer.TeleportTo(RoomCenter(fireRoom) + new Vector2(-25, 0));
+                Until(() => rod.ParentInventory?.Owner == crate && crate.HasTag(Shielding), 15,
+                    "The protected outpost engineer did not put away the rod after the fire.");
+            }
+            else
+            {
+                RunPluginUpdate();
+                Check(CleanupObjective(engineer) != null && engineer.HasEquippedItem(engineerSuit),
+                    "The protected engineer did not take the cleanup task after the fire.");
+            }
+        }
+        finally
+        {
+            if (!fire.Removed) { fire.Remove(); }
+        }
+
+        Item SpawnSuit(float offset)
+        {
+            Item suit = SpawnItem(SuitId, offset, compartment);
+            if (!suit.OwnInventory.AllItems.Any())
+            {
+                Entity.Spawner.AddItemToSpawnQueue(ItemPrefab.Prefabs["oxygentank".ToIdentifier()],
+                    suit.OwnInventory, spawnIfInventoryFull: false);
+                Entity.Spawner.Update(createNetworkEvents: false);
+            }
+            return suit;
+        }
+    }
+
+    private void CrewAvoidanceFollowsEngineer(bool onOutpost)
+    {
+        if (onOutpost) { RemoveEmergencyGear(); }
+        Hull initial = onOutpost ? room : GetSubmarineRoom();
+        Hull next = initial.GetConnectedHulls(includingThis: false, ignoreClosedGaps: true)
+            .Where(hull => hull.Submarine == initial.Submarine && hull.WaterPercentage < 5 && hull.WorldRect.Width > 100)
+            .OrderBy(hull => Vector2.DistanceSquared(hull.WorldPosition, initial.WorldPosition))
+            .First();
+        var firstCrew = SpawnCharacter("captain", 30, compartment: initial);
+        var nextCrew = SpawnCharacter("captain", 0, compartment: next);
+        var engineer = SpawnCharacter("engineer", -30, compartment: initial);
+        float reputationBefore = reputation.Value;
+        var tongs = SpawnItem(TongsId, -30, initial);
+        var rod = SpawnItem(RodId, -30, initial);
+        Check(tongs.OwnInventory.TryPutItem(rod, user: null) &&
+            engineer.Inventory.TryPutItem(tongs, engineer, Hands), "Could not equip the engineer's tongs.");
+        rod.AddTag(Active);
+        RunPluginUpdate();
+        Check(IsAvoiding(firstCrew) && !IsAvoiding(nextCrew),
+            "Only the compartment where the engineer is carrying the rod should be avoided.");
+
+        engineer.TeleportTo(RoomCenter(next) + new Vector2(-25, 0));
+        Advance(0.35f);
+        Check(engineer.CurrentHull == next && rod.GetRootInventoryOwner() == engineer,
+            "The engineer did not carry the rod to the next compartment.");
+        Check(!IsAvoiding(firstCrew) && IsAvoiding(nextCrew),
+            "Crew avoidance did not move with the engineer.");
+        if (onOutpost)
+        {
+            CheckReputation(reputationBefore, "An outpost engineer carrying the rod changed reputation.");
+        }
+
+        bool IsAvoiding(Character npc) => onOutpost
+            ? ((HumanAIController)npc.AIController).ObjectiveManager.Objectives
+                .Any(goal => !goal.Abandon && goal.GetType().Name == "OutpostMovement")
+            : RodAvoidance(npc) != null;
+    }
+
+    private void RunPluginUpdate()
+    {
+        Timing.TotalTimeUnpaused += 0.3f;
+        foreach (var hook in postUpdate) { hook(0.3f); }
+    }
+
+    private void MerchantAvoidsRod()
+    {
+        RemoveEmergencyGear();
+        var merchant = SpawnCharacter("assistant", 0);
+        merchant.CampaignInteractionType = CampaignMode.InteractionType.Store;
+        var manager = ((HumanAIController)merchant.AIController).ObjectiveManager;
+        var shopOrder = new AIObjectiveGoTo(room, merchant, manager, repeat: true)
+        {
+            IsWaitOrder = true,
+            CloseEnough = 100
+        };
+        manager.SetForcedOrder(shopOrder);
+        Check(manager.ForcedOrder == shopOrder, "The test merchant had no shop order.");
+
+        var carrier = SpawnCharacter("captain", -70, player: true);
+        var rod = SpawnItem(RodId, -70);
+        Check(carrier.Inventory.TryPutItem(rod, carrier, Hands), "Could not equip the merchant scenario rod.");
+        rod.AddTag(Active);
+        RunPluginUpdate();
+        Check(manager.ForcedOrder == null && manager.Objectives.Any(goal =>
+                !goal.Abandon && goal.GetType().Name == "OutpostMovement"),
+            "The merchant did not suspend the shop order to avoid the rod.");
+        Until(() => merchant.CurrentHull is { } other && other != room && other.Submarine == outpost,
+            18, "The merchant did not leave the exposed shop.");
+
+        rod.Remove();
+        RunPluginUpdate();
+        Check(manager.ForcedOrder == shopOrder && merchant.CampaignInteractionType == CampaignMode.InteractionType.Store,
+            "The merchant did not regain the original shop order and trading interaction.");
+    }
+
+    private void FallbackCleanup(bool onOutpost)
+    {
+        if (onOutpost) { RemoveEmergencyGear(); }
+        Hull compartment = onOutpost ? room : GetSubmarineRoom();
+        var responder = SpawnCharacter("assistant", 0, compartment: compartment);
+        var crate = SpawnItem(CrateId, -55, compartment);
+        var rod = SpawnItem(SpentRodId, -95, compartment);
+        Check(rod.HasTag(Active), "The fallback cleanup rod was inactive.");
+        if (!onOutpost)
+        {
+            Until(() => CleanupObjective(responder) != null, 6, "No backup cleanup was assigned on the submarine.");
+        }
+        Until(() => rod.ParentInventory?.Owner == crate && crate.HasTag(Shielding), 24,
+            "A non-technician did not put away the exposed rod.");
+    }
+
+    private void OceanCleanup(bool upgradeSuit)
+    {
+        RemoveEmergencyGear();
+        var exit = Gap.GapList.First(gap => gap.Submarine == outpost && !gap.IsRoomToRoom &&
+            gap.ConnectedDoor != null && gap.linkedTo.OfType<Hull>().Any(hull => hull.IsAirlock));
+        var airlock = exit.linkedTo.OfType<Hull>().Single();
+        var deconstructors = Item.ItemList.Where(item => item.Submarine == outpost &&
+            item.GetComponent<Deconstructor>() != null).Select(item => (Item: item, Condition: item.Condition)).ToArray();
+        float originalWater = airlock.WaterVolume;
+        try
+        {
+            foreach (var entry in deconstructors) { entry.Item.Condition = 0; }
+            var worker = SpawnCharacter("engineer", 30, compartment: airlock);
+            Item? pressureSuit = null;
+            if (upgradeSuit)
+            {
+                Item ordinary = SpawnChargedSuit(SuitId, 25);
+                Check(worker.Inventory.TryPutItem(ordinary, worker, new[] { InvSlotType.OuterClothes }),
+                    "Could not equip the original hazmat suit.");
+                pressureSuit = SpawnChargedSuit("hazmatsuit2".ToIdentifier(), 40);
+            }
+            Item rod = SpawnItem(SpentRodId, -45, airlock);
+            Until(() => rod.GetRootInventoryOwner() == worker, 15, "The ocean disposal job did not pick up the rod.");
+            if (pressureSuit != null)
+            {
+                Check(worker.HasEquippedItem(pressureSuit, InvSlotType.OuterClothes),
+                    "The worker collected the rod before upgrading the hazmat suit.");
+            }
+            Until(() => !rod.Removed && rod.ParentInventory == null && rod.CurrentHull == null &&
+                Vector2.DistanceSquared(rod.WorldPosition, exit.WorldPosition) < 300 * 300,
+                45, "The worker did not release the rod into the ocean through the chosen airlock.");
+            Check(worker.CurrentHull?.Submarine == outpost, "The worker left the outpost to dispose of the rod.");
+            Until(() => exit.ConnectedDoor.IsFullyClosed, 5, "The worker left the outer hatch open.");
+        }
+        finally
+        {
+            foreach (var entry in deconstructors) { entry.Item.Condition = entry.Condition; }
+            airlock.WaterVolume = originalWater;
+        }
+
+        Item SpawnChargedSuit(Identifier id, float offset)
+        {
+            Item suit = SpawnItem(id, offset, airlock);
+            if (!suit.OwnInventory.AllItems.Any())
+            {
+                Entity.Spawner.AddItemToSpawnQueue(ItemPrefab.Prefabs["oxygentank".ToIdentifier()],
+                    suit.OwnInventory, spawnIfInventoryFull: false);
+                Entity.Spawner.Update(createNetworkEvents: false);
+            }
+            return suit;
+        }
+    }
+
+    private static Vector2 RoomCenter(Hull compartment) =>
+        new(compartment.WorldPosition.X, compartment.WorldRect.Y - compartment.WorldRect.Height + 65);
+
+    private Character SpawnCharacter(string job, float offset, bool player = false, Hull? compartment = null)
+    {
+        compartment ??= room;
+        Vector2 position = RoomCenter(compartment) + new Vector2(offset, 0);
+        var info = new CharacterInfo("human".ToIdentifier(), name: "Scenario " + job,
+            jobOrJobPrefab: JobPrefab.Get(job.ToIdentifier()));
+        var npc = Character.Create(info, position, "era-scenario",
+            isRemotePlayer: player, hasAi: !player, spawnInitialItems: false);
+        npc.TeamID = player || compartment.Submarine != outpost ? CharacterTeamType.Team1 : CharacterTeamType.FriendlyNPC;
+        npc.TeleportTo(position);
+        npc.Enabled = true;
+        characters.Add(npc);
+        Advance(Step);
+        Check(npc.CurrentHull == compartment, $"Could not place {job} into the scenario room.");
+        Check(npc.IsPlayer == player, $"The game assigned an unexpected player flag to {job}.");
+        return npc;
+    }
+
+    private Item SpawnItem(Identifier identifier, float offset, Hull? compartment = null)
+    {
+        compartment ??= room;
+        Check(ItemPrefab.Prefabs.TryGet(identifier, out var prefab), $"Missing item prefab {identifier}.");
+        Item? result = null;
+        Entity.Spawner.AddItemToSpawnQueue(prefab!, RoomCenter(compartment) + new Vector2(offset, 0),
+            onSpawned: item => result = item);
+        Entity.Spawner.Update(createNetworkEvents: false);
+        Check(result != null, $"Could not spawn {identifier}.");
+        items.Add(result!);
+        Advance(Step);
+        Check(result!.CurrentHull == compartment, $"Could not place {identifier} into the scenario room.");
+        return result;
+    }
+
+    private Item SpawnRod(float offset)
+    {
+        Item rod = SpawnItem(RodId, offset);
+        rod.AddTag(Active);
+        return rod;
+    }
+
+    private void RemoveEmergencyGear()
+    {
+        foreach (Item item in Item.ItemList.Where(item => item.Submarine == outpost &&
+            (item.Prefab.Identifier == CrateId || item.Prefab.Identifier == TongsId ||
+             item.Prefab.Identifier == SuitId || item.Prefab.Identifier == "hazmatsuit2".ToIdentifier())).ToArray())
+        {
+            item.Remove();
+        }
+    }
+
+    private static bool HasArrestOrder(Character guard, Character carrier) =>
+        ((HumanAIController)guard.AIController).ObjectiveManager.Objectives.OfType<AIObjectiveCombat>()
+            .Any(goal => goal.Enemy == carrier && goal.Mode == AIObjectiveCombat.CombatMode.Arrest && !goal.Abandon);
+
+    private void Advance(float seconds) => Until(() => false, seconds, failure: null);
+
+    private void Until(Func<bool> condition, float seconds, string? failure)
+    {
+        for (int frame = 0; frame < Math.Ceiling(seconds / Step); frame++)
+        {
+            if (condition()) { return; }
+            foreach (Character npc in Character.CharacterList.Where(npc =>
+                npc.CurrentHull?.Submarine == outpost && !characters.Contains(npc)).ToArray())
+            {
+                npc.Remove();
+            }
+            Timing.TotalTime += Step;
+            Timing.TotalTimeUnpaused += Step;
+            GameMain.GameScreen.Update(Step);
+            Entity.Spawner.Update(createNetworkEvents: false);
+            CoroutineManager.Update(paused: false, Step);
+            foreach (var hook in postUpdate) { hook(Step); }
+        }
+        if (failure != null) { Check(condition(), failure); }
+    }
+
+    private static void Check(bool condition, string failure)
+    {
+        if (!condition) { throw new InvalidOperationException(failure); }
+    }
+}

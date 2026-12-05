@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ContentPackage name="Enhanced Reactors — AI Awareness Addon" modversion="0.3.9" corepackage="false" gameversion="1.15.34.1">
+  <Dependency identifier="enhancedreactors" ids="3045796581" names="Enhanced Reactors" />
+  <PluginInfo file="%ModDir%/PluginInfo.xml" />
+  <Text file="%ModDir%/Text/English.xml" />
+  <Text file="%ModDir%/Text/Russian.xml" />
+</ContentPackage>
