@@ -2,8 +2,9 @@ name: Workshop CI
 
 on:
   pull_request:
+    branches: [main]
   push:
-    branches: ['**']
+    branches: [main, 'feature/**', 'fix/**']
   workflow_dispatch:
     inputs:
       publish:
@@ -29,11 +30,42 @@ jobs:
             tar -xz -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
 
+  server-checks:
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main')
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      EnableNETAnalyzers: 'true'
+      TreatWarningsAsErrors: 'true'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Download public Steam dependencies
+        env:
+          INCLUDE_WORKSHOP: ${{ github.event_name == 'pull_request' }}
+        run: ./scripts/Get-CiSteamDependencies.ps1 -DedicatedServer -IncludeWorkshop:($env:INCLUDE_WORKSHOP -eq 'true')
+      - name: Build the server DLL
+        if: github.event_name == 'push'
+        run: dotnet build src/Server/EnhancedReactorAI.Server.csproj --configuration Release
+      - name: Build the server DLL and run scenarios
+        if: github.event_name == 'pull_request'
+        run: ./Test-Mod.ps1 -ServerOnly
+
   test-and-publish:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: lint-workflow
     runs-on: windows-2025
     timeout-minutes: 40
+    environment: workshop
     concurrency:
       group: steam-workshop
     defaults:
@@ -41,24 +73,18 @@ jobs:
         shell: pwsh
     env:
       WORKSHOP_ID: ${{ vars.STEAM_WORKSHOP_ID }}
+      PUBLISH: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Validate release inputs
-        env:
-          PUBLISH: ${{ inputs.publish }}
         run: |
           if ($env:PUBLISH -ne 'true') { return }
           [UInt64] $id = 0
           if ($env:WORKSHOP_ID -notmatch '^[1-9][0-9]*$' -or
               -not [UInt64]::TryParse($env:WORKSHOP_ID, [ref] $id) -or $id -eq 3045796581) {
             throw 'Set STEAM_WORKSHOP_ID to the ID of the existing add-on Workshop item.'
-          }
-          $manifest = [xml](Get-Content mod/filelist.xml -Raw -Encoding UTF8)
-          $expectedRef = "refs/tags/v$($manifest.DocumentElement.GetAttribute('modversion'))"
-          if ($env:GITHUB_REF -cne $expectedRef) {
-            throw "Select $expectedRef to publish this version."
           }
       - uses: actions/setup-dotnet@v6
         with:
@@ -69,48 +95,11 @@ jobs:
         env:
           STEAM_USERNAME: ${{ secrets.STEAM_USERNAME }}
           STEAM_CONFIG_VDF: ${{ secrets.STEAM_CONFIG_VDF }}
-        run: |
-          if (!$env:STEAM_USERNAME -or !$env:STEAM_CONFIG_VDF) {
-            throw 'Set the STEAM_USERNAME and STEAM_CONFIG_VDF Actions secrets.'
-          }
-          $steamDir = Join-Path $env:RUNNER_TEMP 'steamcmd'
-          $gameDir = Join-Path $env:RUNNER_TEMP 'Barotrauma'
-          $zip = Join-Path $env:RUNNER_TEMP 'steamcmd.zip'
-          Invoke-WebRequest 'https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip' -OutFile $zip
-          Expand-Archive -LiteralPath $zip -DestinationPath $steamDir
-          New-Item -ItemType Directory -Path (Join-Path $steamDir 'config') -Force | Out-Null
-          [IO.File]::WriteAllBytes((Join-Path $steamDir 'config/config.vdf'),
-            [Convert]::FromBase64String($env:STEAM_CONFIG_VDF))
-          $env:STEAM_CONFIG_VDF = $null
-          $steam = Join-Path $steamDir 'steamcmd.exe'
-          Push-Location -LiteralPath $steamDir
-          try {
-            $commands = @('+force_install_dir', $gameDir, '+login', $env:STEAM_USERNAME,
-              '+app_update', '602960', '+workshop_download_item', '602960', '3045796581', '+quit')
-            & $steam '+@ShutdownOnFailedCommand' 1 '+@NoPromptForPassword' 1 @commands
-            if ($LASTEXITCODE -ne 0) { throw "SteamCMD download failed ($LASTEXITCODE)." }
-          } finally {
-            Pop-Location
-          }
-          $server = Get-Item -LiteralPath (Join-Path $gameDir 'DedicatedServer.dll')
-          $manifest = [xml](Get-Content mod/filelist.xml -Raw -Encoding UTF8)
-          $expectedVersion = $manifest.DocumentElement.GetAttribute('gameversion')
-          if ($server.VersionInfo.FileVersion -ne $expectedVersion) {
-            throw "Steam installed Barotrauma $($server.VersionInfo.FileVersion), expected $expectedVersion."
-          }
-          $dependency = @($steamDir, $gameDir) | ForEach-Object {
-            Join-Path $_ 'steamapps/workshop/content/602960/3045796581'
-          } | Where-Object {
-            Test-Path -LiteralPath (Join-Path $_ 'filelist.xml') -PathType Leaf
-          } | Select-Object -First 1
-          if (!$dependency) { throw 'SteamCMD did not download Enhanced Reactors.' }
-          "BAROTRAUMA_DIR=$gameDir" >> $env:GITHUB_ENV
-          "ENHANCED_REACTORS_DIR=$dependency" >> $env:GITHUB_ENV
+        run: ./scripts/Get-CiSteamDependencies.ps1 -IncludeWorkshop
       - name: Run C# analyzers, server scenarios and package checks
         env:
           EnableNETAnalyzers: 'true'
           TreatWarningsAsErrors: 'true'
-          PUBLISH: ${{ inputs.publish }}
         run: |
           $staging = Join-Path $env:RUNNER_TEMP 'workshop-staging'
           New-Item -ItemType Directory -Path $staging | Out-Null
@@ -128,7 +117,7 @@ jobs:
           path: ${{ env.WORKSHOP_PACKAGE }}
           if-no-files-found: error
       - name: Update the existing Workshop item
-        if: inputs.publish
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish
         env:
           STEAM_USERNAME: ${{ secrets.STEAM_USERNAME }}
         run: |
@@ -150,6 +139,10 @@ jobs:
             "changenote" "Version $version"
           }
           "@ | Set-Content -LiteralPath $config -Encoding utf8NoBOM
+          $main = git ls-remote --exit-code origin refs/heads/main
+          if ($LASTEXITCODE -ne 0 -or ($main -split '\s+')[0] -cne $env:GITHUB_SHA) {
+            throw 'This run is no longer at the tip of main. Start a new release from main.'
+          }
           Push-Location -LiteralPath $steamDir
           try {
             $commands = @('+login', $env:STEAM_USERNAME, '+workshop_build_item', $config, '+quit')

@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [string] $GameDir,
-    [string] $EnhancedReactorsDir
+    [string] $EnhancedReactorsDir,
+    [switch] $ServerOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,7 +27,14 @@ $env:BAROTRAUMA_DIR = $GameDir
 $project = Join-Path $PSScriptRoot 'tests\OutpostScenarios\OutpostScenarios.csproj'
 dotnet build $project --configuration Release --verbosity quiet -p:NuGetAudit=false
 if ($LASTEXITCODE -ne 0) { throw 'Could not compile the scenario runner.' }
-powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Build-Mod.ps1')
+$modPackage = Join-Path $PSScriptRoot 'artifacts\Release\EnhancedReactorAIMod'
+if ($ServerOnly) {
+    $serverProject = Join-Path $PSScriptRoot 'src\Server\EnhancedReactorAI.Server.csproj'
+    dotnet build $serverProject --configuration Release
+    $modPackage = Join-Path $PSScriptRoot 'mod'
+} else {
+    powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Build-Mod.ps1')
+}
 if ($LASTEXITCODE -ne 0) { throw 'Could not build the mod under test.' }
 
 function Copy-ScenarioFiles([string] $source, [string] $destination) {
@@ -36,6 +44,9 @@ function Copy-ScenarioFiles([string] $source, [string] $destination) {
 
 $gameVersion = (Get-Item -LiteralPath $server).VersionInfo.FileVersion
 $testRoot = Join-Path $PSScriptRoot "artifacts\scenarios\$gameVersion"
+if ($ServerOnly) {
+    $testRoot = Join-Path $PSScriptRoot "artifacts\scenarios\server-only\$gameVersion"
+}
 New-Item -ItemType Directory -Path $testRoot -Force | Out-Null
 foreach ($folder in 'Content','Data') {
     Copy-ScenarioFiles (Join-Path $GameDir $folder) (Join-Path $testRoot $folder)
@@ -44,7 +55,21 @@ $workshopManifest = Join-Path $EnhancedReactorsDir 'filelist.xml'
 $workshopHash = (Get-FileHash -LiteralPath $workshopManifest).Hash.Substring(0, 12)
 $dependencyFolder = "LocalMods/EnhancedReactors-$workshopHash"
 Copy-ScenarioFiles $EnhancedReactorsDir (Join-Path $testRoot $dependencyFolder)
-Copy-ScenarioFiles (Join-Path $PSScriptRoot 'artifacts\Release\EnhancedReactorAIMod') (Join-Path $testRoot 'LocalMods\EnhancedReactorAIMod')
+$testPackage = Join-Path $testRoot 'LocalMods\EnhancedReactorAIMod'
+Copy-ScenarioFiles $modPackage $testPackage
+if ($ServerOnly) {
+    $pluginInfoPath = Join-Path $testPackage 'PluginInfo.xml'
+    $pluginInfo = [xml](Get-Content -LiteralPath $pluginInfoPath -Raw -Encoding UTF8)
+    foreach ($client in $pluginInfo.SelectNodes('/PluginInfo/MainAssemblyInfo[@targets="Client"]')) {
+        [void]$client.ParentNode.RemoveChild($client)
+    }
+    $pluginInfo.Save($pluginInfoPath)
+
+    $serverDll = Join-Path $PSScriptRoot 'src\Server\bin\Release\net8.0\EnhancedReactorAI.Server.dll'
+    $serverDir = Join-Path $testPackage 'Windows\Server'
+    New-Item -ItemType Directory -Path $serverDir -Force | Out-Null
+    Copy-Item -LiteralPath $serverDll -Destination $serverDir -Force
+}
 
 $saveDir = Join-Path $testRoot 'Saves'
 New-Item -ItemType Directory -Path (Join-Path $saveDir 'Multiplayer') -Force | Out-Null

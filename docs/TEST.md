@@ -10,7 +10,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Test-Mod.ps1
 
 [Test-Mod.ps1](../Test-Mod.ps1) reads paths from explicit arguments, environment variables, or local configuration. `-GameDir` points to the folder containing `DedicatedServer.dll`. `-EnhancedReactorsDir` points to the dependency folder containing `filelist.xml`. The script builds the scenario runner and both addon DLLs, copies the game resources and mod packages to `artifacts/scenarios/<game-version>/`, writes the server configuration, and runs the checks there. Test mods and saves stay in `artifacts`. Subsequent runs update the resource copy. Run tests for a given version sequentially because they share the same directory.
 
-[Prepare-Workshop.ps1](../Prepare-Workshop.ps1) runs these scenarios before checking versions and packaging a release. A manual run of [Workshop CI](../.github/workflows/workshop.yml) runs the scenarios and C# analyzers on Windows. Leave `publish` disabled to get a checked artifact without uploading it. Pushes and pull requests run `actionlint` on the workflow YAML.
+Use `-ServerOnly` with Barotrauma Dedicated Server to build only the server DLL and run the same scenarios in `artifacts/scenarios/server-only/<game-version>/`. This mode stages a server-only mod package for the tests.
+
+GitHub Actions runs `actionlint` and builds the server DLL with C# analyzers on pushes to `feature/*` and `fix/*`. Pull requests targeting `main` also run all server scenarios. These checks download their dependencies anonymously and need no Steam credentials from contributors.
 
 ## How the simulation works
 
@@ -35,9 +37,9 @@ Each scenario resets reputation before it starts. Cleanup removes temporary char
 
 ## Reading the results
 
-- A successful run prints `PASS` for each scenario and ends with `Outpost scenarios: 32/32 passed.` A failure returns a nonzero exit code and stops release preparation.
+- A successful run prints `PASS` for each scenario and ends with `Outpost scenarios: 32/32 passed.` A failure returns a nonzero exit code so the CI check fails.
 - If the run fails before the first `PASS`, check the resolved paths, the game version, the dependency manifest, and the `Enabled packages` line. When package loading fails, the runner reports available manifest errors and plugin messages.
 - If a scenario fails, start with the `FAIL` line. The following output includes NPC compartments, coordinates, current objectives, condition, and inventory, as well as item owners and shielding. Compare this information with the setup in the scenario. Run it again if the game simulation may have affected the setup.
 - Add checks to the group whose behavior changes. When changing scenario setup, keep the assertion about the observable result. Update the table when coverage changes.
 
-The suite checks server behavior at one generated outpost and on one submarine with Enhanced Reactors installed. Use in-game sessions or a publishing run to verify the client interface, multiplayer connections, other outpost configurations, or an actual Workshop update. The scenarios use Enhanced Reactors XML effects without LuaCs and do not require the Home & Harbor DLC.
+The suite checks server behavior at one generated outpost and on one submarine with Enhanced Reactors installed. Use in-game sessions to verify the client interface, multiplayer connections, and other outpost configurations. The scenarios use Enhanced Reactors XML effects without LuaCs and do not require the Home & Harbor DLC.
