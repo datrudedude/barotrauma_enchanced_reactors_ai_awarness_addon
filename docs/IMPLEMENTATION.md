@@ -36,4 +36,4 @@ A confirmed incident and each attributable death cost 5 points each. `ApplyPenal
 
 ## Publishing
 
-[Workshop CI](../.github/workflows/workshop.yml) lints YAML on pushes and pull requests. A manual run downloads dependencies from Steam, checks the game version, builds with C# analyzers, and runs the scenarios. Publishing requires `publish` to be enabled, a version tag, and the ID of the existing Workshop item. SteamCMD reads the session secret from the runner environment. Set the ID and session in GitHub using the variables listed in the [README](../README.md).
+[Workshop CI](../.github/workflows/workshop.yml) lints YAML on pushes and pull requests. A manual run downloads dependencies from Steam, checks the game version, builds with C# analyzers, and runs the scenarios. Publishing requires `publish` to be enabled, a version tag, and the ID of the existing Workshop item. SteamCMD reads the session secret from the runner environment. The workflow defines the GitHub variables and secrets used for this step. Can be triggered only by maintainer of repository.
