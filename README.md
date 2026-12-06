@@ -57,3 +57,7 @@ Tell me what changed, why, and how you checked it. For gameplay changes, describ
 This project started as a heavily vibe-coded mod, so I'm okay to review AI-written code. However, I will only consider contributions from people who understand the code they submit, what it does, why it is needed, and why it was implemented that way
 
 If you're working with an AI coding agent, start with [AGENTS.md](AGENTS.md). It points to the [implementation notes](docs/IMPLEMENTATION.md), [gameplay rules](docs/FEATURES.md), and [test guide](docs/TEST.md) for project context.
+
+## License
+
+This addon is [MIT-licensed](LICENSE). Use it, modify it, and share it with the license notice intact.
