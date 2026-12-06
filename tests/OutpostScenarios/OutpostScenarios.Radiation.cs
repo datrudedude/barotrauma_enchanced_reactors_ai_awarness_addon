@@ -315,6 +315,79 @@ internal sealed partial class OutpostScenarios
             "The NPC did not pick a single refuge that avoids both the rod and the known Geiger source.");
     }
 
+    private void IdlePathAvoidsKnownRadiation()
+    {
+        var observer = SpawnCharacter("assistant", 0);
+        var ai = (HumanAIController)observer.AIController;
+        var manager = ai.ObjectiveManager;
+        HoldPosition(observer);
+        var route = room.GetConnectedHulls(includingThis: false)
+            .Where(end => end.Submarine == outpost && end.WaterPercentage < 5)
+            .OrderByDescending(end => Vector2.DistanceSquared(end.WorldPosition, room.WorldPosition))
+            .Select(end => ai.PathSteering.PathFinder.FindPath(observer.SimPosition,
+                Submarine.GetRelativeSimPosition(observer, end), outpost, startHull: room,
+                nodeFilter: node => node.Waypoint.CurrentHull?.Submarine == outpost,
+                endNodeFilter: node => node.Waypoint.CurrentHull == end))
+            .First(path => !path.Unreachable && path.Nodes.Select(node => node.CurrentHull).Distinct().Count() >= 3);
+        var destination = route.Nodes.Last().CurrentHull;
+        var hazardous = route.Nodes.Select(node => node.CurrentHull).First(hull => hull != null && hull != room && hull != destination);
+        var source = SpawnCharacter("assistant", 30, player: true, compartment: hazardous);
+        var carrier = SpawnCharacter("assistant", 0, player: true, compartment: hazardous);
+        HoldPosition(SpawnCharacter("assistant", -35, compartment: hazardous));
+        var counter = CarryCounter(carrier);
+        Contaminate(source, 40);
+        Until(() => Knows(observer, source), 3, "The observer did not learn about the intermediate source.");
+        counter.Remove();
+        var uninformed = SpawnCharacter("assistant", -20);
+        var uninformedAi = (HumanAIController)uninformed.AIController;
+        Check(!Knows(uninformed, source), "The second NPC unexpectedly heard the original alert.");
+        manager.ClearForcedOrder();
+        Until(() => manager.CurrentObjective is AIObjectiveIdle, 4, "The witness did not return to ordinary idling.");
+
+        var safe = new SteeringPath();
+        safe.AddNode(route.Nodes.First(node => node.CurrentHull == room));
+        ai.PathSteering.SetPath(safe.Nodes.Last().SimPosition, safe);
+        RunPluginUpdate();
+        Check(ai.PathSteering.CurrentPath == safe && !HasDetour(observer), "A safe vanilla path was replaced.");
+
+        var blocked = CopyRoute();
+        var unawareRoute = CopyRoute();
+        ai.PathSteering.SetPath(blocked.Nodes.Last().SimPosition, blocked);
+        uninformedAi.PathSteering.SetPath(unawareRoute.Nodes.Last().SimPosition, unawareRoute);
+        RunPluginUpdate();
+        Check(ai.PathSteering.CurrentPath != blocked && HasDetour(observer) && Knows(observer, source),
+            "The witness kept a route through the known hazard or forgot the source.");
+        Check(uninformedAi.PathSteering.CurrentPath == unawareRoute && !HasDetour(uninformed),
+            "The path restriction leaked to an NPC who never received the alert.");
+
+        var order = HoldPosition(observer);
+        RunPluginUpdate();
+        Check(manager.ForcedOrder == order && !HasDetour(observer), "A work order did not displace the idle detour.");
+        manager.ClearForcedOrder();
+        Until(() => manager.CurrentObjective is AIObjectiveIdle, 4, "The witness did not resume idling after the order.");
+
+        // Use the normal report handler to deliver a clearance without waiting for unrelated background radiation.
+        var known = Field(KnowledgeOf(observer, source), "LastSeen");
+        var resolved = Activator.CreateInstance(ModAssembly.GetType("EnhancedReactorAI.ThreatResolved", throwOnError: true)!,
+            known, false)!;
+        RadiationResponse!.GetType().GetMethod("Report", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(RadiationResponse, new[] { resolved, observer, outpost });
+        Check(!Knows(observer, source), "The all-clear did not clear the route restriction's source.");
+        ai.PathSteering.SetPath(route.Nodes.Last().SimPosition, route);
+        RunPluginUpdate();
+        Check(ai.PathSteering.CurrentPath == route && !HasDetour(observer),
+            "The previous route stayed blocked after the all-clear.");
+
+        bool HasDetour(Character npc) => ((HumanAIController)npc.AIController).ObjectiveManager.Objectives
+            .Any(goal => IsAvoidingThreat(goal, "GeigerIdle"));
+        SteeringPath CopyRoute()
+        {
+            var copy = new SteeringPath();
+            foreach (var node in route.Nodes) { copy.AddNode(node); }
+            return copy;
+        }
+    }
+
     internal void RunRadiationBenchmark()
     {
         var source = SpawnCharacter("assistant", 0, player: true);

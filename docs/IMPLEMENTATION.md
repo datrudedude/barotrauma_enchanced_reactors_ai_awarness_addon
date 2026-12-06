@@ -35,6 +35,8 @@ Movement, firefighting, and cleanup remain ongoing tasks that reevaluate current
 
 Refuge selection checks the native waypoint graph, environmental safety, the NPC's unsafe compartments, and visible hostile characters. A portable source's observed position remains available immediately to reports and memory. Movement uses the last compartment seen for at least one second and excludes both compartments when selecting a new refuge during a crossing. Existing routes continue as long as their destination remains safe. [MovementProgress](../src/Shared/MovementProgress.cs) tracks forward progress through waypoints and improvement in distance while the objective is running, so passing the same segment repeatedly does not extend the timeout.
 
+The Geiger response checks the remaining vanilla idle waypoints after a retreat. A path that crosses a personally known hazardous compartment is cleared, even if the destination is safe. A replacement uses the native pathfinder with a node filter and an endpoint off ladders and stairs. If there is no safe route, the NPC waits and checks again after two seconds. The filter reads the NPC's own knowledge and applies only to autonomous idle movement and the associated retreat.
+
 [ProtectionGear](../src/Shared/ProtectionGear.cs) records the suit, source rods, and origin cabinet when the addon equips a suit. It returns the borrowed suit after a five-second safe interval without active hazards or response work. Return uses a cabinet the NPC can already reach in its compartment, with a local drop as fallback.
 
 ## NPC behavior entry points

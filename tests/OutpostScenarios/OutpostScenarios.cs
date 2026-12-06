@@ -95,7 +95,8 @@ internal sealed partial class OutpostScenarios
             ("stalled submarine retreat switches to another refuge", StalledRodRetreat),
             ("a reported contaminated NPC waits and yields to assigned work", ContaminatedNpcWaits),
             ("borrowed protection is returned after a safe interval", ReturnsBorrowedSuit),
-            ("radiation refuge rejects flooding, fire and visible hostiles", RefugeRejectsNewHazards)
+            ("radiation refuge rejects flooding, fire and visible hostiles", RefugeRejectsNewHazards),
+            ("idle paths avoid known radiation between safe endpoints", IdlePathAvoidsKnownRadiation)
         };
         string? filter = Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER");
         if (!string.IsNullOrEmpty(filter))

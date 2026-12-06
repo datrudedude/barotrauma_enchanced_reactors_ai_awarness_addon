@@ -77,7 +77,8 @@ internal sealed class IndirectRadiationResponse
         {
             if (npc.Removed || npc.IsDead ||
                 (listener.Known.Count == 0 && avoidance.Get(npc, AvoidanceMode.Geiger) == null &&
-                    avoidance.Get(npc, AvoidanceMode.ContaminatedWait) == null))
+                    avoidance.Get(npc, AvoidanceMode.ContaminatedWait) == null &&
+                    avoidance.Get(npc, AvoidanceMode.GeigerIdle) == null))
             {
                 StopMovement(npc);
                 listeners.Remove(npc);
@@ -100,6 +101,7 @@ internal sealed class IndirectRadiationResponse
     internal void Reset()
     {
         avoidance.Reset(AvoidanceMode.Geiger);
+        avoidance.Reset(AvoidanceMode.GeigerIdle);
         avoidance.Reset(AvoidanceMode.ContaminatedWait);
         listeners.Clear();
         threats.Clear();
@@ -113,6 +115,7 @@ internal sealed class IndirectRadiationResponse
     private void StopMovement(Character npc)
     {
         avoidance.Stop(npc, AvoidanceMode.Geiger);
+        avoidance.Stop(npc, AvoidanceMode.GeigerIdle);
         avoidance.Stop(npc, AvoidanceMode.ContaminatedWait);
     }
 
@@ -366,9 +369,11 @@ internal sealed class IndirectRadiationResponse
         var objective = manager.CurrentObjective;
         var task = avoidance.Get(npc, AvoidanceMode.Geiger);
         var wait = avoidance.Get(npc, AvoidanceMode.ContaminatedWait);
+        var idleDetour = avoidance.Get(npc, AvoidanceMode.GeigerIdle);
         if (npc.IsIncapacitated || npc.IsHandcuffed || manager.CurrentOrder != null ||
             ThreatAvoidance.HasEmergencyWork(npc) ||
             (objective is { Abandon: false, IsCompleted: false } && objective != task?.Goal && objective != wait?.Goal &&
+                objective != idleDetour?.Goal &&
                 objective is not AIObjectiveIdle { Behavior: not AIObjectiveIdle.BehaviorType.StayInHull }))
         {
             StopMovement(npc);
@@ -376,34 +381,100 @@ internal sealed class IndirectRadiationResponse
         }
 
         bool HasRod(Hull hull) => sources.Rods.Values.Any(rod => sources.PlanningRoom(rod.Rod) == hull && rod.Carrier != npc);
-
-        bool danger = IsKnownDanger(npc, listener, room, npc.WorldPosition);
-        bool unsafeIdleTarget = objective is AIObjectiveIdle { TargetHull: { } idleRoom } && IsKnownDanger(npc, idleRoom);
+        bool Blocked(Hull hull) => listener.Known.Values.Any(known => IsDangerFor(npc, known) &&
+                (known.PlanningPlace.Room == hull || known.Movement.Crossing(hull, Timing.TotalTimeUnpaused))) ||
+            HasRod(hull) || sources.Rods.Values.Any(rod => rod.Carrier != npc && sources.Crossing(rod.Rod, hull));
+        bool danger = listener.Known.Values.Any(known => IsDangerFor(npc, known) && known.PlanningPlace.Room == room);
         bool knowsOwnContamination = listener.Known.Values.Any(known => !known.ClearedLocation &&
             known.LastSeen.Level >= RadiationLevel.Medium && known.Threat.Key.Entity == npc);
         if (knowsOwnContamination && !danger && ThreatAvoidance.IsSafeFor(npc, room) && !HasRod(room))
         {
             avoidance.Stop(npc, AvoidanceMode.Geiger);
+            avoidance.Stop(npc, AvoidanceMode.GeigerIdle);
             avoidance.Move(npc, room, room, AvoidanceMode.ContaminatedWait);
             return;
         }
         avoidance.Stop(npc, AvoidanceMode.ContaminatedWait);
-        if (!danger && !unsafeIdleTarget && (task == null || task.Refuge == room))
+        if (task is { Goal: { Abandon: false, IsCompleted: false } } &&
+            !task.HasArrived(npc) && ThreatAvoidance.IsSafeFor(npc, task.Refuge) && !Blocked(task.Refuge) &&
+            UnsafePathRoom(ai, hull => hull != room && Blocked(hull)) == null)
         {
-            avoidance.Stop(npc, AvoidanceMode.Geiger);
             return;
         }
-        if (task is { Goal: { Abandon: false, IsCompleted: false }, Refuge: var previous } &&
-            ThreatAvoidance.IsSafeFor(npc, previous) && !IsKnownDanger(npc, previous) && !HasRod(previous)) { return; }
         avoidance.Stop(npc, AvoidanceMode.Geiger);
+        if (!danger)
+        {
+            GuardIdleRoute(npc, listener, room, ai, objective as AIObjectiveIdle, idleDetour, Blocked, now);
+            return;
+        }
+        avoidance.Stop(npc, AvoidanceMode.GeigerIdle);
         if (now < listener.RetryAt) { return; }
         listener.RetryAt = now + 2;
         RefugeSearches++;
-        var refuge = danger ? avoidance.FindRefuge(npc, room, hull => HasRod(hull) ||
-            sources.Rods.Values.Any(rod => rod.Carrier != npc && sources.Crossing(rod.Rod, hull))) : room;
-        if (refuge == null || !ThreatAvoidance.IsSafeFor(npc, refuge) || HasRod(refuge)) { return; }
-        avoidance.Move(npc, refuge, room, AvoidanceMode.Geiger);
+        var anchor = avoidance.FindGroundDestination(npc, room, Blocked, allowCurrentRoom: false);
+        if (anchor?.CurrentHull is not { } refuge) { return; }
+        avoidance.Move(npc, refuge, room, AvoidanceMode.Geiger, anchor: anchor,
+            allowNode: point => point.CurrentHull is { } hull && (hull == npc.CurrentHull || !Blocked(hull)));
     }
+
+    private void GuardIdleRoute(Character npc, Listener listener, Hull room, HumanAIController ai, AIObjectiveIdle? idle,
+        ThreatAvoidance.Task? detour, Func<Hull, bool> blocked, double now)
+    {
+        if (!listener.Known.Values.Any(known => IsDangerFor(npc, known)))
+        {
+            avoidance.Stop(npc, AvoidanceMode.GeigerIdle);
+            return;
+        }
+        if (detour != null)
+        {
+            if (detour.SourceRoom is not { } avoided || !blocked(avoided) ||
+                !ThreatAvoidance.IsSafeFor(npc, detour.Refuge) || blocked(detour.Refuge))
+            {
+                avoidance.Stop(npc, AvoidanceMode.GeigerIdle);
+                return;
+            }
+            if (!detour.Goal.Abandon && !detour.Goal.IsCompleted &&
+                (detour.Hold ? now < detour.Until : !detour.HasArrived(npc)) &&
+                UnsafePathRoom(ai, blocked) == null) { return; }
+            avoidance.Stop(npc, AvoidanceMode.GeigerIdle);
+            if (!detour.Hold && detour.HasArrived(npc)) { return; }
+        }
+
+        Hull? unsafeRoom = detour?.SourceRoom;
+        if (idle != null)
+        {
+            unsafeRoom = idle.TargetHull is { } target && blocked(target) ? target : UnsafePathRoom(ai, blocked);
+            // Free wandering may have no path when it reaches the lip of a ladder or an open doorway.
+            if (unsafeRoom == null && ai.PathSteering.CurrentPath is not { Unreachable: false, Finished: false })
+            {
+                unsafeRoom = Gap.GapList.Where(gap => gap.IsRoomToRoom &&
+                        Vector2.DistanceSquared(gap.WorldPosition, npc.WorldPosition) <= 100 * 100 &&
+                        gap.linkedTo.Contains(room))
+                    .SelectMany(gap => gap.linkedTo.OfType<Hull>())
+                    .FirstOrDefault(hull => hull != room && blocked(hull));
+            }
+        }
+        if (unsafeRoom == null) { return; }
+
+        ai.SteeringManager.Reset();
+        ai.PathSteering.ResetPath();
+        idle?.Reset();
+        var anchor = avoidance.FindGroundDestination(npc, room, blocked, allowCurrentRoom: false);
+        bool hold = anchor == null;
+        if (hold && npc.IsClimbing)
+        {
+            anchor = avoidance.FindGroundDestination(npc, room, blocked, allowCurrentRoom: true);
+        }
+        var refuge = anchor?.CurrentHull ?? room;
+        if (!ThreatAvoidance.IsSafeFor(npc, refuge) || blocked(refuge)) { return; }
+        avoidance.Move(npc, refuge, unsafeRoom, AvoidanceMode.GeigerIdle, hold ? now + 2 : double.PositiveInfinity,
+            anchor, point => point.CurrentHull is { } hull && !blocked(hull), hold);
+    }
+
+    private static Hull? UnsafePathRoom(HumanAIController ai, Func<Hull, bool> blocked) =>
+        ai.PathSteering.CurrentPath is { Unreachable: false, Finished: false } path
+            ? path.Nodes.Skip(Math.Max(0, path.CurrentIndex)).Select(point => point.CurrentHull).OfType<Hull>().FirstOrDefault(blocked)
+            : null;
 
     internal bool IsKnownDanger(Character npc, Hull room) =>
         listeners.TryGetValue(npc, out var listener) && IsKnownDanger(npc, listener, room, room.WorldPosition);
