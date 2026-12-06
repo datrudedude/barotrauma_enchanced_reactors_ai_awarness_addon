@@ -128,8 +128,14 @@ if ($IncludeWorkshop) {
         Initialize-SteamCmd
         Push-Location -LiteralPath $steamDir
         try {
-            & $steam @startup +login anonymous +workshop_download_item $gameAppId $workshopId +quit
-            if ($LASTEXITCODE -ne 0) { throw "Enhanced Reactors download failed ($LASTEXITCODE)." }
+            $output = & $steam @startup +login anonymous +workshop_download_item $gameAppId $workshopId +quit
+            $exitCode = $LASTEXITCODE
+            $output | Write-Host
+            # A fresh SteamCMD can report 7 after updating itself and completing the download.
+            $confirmedDownload = $output -match ('^Success\. Downloaded item ' + $workshopId + ' to ')
+            if ($exitCode -ne 0 -and ($exitCode -ne 7 -or -not $confirmedDownload)) {
+                throw "Enhanced Reactors download failed ($exitCode)."
+            }
         } finally {
             Pop-Location
         }
