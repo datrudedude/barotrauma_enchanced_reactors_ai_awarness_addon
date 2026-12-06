@@ -52,6 +52,8 @@ internal sealed partial class OutpostScenarios
             ("unattended rod with equipment", () => UnattendedRod(withSuit: true, withTongs: true)),
             ("unattended rod without a suit", () => UnattendedRod(withSuit: false, withTongs: true)),
             ("unattended rod without suit or tongs", () => UnattendedRod(withSuit: false, withTongs: false)),
+            ("spent rod falls back to hands when reserved tongs become full", () => CleanupGripFails(dropped: false)),
+            ("spent rod falls back to hands after leaving the grip", () => CleanupGripFails(dropped: true)),
             ("full crate and deconstructor fallback", FullCrate),
             ("witnessed carrier and dropped rod", WitnessedCarrier),
             ("radiation death, unrelated death and reputation cap", RadiationDeaths),
@@ -89,7 +91,9 @@ internal sealed partial class OutpostScenarios
             ("submarine radiation memory follows observations and yields to work and fire", SubmarineRadiationMovement),
             ("exposed rod observations reach multiple event reactions without assigning blame", RodObservationEvents),
             ("outpost rod retreat avoids a known Geiger hazard", () => MixedThreatRefuge(onOutpost: true)),
-            ("submarine rod retreat avoids a known Geiger hazard", () => MixedThreatRefuge(onOutpost: false))
+            ("submarine rod retreat avoids a known Geiger hazard", () => MixedThreatRefuge(onOutpost: false)),
+            ("stalled submarine retreat switches to another refuge", StalledRodRetreat),
+            ("a reported contaminated NPC waits and yields to assigned work", ContaminatedNpcWaits)
         };
         string? filter = Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER");
         if (!string.IsNullOrEmpty(filter))
@@ -259,6 +263,52 @@ internal sealed partial class OutpostScenarios
         Check(originalContents.SequenceEqual(crate.OwnInventory.AllItems), "The engineer disturbed the full crate.");
         Check(reputation.Value == before, "An unattended rod changed reputation.");
         Until(() => rod.Removed, 15, "The deconstructor did not process the rod.");
+    }
+
+    private void CleanupGripFails(bool dropped)
+    {
+        RemoveEmergencyGear();
+        var worker = SpawnCharacter("engineer", 0, player: true);
+        var tongs = SpawnItem(TongsId, 0);
+        var crate = SpawnItem(CrateId, dropped ? 205 : 0);
+        var spare = dropped ? null : SpawnItem(SpentRodId, 5);
+        spare?.RemoveTag(Active);
+        var rod = SpawnItem(SpentRodId, 10);
+        Check(worker.Inventory.TryPutItem(tongs, worker, Hands), "Could not equip the test tongs.");
+        var type = ModAssembly.GetType("EnhancedReactorAI.EngineerCleanup", throwOnError: true)!;
+        const BindingFlags privateStatic = BindingFlags.NonPublic | BindingFlags.Static;
+        const BindingFlags privateInstance = BindingFlags.NonPublic | BindingFlags.Instance;
+        double now = Timing.TotalTimeUnpaused;
+        var job = type.GetMethod("TryCreate", privateStatic)!.Invoke(null,
+            new object[] { worker, rod, outpost, new[] { tongs, crate }, Array.CreateInstance(type, 0), now, false });
+        Check(job != null, "Could not reserve the test tongs and destination.");
+        var advance = type.GetMethod("Continue", privateInstance)!;
+        // Isolate pickup and transport from crate placement to control the loss of the grip.
+        type.GetField("crateReady", privateInstance)!.SetValue(job, true);
+        if (spare != null)
+        {
+            Check(tongs.OwnInventory.TryPutItem(spare, worker), "Could not fill the reserved grip.");
+        }
+        else
+        {
+            StepCleanup();
+            Check(rod.ParentInventory?.Owner == tongs, "The worker did not secure the initial grip.");
+            rod.Drop(worker);
+            Check(rod.ParentInventory == null, "Could not simulate loss of the grip.");
+        }
+        StepCleanup();
+        Check(rod.ParentInventory?.Owner == worker || rod.ParentInventory?.Owner == crate,
+            "The worker did not pick up the rod by hand after losing the grip.");
+        if (rod.ParentInventory?.Owner != crate)
+        {
+            worker.TeleportTo(crate.WorldPosition + new Vector2(0, 15));
+            Advance(Step);
+            StepCleanup();
+        }
+        Check(rod.ParentInventory?.Owner == crate, "The worker did not finish disposal after losing the grip.");
+
+        void StepCleanup() => advance.Invoke(job,
+            new object[] { now, (Action<ISpatialEntity>)(_ => { }), (Action)(() => { }) });
     }
 
     private void WitnessedCarrier()
@@ -533,6 +583,31 @@ internal sealed partial class OutpostScenarios
     private static AIObjective? RodAvoidance(Character crew) =>
         ((HumanAIController)crew.AIController).ObjectiveManager.Objectives
             .FirstOrDefault(goal => IsAvoidingThreat(goal, "SubmarineRod"));
+
+    private void StalledRodRetreat()
+    {
+        var compartment = GetSubmarineRoom();
+        var crew = SpawnCharacter("assistant", 0, compartment: compartment);
+        var carrier = SpawnCharacter("captain", -60, player: true, compartment: compartment);
+        var rod = SpawnItem(SpentRodId, -60, compartment);
+        Check(carrier.Inventory.TryPutItem(rod, carrier, Hands), "Could not equip the test rod.");
+        Vector2 hold = RoomCenter(compartment);
+        crew.TeleportTo(hold);
+        var manager = ((HumanAIController)crew.AIController).ObjectiveManager;
+        Until(() => manager.CurrentObjective == RodAvoidance(crew) && RodAvoidance(crew) != null, 1,
+            "The crew member did not start retreating.");
+        var first = (AIObjectiveGoTo)RodAvoidance(crew)!;
+        Until(() =>
+        {
+            if (RodAvoidance(crew) is AIObjectiveGoTo replacement && replacement.Target != first.Target) { return true; }
+            crew.TeleportTo(hold);
+            return false;
+        }, 8, "The crew member kept trying the same refuge while unable to move.");
+        var replacement = RodAvoidance(crew)!;
+        crew.Remove();
+        RunPluginUpdate();
+        Check(!replacement.Abandon, "Removing the responder invoked GoTo.OnAbandon against a removed character.");
+    }
 
     private static bool IsAvoidingThreat(AIObjective? goal, string mode) =>
         goal is { Abandon: false } && goal.GetType().Name == "ThreatAvoidanceMovement" &&

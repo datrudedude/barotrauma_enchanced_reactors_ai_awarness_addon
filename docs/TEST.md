@@ -33,7 +33,7 @@ Close Barotrauma and run `powershell -NoProfile -ExecutionPolicy Bypass -File sc
 | `erai_test list` | List the commands. |
 | `erai_test load submarine` | Open the Dugong sandbox. Walk between compartments and decks. |
 | `erai_test load outpost` | Start a disposable campaign and open the seeded outpost. Choose a dry compartment on the station. |
-| `erai_test start rod-floor [gear\|none]` | Watch the civilian retreat and the engineer recover the spent rod. `gear` adds a charged suit, tongs and a crate. `none` uses the gear already on the level. |
+| `erai_test start rod-floor [gear\|none]` | Check the rod ID and initial position in F3, then watch the civilian retreat and the engineer recover it. `gear` requires a wide room and places the charged suit, tongs and crate away from the rod. `none` uses the gear already on the level. |
 | `erai_test start rod-carry` | Free both hands. The scene equips a charged hazmat suit and puts an exposed rod in the tongs. Walk past guards or through several submarine compartments. |
 | `erai_test start geiger <item\|character\|area>` | Use a charged counter near radioactive waste, a contaminated NPC or a fixed radiation zone. Listen for the warning. |
 | `erai_test add-source <item\|character\|area>` | Add a source in the current compartment. Place sources in different rooms or on different decks to test independent reports. |
@@ -42,16 +42,19 @@ Close Barotrauma and run `powershell -NoProfile -ExecutionPolicy Bypass -File sc
 
 Use the main menu to switch test locations. If a native character has despawned or the original compartment has become unsafe, reload the test round. Restore the Release build with `scripts/Build-Mod.ps1 -Install` when returning to regular play.
 
+For a reset or movement issue, capture the full console message and stack. The Debug client labels addon update failures and includes the step that failed during a scene reset. Record which scene was active, the compartment, and whether another mod also reproduces the message during normal play.
+
 ## Coverage
 
-`OutpostScenarios.Run` lists all **40 scenarios** by name. Set `ENHANCED_REACTOR_SCENARIO_FILTER` to run matching scenarios during local debugging. The table summarizes what the suite checks.
+`OutpostScenarios.Run` lists all **44 scenarios** by name. Set `ENHANCED_REACTOR_SCENARIO_FILTER` to run matching scenarios during local debugging. The table summarizes what the suite checks.
 
 | Group | Behavior under test |
 | --- | --- |
 | Geiger alerts | Real ER effects verify held and inventoried counters, silence on the floor and in a nested bag, depletion, and one isolated signal. Separate scenarios cover station-wide warnings, independent all-clears, and re-alerting from the same source. On the submarine they cover local speech, matching and mismatched radio channels, source movement, and work and fire priorities. |
 | Shared threats | Two reactions each receive the same rod detection, movement, and resolution events. Observation without a confirmed violation leaves reputation intact. At an outpost and on a submarine, an NPC retreating from a rod picks a single objective whose destination avoids a known Geiger hazard. |
+| Navigation and waiting | A crew member who makes no progress switches refuges. Removing that NPC discards the movement assignment safely. A contaminated resident waits after hearing the warning, follows an order when one arrives, and resumes normal movement after an all-clear. |
 | Outpost supplies | The scenario clears existing supplies from a generated outpost. The plugin adds one suit, one set of tongs, and one crate. The suit has oxygen, the items end up in suitable locations, and further updates leave the stock unchanged. |
-| Shielding and cleanup | A closed crate triggers neither a penalty nor an arrest. An unattended, radioactive spent rod is cleaned up with full gear, with tongs only, or without either item. A full crate remains untouched, and the deconstructor processes the rod. |
+| Shielding and cleanup | A closed crate triggers neither a penalty nor an arrest. An unattended, radioactive spent rod is cleaned up with full gear, with tongs only, or without either item. Cleanup continues by hand if the reserved tongs become full or release the rod during transport. A full crate remains untouched, and the deconstructor processes the rod. |
 | Witnesses and reputation | Carrying a rod in sight of residents and then dropping it leads to a single incident penalty and an arrest objective. The scenarios also check deaths from rod exposure, deaths from other damage, deaths without an identified carrier, the vanilla reputation cap, and reactor leaks that start before or after an attributable dose. |
 | Submarines and priorities | Crew members and mechanics react to rods carried by hand or with tongs, as well as rods in an open crate. An NPC can move to a neighboring compartment, and shielding ends avoidance. Floor cleanup interrupts routine work, uses available gear, and allows previous work to resume. Firefighting takes priority over both avoidance and cleanup. |
 | Reactor room | Idle NPCs avoid selecting the reactor room as a place to stay. Explicit objectives and scripted `StayInHull` behavior remain available. |
@@ -61,7 +64,7 @@ Use the main menu to switch test locations. If a native character has despawned 
 
 ## Reading the results
 
-- A successful full run prints `PASS` for each scenario and ends with `Outpost scenarios: 40/40 passed.` A failure returns a nonzero exit code so the CI check fails.
+- A successful full run prints `PASS` for each scenario and ends with `Outpost scenarios: 44/44 passed.` A failure returns a nonzero exit code so the CI check fails.
 - If the run fails before the first `PASS`, check the resolved paths, the game version, the dependency manifest, and the `Enabled packages` line. When package loading fails, the runner reports available manifest errors and plugin messages.
 - If a scenario fails, start with the `FAIL` line. The following output includes NPC compartments, coordinates, current objectives, condition, and inventory, as well as item owners and shielding. Compare this information with the setup in the scenario. Run it again if the game simulation may have affected the setup.
 - Add checks to the group whose behavior changes. When changing scenario setup, keep the assertion about the observable result. Update the table when coverage changes.

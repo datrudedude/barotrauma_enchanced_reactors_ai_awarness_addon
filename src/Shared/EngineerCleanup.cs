@@ -20,6 +20,8 @@ internal sealed class EngineerCleanup
     private readonly double deadline;
     private bool suppliesReady;
     private bool crateReady;
+    private bool tongsRejected;
+    private bool pickedUpWithTongs;
 
     private EngineerCleanup(Character engineer, Item rod, Submarine submarine,
         Item? destination, OutpostOceanDisposal? ocean, Item? suit, Item? tongs, double now)
@@ -37,8 +39,11 @@ internal sealed class EngineerCleanup
     }
 
     internal Item Rod { get; }
+    internal Character Responder => engineer;
+    internal bool Failed { get; private set; }
     internal bool UsesOcean => ocean != null;
     internal bool ReservesSuit(Item item) => suit == item;
+    internal void MarkFailed() => Failed = true;
 
     internal static bool IsTechnician(Character npc) => npc.HasJob("engineer") || npc.HasJob("mechanic");
 
@@ -96,7 +101,7 @@ internal sealed class EngineerCleanup
             {
                 return true;
             }
-            if (now < gearDeadline + 4 && tongs != null &&
+            if (now < gearDeadline + 4 && tongs != null && tongs.OwnInventory?.CanBePut(Rod) == true &&
                 OutpostEquipment.IsAvailableTo(tongs, engineer) &&
                 !TryGetEquipment(tongs, move, InvSlotType.LeftHand, InvSlotType.RightHand))
             {
@@ -167,9 +172,10 @@ internal sealed class EngineerCleanup
     internal void Release()
     {
         ocean?.CloseExit();
+        if (engineer.Removed) { return; }
         if (engineer.SelectedItem == destination) { engineer.SelectedItem = null; }
         if (engineer.SelectedSecondaryItem == destination) { engineer.SelectedSecondaryItem = null; }
-        if (Rod.GetRootInventoryOwner() == engineer && !Rod.Removed)
+        if (!Rod.Removed && Rod.GetRootInventoryOwner() == engineer)
         {
             // Leave the source recoverable if a transfer failed or the NPC was incapacitated.
             (Rod.RootContainer ?? Rod).Drop(engineer);
@@ -236,16 +242,30 @@ internal sealed class EngineerCleanup
         if (Rod.ParentInventory?.Owner is Character owner && owner != engineer &&
             !engineer.CanAccessInventory(owner.Inventory))
         {
+            MarkFailed();
             return false;
         }
-        if (tongs?.OwnInventory is { } grip && engineer.HasEquippedItem(tongs) &&
-            grip.TryPutItem(Rod, engineer))
+        if (!tongsRejected && tongs is { Removed: false, OwnInventory: { } grip } && engineer.HasEquippedItem(tongs))
         {
-            return true;
+            // A second pickup means the rod escaped this grip during transport.
+            if (!pickedUpWithTongs && grip.CanBePut(Rod) && grip.TryPutItem(Rod, engineer) &&
+                Rod.ParentInventory == grip)
+            {
+                pickedUpWithTongs = true;
+                return true;
+            }
+            tongsRejected = true;
+            if (engineer.Inventory.GetItemInLimbSlot(InvSlotType.LeftHand) != null &&
+                engineer.Inventory.GetItemInLimbSlot(InvSlotType.RightHand) != null)
+            {
+                tongs.Drop(engineer);
+            }
         }
         // This uses the normal pickup interaction and therefore keeps the source mod's burns
         // and inventory restrictions when suitable tools are unavailable.
-        return Rod.GetComponent<Pickable>()?.Pick(engineer) == true && Rod.GetRootInventoryOwner() == engineer;
+        bool pickedUp = Rod.GetComponent<Pickable>()?.Pick(engineer) == true && Rod.GetRootInventoryOwner() == engineer;
+        if (!pickedUp) { MarkFailed(); }
+        return pickedUp;
     }
 
     private static bool CanReceive(Item destination, Item rod, Character engineer)

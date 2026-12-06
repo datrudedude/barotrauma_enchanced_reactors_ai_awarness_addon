@@ -23,6 +23,7 @@ internal sealed class ManualScenario
     private readonly Reputation? reputation;
     private readonly float initialReputation;
     private readonly HashSet<Item> initialCuffs;
+    internal Item? FloorRod { get; private set; }
 
     internal Settings Options { get; }
     internal Character Player { get; }
@@ -63,14 +64,22 @@ internal sealed class ManualScenario
         switch (Options.Name)
         {
             case "rod-floor":
-                SpawnRod(Room, "emptyfuelrod", 0);
+                if (Options.Gear && Room.WorldRect.Width < 450)
+                {
+                    throw new InvalidOperationException("Choose a wider room for rod-floor gear so the crate and rod can start apart.");
+                }
+                FloorRod = SpawnRod(Room, "emptyfuelrod", Options.Gear ? 185 : 0);
                 SpawnNpc(Room, "engineer", "ERA Engineer", -85);
                 SpawnNpc(Room, "assistant", "ERA Civilian", 70);
                 if (Options.Gear)
                 {
-                    SpawnSuit(Room, -125);
+                    SpawnSuit(Room, -185);
                     SpawnItem(Room, "fuelrodtongs", -110);
                     SpawnItem(Room, "fuelrodcrate", -145);
+                }
+                if (FloorRod.ParentInventory != null)
+                {
+                    throw new InvalidOperationException("The test rod was spawned inside an inventory.");
                 }
                 break;
             case "rod-carry":

@@ -9,6 +9,7 @@ namespace EnhancedReactorAI;
 internal sealed class CleanupAssignments
 {
     private readonly Dictionary<Item, EngineerCleanup> jobs = new();
+    private readonly Dictionary<(Item Rod, Character Responder), double> failed = new();
 
     internal bool IsAssigned(Item rod) => jobs.ContainsKey(rod);
     internal bool ReservesSuit(Item suit) => jobs.Values.Any(job => job.ReservesSuit(suit));
@@ -18,7 +19,11 @@ internal sealed class CleanupAssignments
     {
         if (IsAssigned(rod)) { return null; }
         Item[]? items = null;
-        var responders = candidates.ToArray();
+        foreach (var key in failed.Keys.Where(key => key.Rod.Removed || key.Responder.Removed || failed[key] <= now).ToArray())
+        {
+            failed.Remove(key);
+        }
+        var responders = candidates.Where(responder => !failed.ContainsKey((rod, responder))).ToArray();
         var assignment = TryAssign(ocean: false);
         return assignment ?? (allowOcean ? TryAssign(ocean: true) : null);
 
@@ -40,6 +45,9 @@ internal sealed class CleanupAssignments
     {
         if (jobs.GetValueOrDefault(job.Rod) != job) { return; }
         jobs.Remove(job.Rod);
+        if (job.Failed && !job.Rod.Removed) { failed[(job.Rod, job.Responder)] = Timing.TotalTimeUnpaused + 12; }
         job.Release();
     }
+
+    internal void ResetFailures() => failed.Clear();
 }

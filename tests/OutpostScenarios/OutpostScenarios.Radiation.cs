@@ -189,6 +189,42 @@ internal sealed partial class OutpostScenarios
         finally { fire.Remove(); }
     }
 
+    private void ContaminatedNpcWaits()
+    {
+        var source = SpawnCharacter("assistant", 30);
+        var carrier = SpawnCharacter("assistant", 0, player: true);
+        var witness = SpawnCharacter("assistant", -45);
+        HoldPosition(witness);
+        var holding = HoldPosition(source);
+        var manager = ((HumanAIController)source.AIController).ObjectiveManager;
+        Contaminate(source, 40);
+        Advance(0.75f);
+        Check(!HasWait(), "The source stopped wandering before anyone discovered its contamination.");
+        var counter = CarryCounter(carrier);
+        Until(() => Knows(source, source), 3, "The contaminated NPC did not receive the alert.");
+        Check(!HasWait() && manager.ForcedOrder == holding, "The alert interrupted an existing order.");
+        manager.SetForcedOrder(null);
+        Until(HasWait, 3, "The contaminated NPC did not wait once free of other work.");
+        Check(!manager.Objectives.Any(goal => IsAvoidingThreat(goal, "Geiger")), "The source tried to flee its own radiation.");
+        var resumed = HoldPosition(source);
+        Until(() => !HasWait() && manager.CurrentObjective == resumed, 2, "The new order did not take priority.");
+        manager.SetForcedOrder(null);
+        Until(HasWait, 2, "The grounded response did not resume after the order.");
+        SetCounter(counter, false);
+        Decontaminate(source);
+        // Test the response to a delivered all-clear separately from the live silence checks.
+        // Other emitters on this shared map can keep the counter from becoming quiet.
+        var observed = Field(KnowledgeOf(source, source), "LastSeen");
+        Check(observed != null, "The test source had no recorded Geiger observation.");
+        var resolved = Activator.CreateInstance(ModAssembly.GetType("EnhancedReactorAI.ThreatResolved", throwOnError: true)!,
+            observed, false)!;
+        RadiationResponse!.GetType().GetMethod("Report", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(RadiationResponse, new[] { resolved, witness, outpost });
+        Until(() => !Knows(source, source) && !HasWait(), 2, "The all-clear did not restore ordinary movement.");
+
+        bool HasWait() => manager.Objectives.Any(goal => IsAvoidingThreat(goal, "ContaminatedWait"));
+    }
+
     private void RodObservationEvents()
     {
         var events = Field(RadiationResponse, "events")!;
@@ -346,8 +382,10 @@ internal sealed partial class OutpostScenarios
 
     private static void Decontaminate(Character character) => character.CharacterHealth.ReduceAfflictionOnAllLimbs(Contamination, 1000);
 
-    private object? RadiationResponse => Field(postUpdate.Single(hook => hook.Method.DeclaringType?.Assembly.GetName().Name == "EnhancedReactorAI.Server").Target,
-        "radiationResponse");
+    private PluginOnPostUpdateDelegate ModUpdate =>
+        postUpdate.Single(hook => hook.Method.DeclaringType?.Assembly.GetName().Name == "EnhancedReactorAI.Server");
+    private Assembly ModAssembly => ModUpdate.Method.DeclaringType!.Assembly;
+    private object? RadiationResponse => Field(ModUpdate.Target, "radiationResponse");
 
     private static object? Field(object? instance, string name) => instance?.GetType().GetField(name,
         BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(instance);

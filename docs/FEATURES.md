@@ -11,6 +11,7 @@ An exposed active fuel rod is a hazard, including a spent rod that still emits r
 - NPCs can hear the Enhanced Reactors counter in someone's hands or directly in their inventory, including a player's counter. A silent, switched-off, depleted, dropped, or nested counter does not raise an alert in the supported ER version. New alerts start at the medium reading. Nearby NPCs identify the item, character, or area producing the reading. An unidentified reading marks the measurement point.
 - Outpost residents share alerts and all-clears across the station. Submarine NPCs share them over local speech or compatible equipped radios. Each NPC remembers individual sources until the end of the round. A direct sighting or a new report updates the last known location. Idle NPCs avoid the hazard, while orders, work, firefighting, and rescue take priority.
 - When retreating, NPCs look for a compartment clear of both exposed rods and radiation sources they know about. An unreported Geiger hazard can still go unnoticed.
+- NPCs who learn they are the source of contamination wait where they are when idle and safe. Work, orders, firefighting, and nearby hazards take priority. An all-clear resumes normal idling.
 - Three seconds of confirmed silence near the source or measurement point clears that alert. A weak signal still interrupts the silence check. Silence at a moved source's old location only clears that point. An all-clear leaves other alerts in the same compartment intact. A new medium reading from a cleared source raises a fresh alert immediately.
 
 ## Outposts
@@ -30,6 +31,8 @@ An exposed active fuel rod is a hazard, including a spent rod that still emits r
 ## Cleanup and firefighting
 
 Engineers and mechanics are preferred for cleanup at both locations. Another NPC can take over if they are busy or unavailable. The assigned NPC tries to get suitable protection and tongs before picking up the rod. Cleanup can proceed without protective gear. A usable suit needs oxygen, and availability depends on the item's condition and whether the NPC can reach it.
+
+If the tongs reject a rod or lose it in transit, the NPC tries picking the rod up directly. Another NPC can take over if pickup or movement fails.
 
 NPCs look for a shielded crate with room first, then an available deconstructor. At an outpost, the last resort is to release the rod through the outer hatch of a suitable airlock. The NPC chooses the disposal method before picking up the rod. For airlock disposal, they try to get a reinforced hazmat suit and can switch from a standard suit before carrying the rod. They can still release it from inside the airlock without a suit. If no disposal method is available, the rod stays in the game and NPCs continue treating it as a hazard.
 

@@ -7,6 +7,7 @@
 - [Plugin.cs](../src/Shared/Plugin.cs) implements `IBarotraumaPlugin` and registers native update and round-end hooks. The addon does not require LuaCs. The response systems update roughly every 0.25 seconds of game time. They clear temporary objectives and state when the round ends or the plugin unloads. The addon uses the existing campaign save format and the game's reputation system.
 - Set local absolute paths in the ignored `Directory.Build.local.props` using the [template](../Directory.Build.local.props.example). [MSBuild](../Directory.Build.props) and the [scripts](../scripts/Get-ModPath.ps1) read this file. [Build-Mod.ps1](../scripts/Build-Mod.ps1) packages `mod/` and both DLLs.
 - The Debug client registers `erai_test` through `IDebugConsole`. It opens an isolated single-player round and uses native entities and Enhanced Reactors effects. Scene cleanup reuses the plugin reset while retaining the current outpost's stock state. The [test guide](TEST.md) covers the commands.
+- Manual reset cancels AI objectives while participants still exist. The Debug client reports reset failures with the failing step and logs the first full stack of each distinct addon update failure per round.
 
 ## Hazard detection
 
@@ -31,6 +32,8 @@ Geiger reports use the game's chat rules. The speech reaction selects local spee
 `ThreatWitnessed` triggers the outpost warning when a player is first witnessed carrying the rod. Evidence gathered after the warning can produce `ViolationConfirmed`. A qualifying death can produce `ThreatDeathAttributed` even after the rod was contained or removed. Reputation and guard enforcement subscribe independently. The incident owns duplicate protection, while NPC knowledge belongs to the detection and reporting system.
 
 Movement, firefighting, and cleanup remain ongoing tasks that reevaluate current conditions. [ThreatAvoidance](../src/Shared/ThreatAvoidance.cs) tracks one avoidance objective per NPC. It shares refuge selection across rod and Geiger responses and excludes compartments with another exposed rod or a Geiger hazard known to that NPC. Outpost retreat keeps its short refuge hold and priority. Submarine rod avoidance yields to firefighting, and Geiger avoidance stays below work orders. Geiger refuge retries are throttled.
+
+Refuge selection checks the native waypoint graph before issuing a GoTo objective. Existing goals are retained while their refuge and the source compartment stay valid. [MovementProgress](../src/Shared/MovementProgress.cs) tracks the current path node and local movement while the objective is running. A stalled refuge or cleanup responder is deferred briefly so another destination or responder can be tried.
 
 ## NPC behavior entry points
 

@@ -33,7 +33,13 @@ public sealed class Plugin : IBarotraumaPlugin
         PluginServiceProvider.GetService<ISimpleHookService>()
             .RegisterHook<PluginOnPostUpdateDelegate>(deltaTime =>
             {
-                if (GameMain.Client == null) { Update(deltaTime); }
+                if (GameMain.Client != null) { return; }
+#if DEBUG
+                try { Update(deltaTime); }
+                catch (System.Exception error) when (manualScenarios != null) { manualScenarios.ReportUpdateFailure(error); }
+#else
+                Update(deltaTime);
+#endif
             });
 #else
         PluginServiceProvider.GetService<ISimpleHookService>()
@@ -65,11 +71,11 @@ public sealed class Plugin : IBarotraumaPlugin
 
     public void Dispose()
     {
+        Reset();
 #if CLIENT && DEBUG
         manualScenarios?.Dispose();
         manualScenarios = null;
 #endif
-        Reset();
     }
 
     private void Update(float deltaTime)
@@ -77,6 +83,7 @@ public sealed class Plugin : IBarotraumaPlugin
 #if CLIENT && DEBUG
         manualScenarios?.Update();
 #endif
+        avoidance.Update();
         response.Update(deltaTime);
         submarineResponse.Update(deltaTime);
         radiationResponse.Update(deltaTime);
@@ -90,5 +97,6 @@ public sealed class Plugin : IBarotraumaPlugin
         avoidance.Reset();
         firefighting.Reset();
         threats.Reset();
+        cleanup.ResetFailures();
     }
 }

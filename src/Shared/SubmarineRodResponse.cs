@@ -168,6 +168,7 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
     private sealed class CleanupObjective : AIObjective
     {
         private AIObjectiveGoTo? movement;
+        private MovementProgress progress = new();
         private double nextAction;
         private bool released;
         private readonly CleanupAssignments assignments;
@@ -204,6 +205,13 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
             if (now >= nextAction)
             {
                 nextAction = now + UpdateInterval;
+                if (movement is { Abandon: true, IsCompleted: false } ||
+                    progress.IsStalled(character, movement is { Abandon: false, IsCompleted: false }, now))
+                {
+                    Job.MarkFailed();
+                    Cancel();
+                    return;
+                }
                 if (Job.Rod.ParentInventory != null && Job.Rod.GetRootInventoryOwner() != character ||
                     !Job.Continue(now, Move, () => movement = null))
                 {
@@ -217,6 +225,7 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
         private void Move(ISpatialEntity target)
         {
             if (movement is { Abandon: false, IsCompleted: false } && movement.Target == target) { return; }
+            if (movement?.Target != target) { progress = new MovementProgress(); }
             movement = new AIObjectiveGoTo(target, character, objectiveManager, getDivingGearIfNeeded: false)
             {
                 AllowGoingOutside = false,

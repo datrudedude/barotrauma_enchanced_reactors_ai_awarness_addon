@@ -1,5 +1,6 @@
 #if DEBUG
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Barotrauma;
@@ -18,6 +19,7 @@ internal sealed class ManualScenarios : IDisposable
     private string? loading;
     private DateTime loadDeadline;
     private bool reloadRequired;
+    private readonly HashSet<string> loggedFailures = new();
 
     internal ManualScenarios(IDebugConsole console, Action resetThreats)
     {
@@ -61,6 +63,15 @@ internal sealed class ManualScenarios : IDisposable
         playground = null;
         scene = null;
         reloadRequired = false;
+        loggedFailures.Clear();
+    }
+
+    internal void ReportUpdateFailure(Exception error)
+    {
+        if (loggedFailures.Add(error.GetType().FullName + error.StackTrace))
+        {
+            console.ThrowError("Enhanced Reactor AI update failed.", error);
+        }
     }
 
     public void Dispose()
@@ -117,7 +128,8 @@ internal sealed class ManualScenarios : IDisposable
         }
         catch (Exception error)
         {
-            console.ThrowError(error.Message, error is ArgumentException or InvalidOperationException ? null : error);
+            console.ThrowError(error.Message,
+                error is ArgumentException or InvalidOperationException && error.InnerException == null ? null : error);
         }
     }
 
@@ -206,7 +218,8 @@ internal sealed class ManualScenarios : IDisposable
             scene = next;
             string instructions = options.Name switch
             {
-                "rod-floor" => "Watch the engineer and civilian respond to the rod.",
+                "rod-floor" => $"Rod #{next.FloorRod!.ID} started loose on the floor at {next.FloorRod.WorldPosition}. " +
+                    "Watch the engineer and civilian respond when the simulation advances.",
                 "rod-carry" => "Walk past NPCs and through nearby compartments with the exposed rod.",
                 _ => $"{next.DescribeSources().Single()}. Use the counter near this source, then move away or stop it."
             };
@@ -223,12 +236,23 @@ internal sealed class ManualScenarios : IDisposable
     {
         if (scene is not { } active) { return; }
         scene = null;
-        active.RemoveObjects();
-        resetThreats();
-        if (!active.RestoreParticipants())
+        string step = "cancel AI tasks";
+        try
+        {
+            resetThreats();
+            step = "remove scenario objects";
+            active.RemoveObjects();
+            step = "restore participants";
+            if (!active.RestoreParticipants())
+            {
+                reloadRequired = true;
+                throw new InvalidOperationException("A participant was removed or could not be restored. Reload the test round.");
+            }
+        }
+        catch (Exception error)
         {
             reloadRequired = true;
-            throw new InvalidOperationException("A participant was removed or could not be restored. Reload the test round.");
+            throw new InvalidOperationException($"Scene reset could not {step}. Reload the test round.", error);
         }
         console.NewMessage("Scene cleared. Participant health, reputation, and threat responses have been reset.");
     }

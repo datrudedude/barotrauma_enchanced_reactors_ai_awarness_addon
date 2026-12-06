@@ -6,11 +6,13 @@ using Microsoft.Xna.Framework;
 
 namespace EnhancedReactorAI;
 
-internal enum AvoidanceMode { Geiger, SubmarineRod, OutpostRod }
+internal enum AvoidanceMode { ContaminatedWait, Geiger, SubmarineRod, OutpostRod }
 
 internal sealed class ThreatAvoidance
 {
     private readonly Dictionary<Character, Task> tasks = new();
+    private readonly Dictionary<(Character Npc, Hull Refuge), double> retries = new();
+    private double nextProgressCheck;
     internal Func<Character, Hull, bool>? IsKnownDanger { get; set; }
 
     internal Task? Get(Character npc, AvoidanceMode mode) =>
@@ -27,12 +29,16 @@ internal sealed class ThreatAvoidance
         {
             if (previous.Mode > mode && !previous.Goal.Abandon && !previous.Goal.IsCompleted) { return; }
             if (previous.Mode == mode && previous.Refuge == refuge && previous.SourceRoom == sourceRoom &&
-                !previous.Goal.Abandon && !previous.Goal.IsCompleted && Timing.TotalTimeUnpaused < previous.Until) { return; }
+                !previous.Goal.Abandon && !previous.Goal.IsCompleted)
+            {
+                tasks[npc] = previous with { Until = until };
+                return;
+            }
             previous.Goal.Abandon = true;
         }
         var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
         var goal = new ThreatAvoidanceMovement(refuge, npc, manager, mode);
-        tasks[npc] = new(mode, refuge, sourceRoom, goal, until);
+        tasks[npc] = new(mode, refuge, sourceRoom, goal, until, new MovementProgress());
         manager.AddObjective(goal);
         manager.SortObjectives();
     }
@@ -40,8 +46,9 @@ internal sealed class ThreatAvoidance
     internal void Stop(Character npc, AvoidanceMode mode)
     {
         if (Get(npc, mode) is not { } task) { return; }
-        task.Goal.Abandon = true;
         tasks.Remove(npc);
+        // GoTo.OnAbandon can face the destination and needs the NPC's live collider.
+        if (!npc.Removed && !task.Goal.Abandon && !task.Goal.IsCompleted) { task.Goal.Abandon = true; }
     }
 
     internal void Reset(AvoidanceMode? mode = null)
@@ -49,6 +56,30 @@ internal sealed class ThreatAvoidance
         foreach (var (npc, task) in tasks.ToArray())
         {
             if (mode == null || task.Mode == mode) { Stop(npc, task.Mode); }
+        }
+        if (mode == null)
+        {
+            retries.Clear();
+            nextProgressCheck = 0;
+        }
+    }
+
+    internal void Update()
+    {
+        double now = Timing.TotalTimeUnpaused;
+        if (now < nextProgressCheck || tasks.Count == 0 && retries.Count == 0) { return; }
+        nextProgressCheck = now + 0.25;
+        foreach (var key in retries.Keys.Where(key => key.Npc.Removed || key.Refuge.Removed || retries[key] <= now).ToArray())
+        {
+            retries.Remove(key);
+        }
+        foreach (var (npc, task) in tasks.ToArray())
+        {
+            if (task.Mode == AvoidanceMode.ContaminatedWait || npc.CurrentHull == task.Refuge ||
+                npc.Removed || npc.IsIncapacitated || npc.AIController is not HumanAIController ai) { continue; }
+            if (!task.Goal.Abandon && !task.Progress.IsStalled(npc, ai.ObjectiveManager.CurrentObjective == task.Goal, now)) { continue; }
+            retries[(npc, task.Refuge)] = now + 12;
+            Stop(npc, task.Mode);
         }
     }
 
@@ -59,16 +90,27 @@ internal sealed class ThreatAvoidance
         return room.GetConnectedHulls(includingThis: false, ignoreClosedGaps: ignoreClosedGaps)
             .Where(hull => hull.Submarine == room.Submarine && IsSafe(hull) &&
                 !ai.UnreachableHulls.Contains(hull) && (!excludeUnsafeHulls || !ai.UnsafeHulls.Contains(hull)) &&
-                !exposed(hull) && IsKnownDanger?.Invoke(npc, hull) != true)
+                !exposed(hull) && IsKnownDanger?.Invoke(npc, hull) != true && !retries.ContainsKey((npc, hull)))
             .OrderBy(hull => clearance == null ? 0 : Math.Min(1, clearance(hull)) * -1)
             .ThenBy(hull => Vector2.DistanceSquared(npc.WorldPosition, hull.WorldPosition))
-            .FirstOrDefault();
+            .FirstOrDefault(hull =>
+            {
+                if (HasRoute(npc, ai, room, hull)) { return true; }
+                retries[(npc, hull)] = Timing.TotalTimeUnpaused + 4;
+                return false;
+            });
     }
+
+    private static bool HasRoute(Character npc, HumanAIController ai, Hull from, Hull to) =>
+        !ai.PathSteering.PathFinder.FindPath(npc.SimPosition, Submarine.GetRelativeSimPosition(npc, to),
+            from.Submarine, startHull: from, nodeFilter: node => node.Waypoint.CurrentHull?.Submarine == from.Submarine,
+            endNodeFilter: node => node.Waypoint.CurrentHull == to).Unreachable;
 
     internal static bool IsSafe(Hull hull) => !hull.Removed && hull.OxygenPercentage > 35 &&
         hull.WaterPercentage < 50 && hull.LethalPressure <= 0 && hull.FireSources.Count == 0;
 
-    internal sealed record Task(AvoidanceMode Mode, Hull Refuge, Hull? SourceRoom, AIObjective Goal, double Until);
+    internal sealed record Task(AvoidanceMode Mode, Hull Refuge, Hull? SourceRoom, AIObjective Goal, double Until,
+        MovementProgress Progress);
 }
 
 // Keep a single avoidance objective per NPC and leave vanilla GoTo orders intact.
@@ -77,13 +119,17 @@ internal sealed class ThreatAvoidanceMovement : AIObjectiveGoTo
     internal AvoidanceMode Mode { get; }
 
     internal ThreatAvoidanceMovement(Hull refuge, Character npc, AIObjectiveManager manager, AvoidanceMode mode)
-        : base(refuge, npc, manager, repeat: true, getDivingGearIfNeeded: false)
+        : base(mode == AvoidanceMode.ContaminatedWait ? npc : refuge, npc, manager, repeat: true, getDivingGearIfNeeded: false)
     {
         Mode = mode;
         AllowGoingOutside = false;
         SpeakIfFails = false;
         switch (mode)
         {
+            case AvoidanceMode.ContaminatedWait:
+                IsWaitOrder = true;
+                PriorityGetter = () => 1.5f;
+                break;
             case AvoidanceMode.OutpostRod:
                 ForceHighestPriority = true;
                 break;

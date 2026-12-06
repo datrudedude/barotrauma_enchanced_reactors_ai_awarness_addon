@@ -171,7 +171,7 @@ internal sealed class OutpostResponse
 
     internal void Reset(bool keepStock = false)
     {
-        foreach (var task in tasks.Values) { task.Objective.Abandon = true; }
+        foreach (var npc in tasks.Keys.ToArray()) { StopCleanupMovement(npc); }
         foreach (var cleanup in cleanups.Values) { cleanupAssignments.Release(cleanup); }
         avoidance.Reset(AvoidanceMode.OutpostRod);
         foreach (var suspect in suspects.Values) { suspect.Expires = 0; }
@@ -399,13 +399,19 @@ internal sealed class OutpostResponse
             return;
         }
         if (npc.CurrentHull is not { } room) { return; }
-        var refuge = FindRefuge(ignoreClosedGaps: true);
+        var sourceRoom = ExposedRod.GetRoom(nearby);
+        var previous = avoidance.Get(npc, AvoidanceMode.OutpostRod);
+        var refuge = previous is { Goal: { Abandon: false, IsCompleted: false } } && previous.SourceRoom == sourceRoom &&
+            ThreatAvoidance.IsSafe(previous.Refuge) && !rods.Any(rod => ExposedRod.GetRoom(rod) == previous.Refuge) &&
+            avoidance.IsKnownDanger?.Invoke(npc, previous.Refuge) != true
+            ? previous.Refuge
+            : FindRefuge(ignoreClosedGaps: true);
         if (refuge == null && IsMerchant(npc)) { refuge = FindRefuge(ignoreClosedGaps: false); }
         if (refuge != null)
         {
             StopCleanupMovement(npc);
             SuspendMerchantOrder(npc);
-            avoidance.Move(npc, refuge, ExposedRod.GetRoom(nearby), AvoidanceMode.OutpostRod, now + 4);
+            avoidance.Move(npc, refuge, sourceRoom, AvoidanceMode.OutpostRod, now + 4);
         }
         else { StopTask(npc); }
 
@@ -421,6 +427,7 @@ internal sealed class OutpostResponse
         {
             if (!staff.Contains(pair.Key) || firefighterPreference.HasFireWork(pair.Key) ||
                 ExposedRod.GetRoom(pair.Value.Rod)?.FireSources.Count > 0 ||
+                CleanupMovementFailed(pair.Key, pair.Value, now) ||
                 !pair.Value.Continue(now, target => Move(pair.Key, target, now, keepGear: pair.Value.UsesOcean),
                     () => StopTask(pair.Key)))
             {
@@ -463,6 +470,18 @@ internal sealed class OutpostResponse
         }
     }
 
+    private bool CleanupMovementFailed(Character npc, EngineerCleanup job, double now)
+    {
+        if (!tasks.TryGetValue(npc, out var task) || npc.AIController is not HumanAIController ai) { return false; }
+        if (task.Objective is { Abandon: true, IsCompleted: false } || task.Progress.IsStalled(npc,
+                task.Objective is { Abandon: false, IsCompleted: false } && ai.ObjectiveManager.CurrentObjective == task.Objective, now))
+        {
+            job.MarkFailed();
+            return true;
+        }
+        return false;
+    }
+
     private void Move(Character npc, ISpatialEntity target, double now, bool keepGear)
     {
         SuspendMerchantOrder(npc);
@@ -474,17 +493,17 @@ internal sealed class OutpostResponse
         }
         var ai = (HumanAIController)npc.AIController;
         var goal = new OutpostMovement(target, npc, ai.ObjectiveManager, keepGear ? outpost : null);
-        StartTask(npc, target, goal, now + (target is Hull ? 4 : 10));
+        StartTask(npc, target, goal, now + (target is Hull ? 4 : 10), old?.Target == target ? old.Progress : new());
     }
 
-    private void StartTask(Character npc, ISpatialEntity target, AIObjective goal, double until)
+    private void StartTask(Character npc, ISpatialEntity target, AIObjective goal, double until, MovementProgress progress)
     {
         StopTask(npc);
         var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
         goal.ForceHighestPriority = true;
         manager.AddObjective(goal);
         manager.SortObjectives();
-        tasks[npc] = new NpcTask(target, goal, until);
+        tasks[npc] = new NpcTask(target, goal, until, progress);
     }
 
     private void StopTask(Character npc)
@@ -495,10 +514,14 @@ internal sealed class OutpostResponse
 
     private void StopCleanupMovement(Character npc)
     {
-        if (tasks.Remove(npc, out var task)) { task.Objective.Abandon = true; }
+        if (tasks.Remove(npc, out var task) && !npc.Removed && task.Target is not Entity { Removed: true } &&
+            !task.Objective.Abandon && !task.Objective.IsCompleted)
+        {
+            task.Objective.Abandon = true;
+        }
     }
 
-    private sealed record NpcTask(ISpatialEntity Target, AIObjective Objective, double Until);
+    private sealed record NpcTask(ISpatialEntity Target, AIObjective Objective, double Until, MovementProgress Progress);
 
     // A distinct objective type keeps AddObjective from replacing the game's own GoTo orders.
     private sealed class OutpostMovement : AIObjectiveGoTo

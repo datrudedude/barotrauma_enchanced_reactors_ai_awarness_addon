@@ -76,20 +76,21 @@ internal sealed class IndirectRadiationResponse
         foreach (var (npc, listener) in listeners.ToArray())
         {
             if (npc.Removed || npc.IsDead ||
-                (listener.Known.Count == 0 && avoidance.Get(npc, AvoidanceMode.Geiger) == null))
+                (listener.Known.Count == 0 && avoidance.Get(npc, AvoidanceMode.Geiger) == null &&
+                    avoidance.Get(npc, AvoidanceMode.ContaminatedWait) == null))
             {
-                avoidance.Stop(npc, AvoidanceMode.Geiger);
+                StopMovement(npc);
                 listeners.Remove(npc);
                 continue;
             }
             if (Scope(npc.CurrentHull) is not { } scope || !CanListen(npc, scope))
             {
-                avoidance.Stop(npc, AvoidanceMode.Geiger);
+                StopMovement(npc);
                 continue;
             }
             if (scope != listener.Scope)
             {
-                avoidance.Stop(npc, AvoidanceMode.Geiger);
+                StopMovement(npc);
                 listener.Scope = scope;
             }
             UpdateListener(npc, listener, now);
@@ -99,6 +100,7 @@ internal sealed class IndirectRadiationResponse
     internal void Reset()
     {
         avoidance.Reset(AvoidanceMode.Geiger);
+        avoidance.Reset(AvoidanceMode.ContaminatedWait);
         listeners.Clear();
         threats.Clear();
         nextMeasurement.Clear();
@@ -106,6 +108,12 @@ internal sealed class IndirectRadiationResponse
         nextSourceScan = 0;
         untilUpdate = 0;
         readings = null;
+    }
+
+    private void StopMovement(Character npc)
+    {
+        avoidance.Stop(npc, AvoidanceMode.Geiger);
+        avoidance.Stop(npc, AvoidanceMode.ContaminatedWait);
     }
 
     private void Measure(Character carrier, Submarine scope, RadiationLevel level, double now)
@@ -353,11 +361,13 @@ internal sealed class IndirectRadiationResponse
         var manager = ai.ObjectiveManager;
         var objective = manager.CurrentObjective;
         var task = avoidance.Get(npc, AvoidanceMode.Geiger);
+        var wait = avoidance.Get(npc, AvoidanceMode.ContaminatedWait);
         if (npc.IsIncapacitated || npc.IsHandcuffed || manager.CurrentOrder != null ||
             FirefighterPreference.HasFireWork(manager) ||
-            (objective != task?.Goal && objective is not AIObjectiveIdle { Behavior: not AIObjectiveIdle.BehaviorType.StayInHull }))
+            (objective != task?.Goal && objective != wait?.Goal &&
+                objective is not AIObjectiveIdle { Behavior: not AIObjectiveIdle.BehaviorType.StayInHull }))
         {
-            avoidance.Stop(npc, AvoidanceMode.Geiger);
+            StopMovement(npc);
             return;
         }
 
@@ -365,6 +375,15 @@ internal sealed class IndirectRadiationResponse
 
         bool danger = IsKnownDanger(npc, listener, room, npc.WorldPosition);
         bool unsafeIdleTarget = objective is AIObjectiveIdle { TargetHull: { } idleRoom } && IsKnownDanger(npc, idleRoom);
+        bool knowsOwnContamination = listener.Known.Values.Any(known => !known.ClearedLocation &&
+            known.LastSeen.Level >= RadiationLevel.Medium && known.Threat.Key.Entity == npc);
+        if (knowsOwnContamination && !danger && ThreatAvoidance.IsSafe(room) && !HasRod(room))
+        {
+            avoidance.Stop(npc, AvoidanceMode.Geiger);
+            avoidance.Move(npc, room, room, AvoidanceMode.ContaminatedWait);
+            return;
+        }
+        avoidance.Stop(npc, AvoidanceMode.ContaminatedWait);
         if (!danger && !unsafeIdleTarget && (task == null || task.Refuge == room))
         {
             avoidance.Stop(npc, AvoidanceMode.Geiger);
