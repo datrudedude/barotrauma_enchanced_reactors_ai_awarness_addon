@@ -6,6 +6,12 @@ This addon addresses a gap in NPC behavior. NPCs can be exposed to radiation and
 
 An exposed active fuel rod is a hazard, including a spent rod that still emits radiation. Tongs help with handling, but nearby NPCs still react. NPCs treat rods inside a reactor or a closed shielded container as contained. When someone carries an exposed rod, the hazard moves with them, including during cleanup by an engineer.
 
+## Geiger counter alerts
+
+- NPCs can hear the Enhanced Reactors counter in someone's hands or directly in their inventory, including a player's counter. A silent, switched-off, depleted, dropped, or nested counter does not raise an alert in the supported ER version. New alerts start at the medium reading. Nearby NPCs identify the item, character, or area producing the reading. An unidentified reading marks the measurement point.
+- Outpost residents share alerts and all-clears across the station. Submarine NPCs share them over local speech or compatible equipped radios. Each NPC remembers individual sources until the end of the round. A direct sighting or a new report updates the last known location. Idle NPCs avoid the hazard, while orders, work, firefighting, and rescue take priority.
+- Three seconds of confirmed silence near the source or measurement point clears that alert. A weak signal still interrupts the silence check. Silence at a moved source's old location only clears that point. An all-clear leaves other alerts in the same compartment intact. A new medium reading from a cleared source raises a fresh alert immediately.
+
 ## Outposts
 
 - Civilians look for a safe compartment and use suitable protection when available. Merchants can leave their posts and return once the hazard is resolved.
@@ -30,5 +36,5 @@ When a compartment with a rod catches fire, firefighting takes precedence over c
 
 ## Deferred ideas
 
-- Respond to radiation levels from items, characters, and other sources. The response should distinguish weak background radiation from dangerous exposure so a contaminated character does not draw the same security response as someone holding an exposed rod. Thresholds and response rules are still open.
-- Let NPCs use Geiger counters and treat radiation sickness with medication. The conditions for finding equipment and administering treatment are still open.
+- Give different roles their own responses to radiation levels. NPCs currently use the same avoidance rules for Geiger alerts.
+- Let NPCs find and switch on counters and treat radiation sickness with medication.

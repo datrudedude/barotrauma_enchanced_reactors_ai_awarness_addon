@@ -4,7 +4,7 @@
 
 - The [mod manifest](../mod/filelist.xml) sets the addon and game versions and declares Enhanced Reactors as a required dependency (Workshop ID `3045796581`). The current target is Barotrauma `1.15.34.1`. When updating the target, check the [assembly metadata](../src/Directory.Build.targets) and [scenario project](../tests/OutpostScenarios/OutpostScenarios.csproj) as well.
 - The [client](../src/Client/EnhancedReactorAI.Client.csproj) and [server](../src/Server/EnhancedReactorAI.Server.csproj) projects compile the same `src/Shared` sources for `net8.0` against their respective Barotrauma assemblies. Windows is currently the only supported platform. [PluginInfo.xml](../mod/PluginInfo.xml) declares both Windows DLLs and enables multiplayer package synchronization. AI decisions run on the dedicated server or in the single-player client. In a multiplayer client, `Plugin.Init` skips updates when `GameMain.Client` is present. Barotrauma handles mod compatibility checks on connection.
-- [Plugin.cs](../src/Shared/Plugin.cs) implements `IBarotraumaPlugin` and registers native update and round-end hooks. The addon does not require LuaCs. Both subsystems update roughly every 0.25 seconds of game time. They clear temporary objectives and state when the round ends or the plugin unloads. The addon uses the existing campaign save format and the game's reputation system.
+- [Plugin.cs](../src/Shared/Plugin.cs) implements `IBarotraumaPlugin` and registers native update and round-end hooks. The addon does not require LuaCs. The response systems update roughly every 0.25 seconds of game time. They clear temporary objectives and state when the round ends or the plugin unloads. The addon uses the existing campaign save format and the game's reputation system.
 - Set local absolute paths in the ignored `Directory.Build.local.props` using the [template](../Directory.Build.local.props.example). [MSBuild](../Directory.Build.props) and the [scripts](../scripts/Get-ModPath.ps1) read this file. [Build-Mod.ps1](../scripts/Build-Mod.ps1) packages `mod/` and both DLLs.
 
 ## Hazard detection
@@ -12,6 +12,14 @@
 Both subsystems use `OutpostResponse.IsExposedRod`. A rod must have the `fuelroditem` and `activefuelrod` tags. The check excludes rods inside reactors and rods whose immediate container shields them through tags or an active status effect. Enhanced Reactors determines rod state and applies radiation effects. The addon reads this state to assign objectives.
 
 For a rod carried by a character, the hazard uses that character's `CurrentHull`. Otherwise, it uses the root container or the rod itself. An ownerless rod is a normal case. Hazard locations are recomputed as sources move.
+
+### Geiger alerts
+
+[GeigerReadings](../src/Shared/GeigerReadings.cs) matches ER's active server-side duration effects by prefab reference every 0.25 seconds. It reads the effects that start a Geiger sound and the tag effect on characters directly carrying a switched-on counter. Tracking effect instances distinguishes the start of a pulse from a sound still playing. The response does not poll the client audio system.
+
+[IndirectRadiationResponse](../src/Shared/IndirectRadiationResponse.cs) resolves medium or louder readings against a short-lived snapshot of plausible ER sources. The [source catalogue](../src/Shared/RadiationSources.cs) supplies identity and approximate range. The ER sound, rather than the catalogue, establishes whether there was a reading. Unresolved readings use a compartment-relative point. Position and severity are copied into each receiver's knowledge when a report arrives. Visibility can update a particular NPC's known position without updating other NPCs. Silence requires one continuously active counter near the verified position. A new reading after a full all-clear starts a new alert for that source.
+
+Geiger avoidance uses a separate movement objective offered while the NPC is idle. Refuge searches are throttled and the subsystem stops its own objective when active work takes over. Geiger reports do not use the vanilla breach order and therefore do not assign repair or safety objectives to recipients.
 
 ## NPC behavior entry points
 

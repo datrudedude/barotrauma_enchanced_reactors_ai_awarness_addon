@@ -3,7 +3,7 @@ using Barotrauma;
 using Barotrauma.Items.Components;
 using Microsoft.Xna.Framework;
 
-internal sealed class OutpostScenarios
+internal sealed partial class OutpostScenarios
 {
     private const float Step = 1f / 60;
     private static readonly InvSlotType[] Hands = { InvSlotType.LeftHand, InvSlotType.RightHand };
@@ -81,8 +81,19 @@ internal sealed class OutpostScenarios
             ("another resident cleans up without an outpost technician", () => FallbackCleanup(onOutpost: true)),
             ("another crew member cleans up without a submarine technician", () => FallbackCleanup(onOutpost: false)),
             ("outpost engineer disposes of a rod through an airlock without a suit", () => OceanCleanup(upgradeSuit: false)),
-            ("outpost engineer upgrades the suit before collecting a rod for ocean disposal", () => OceanCleanup(upgradeSuit: true))
+            ("outpost engineer upgrades the suit before collecting a rod for ocean disposal", () => OceanCleanup(upgradeSuit: true)),
+            ("Geiger counter sound depends on the actual ER inventory and switch state", GeigerCounterSignal),
+            ("outpost reports an emitting item and a single unlocated Geiger pulse", OutpostRadiationItems),
+            ("outpost Geiger alarms, independent all-clear and repeated alarm", OutpostRadiationAlerts),
+            ("submarine Geiger alarms use local speech and radio", SubmarineRadiationAlerts),
+            ("submarine radiation memory follows observations and yields to work and fire", SubmarineRadiationMovement)
         };
+        string? filter = Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER");
+        if (!string.IsNullOrEmpty(filter))
+        {
+            cases = cases.Where(test => test.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToArray();
+            Check(cases.Length != 0, "No scenario matched the filter.");
+        }
         int failures = 0;
         foreach (var scenario in cases) { RunCase(scenario.Name, scenario.Run); }
         Console.WriteLine($"Outpost scenarios: {cases.Length - failures}/{cases.Length} passed.");
@@ -117,7 +128,7 @@ internal sealed class OutpostScenarios
                 characters.Clear();
                 items.Clear();
                 RemoveEmergencyGear();
-                foreach (var fire in Hull.HullList.Where(hull => hull.Submarine == outpost)
+                foreach (var fire in Hull.HullList.Where(hull => hull.Submarine == outpost || hull.Submarine == Submarine.MainSub)
                     .SelectMany(hull => hull.FireSources).ToArray())
                 {
                     fire.Remove();
@@ -701,6 +712,7 @@ internal sealed class OutpostScenarios
         Advance(Step);
         var manager = ((HumanAIController)engineer.AIController).ObjectiveManager;
         if (manager.GetObjective<AIObjectiveFindSafety>() is { } safety) { safety.Abandon = true; }
+        Check(fireRoom.FireSources.Count == 0, "A fire from an earlier scenario remained in the test room.");
         var fire = new FireSource(RoomCenter(fireRoom), fireRoom)
         {
             DamagesCharacters = false,
@@ -721,17 +733,22 @@ internal sealed class OutpostScenarios
             manager.CurrentObjective.TryComplete(Step);
             Check(engineer.HasEquippedItem(engineerSuit), "The engineer did not equip the suit before firefighting.");
             fire.Remove();
+            // Simulate the engineer reaching the fire before the fixture removes it.
+            engineer.TeleportTo(RoomCenter(fireRoom) + new Vector2(-25, 0));
             if (onOutpost)
             {
-                engineer.TeleportTo(RoomCenter(fireRoom) + new Vector2(-25, 0));
                 Until(() => rod.ParentInventory?.Owner == crate && crate.HasTag(Shielding), 15,
                     "The protected outpost engineer did not put away the rod after the fire.");
             }
             else
             {
-                RunPluginUpdate();
-                Check(CleanupObjective(engineer) != null && engineer.HasEquippedItem(engineerSuit),
-                    "The protected engineer did not take the cleanup task after the fire.");
+                Until(() => engineer.HasEquippedItem(engineerSuit) &&
+                    (CleanupObjective(engineer) != null || rod.ParentInventory?.Owner == crate), 5, null);
+                Check(engineer.HasEquippedItem(engineerSuit) &&
+                    (CleanupObjective(engineer) != null || rod.ParentInventory?.Owner == crate),
+                    $"The protected engineer did not take the cleanup task after the fire. Fires: {fireRoom.FireSources.Count}, " +
+                    $"suit: {engineer.HasEquippedItem(engineerSuit)}, rod active: {rod.HasTag(Active)}, " +
+                    $"crate room: {crate.CurrentHull?.ID}, fire room: {fireRoom.ID}.");
             }
         }
         finally

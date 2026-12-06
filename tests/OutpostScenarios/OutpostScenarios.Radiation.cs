@@ -1,0 +1,297 @@
+using System.Collections;
+using System.Diagnostics;
+using System.Reflection;
+using Barotrauma;
+using Barotrauma.Items.Components;
+using Barotrauma.Networking;
+using Microsoft.Xna.Framework;
+
+internal sealed partial class OutpostScenarios
+{
+    private static readonly Identifier GeigerId = "geigercounter".ToIdentifier();
+    private static readonly Identifier Contamination = "contaminated".ToIdentifier();
+
+    private void GeigerCounterSignal()
+    {
+        var carrier = SpawnCharacter("assistant", 0, player: true);
+        var emitter = SpawnCharacter("assistant", 70, player: true);
+        var witness = SpawnCharacter("assistant", -35);
+        HoldPosition(witness);
+        var counter = SpawnItem(GeigerId, 0);
+        SetCounter(counter, true);
+        Contaminate(emitter, 40);
+        Advance(1.5f);
+        Check(!IsDetecting(counter) && !Knows(witness, emitter), "A floor counter caused an alarm without an ER carrier effect.");
+
+        Check(carrier.Inventory.TryPutItem(counter, carrier, new[] { InvSlotType.Any }), "Could not store the counter in player inventory.");
+        Until(() => IsDetecting(counter) && Knows(witness, emitter), 3, "The active counter in the player's inventory did not warn the witness.");
+
+        var bag = SpawnItem("duffelbag".ToIdentifier(), 0);
+        Check(carrier.Inventory.TryPutItem(bag, carrier, Hands) && bag.OwnInventory.TryPutItem(counter, carrier),
+            "Could not put the counter into the carried bag.");
+        Until(() => !IsDetecting(counter), 1, "A nested counter was treated as a directly carried counter.");
+        Check(carrier.Inventory.TryPutItem(counter, carrier, Hands), "Could not hold the test counter.");
+        Until(() => IsDetecting(counter), 1, "ER's held counter was not picked up by the sampler.");
+        counter.Condition = 0;
+        Until(() => !IsDetecting(counter), 1, "A drained counter was treated as active.");
+        Advance(22);
+        Check(Knows(witness, emitter), "The reported source expired while the counter was drained.");
+    }
+
+    private void OutpostRadiationAlerts()
+    {
+        var carrier = SpawnCharacter("assistant", -135, player: true);
+        var first = SpawnCharacter("assistant", -165, player: true);
+        var second = SpawnCharacter("assistant", 165, player: true);
+        var reporter = SpawnCharacter("assistant", 0);
+        HoldPosition(reporter);
+        var remoteRoom = Hull.HullList.Where(hull => hull.Submarine == outpost && hull.WaterPercentage < 5)
+            .OrderByDescending(hull => Vector2.DistanceSquared(hull.WorldPosition, room.WorldPosition)).First();
+        var merchant = SpawnCharacter("assistant", 0, compartment: remoteRoom);
+        merchant.CampaignInteractionType = CampaignMode.InteractionType.Store;
+        var counter = CarryCounter(carrier);
+        Contaminate(first, 18);
+        Advance(1.5f);
+        Check(!Knows(merchant, first), "Weak background radiation caused a new alarm.");
+        Contaminate(first, 45);
+        Contaminate(second, 45);
+        Until(() => Knows(merchant, first), 3, "The distant merchant did not receive the first alarm.");
+        carrier.TeleportTo(RoomCenter(room) + new Vector2(135, 0));
+        Until(() => Knows(merchant, second), 3, "The second source in the same room was not reported separately.");
+
+        SetCounter(counter, false);
+        Decontaminate(first);
+        Advance(4);
+        Check(Knows(merchant, first), "Switching off the geiger counter erased the alarm.");
+        carrier.TeleportTo(RoomCenter(room) + new Vector2(-140, 0));
+        reporter.TeleportTo(RoomCenter(room) + new Vector2(-95, 0));
+        int clears = RadiationCount("AllClears");
+        var activeSources = DescribeRadiationTracks();
+        SetCounter(counter, true);
+        Until(() => !Knows(merchant, first), 5, "The distant merchant did not receive the all-clear.");
+        Check(Knows(merchant, second) && RadiationCount("AllClears") == clears + 1,
+            $"An all-clear affected the other source or was repeated. Second source known: {Knows(merchant, second)}, " +
+            $"all-clears: {RadiationCount("AllClears") - clears}. Before: {activeSources}. After: {DescribeRadiationTracks()}.");
+
+        int alarms = RadiationCount("Announcements");
+        Contaminate(first, 45);
+        Until(() => Knows(merchant, first), 3, "The first source did not trigger a new alarm after the all-clear.");
+        Check(RadiationCount("Announcements") == alarms + 1, "The repeated hazard did not produce one new report.");
+    }
+
+    private void OutpostRadiationItems()
+    {
+        var carrier = SpawnCharacter("assistant", 0, player: true);
+        var reporter = SpawnCharacter("assistant", -35);
+        HoldPosition(reporter);
+        var counter = CarryCounter(carrier);
+        Until(() => IsDetecting(counter), 2, "The counter did not activate before the pulse test.");
+        var source = SpawnItem("irradiator".ToIdentifier(), 55);
+        Until(() => Knows(reporter, source), 3, "An emitting item was not identified.");
+        source.Remove();
+        Until(() => !Knows(reporter, source), 6, "The emitting item's absence was not verified.");
+
+        var effect = AfflictionPrefab.Prefabs["radiationsoundmedium".ToIdentifier()].Effects
+            .SelectMany(entry => entry.StatusEffects).Single(entry => entry.Duration == 0.6f);
+        int alarms = RadiationCount("Announcements");
+        // Seed one actual ER duration entry to isolate the sampling interval from ER's repeating pulses.
+        StatusEffect.DurationList.Add(new DurationListElement(effect, carrier, new[] { carrier }, effect.Duration, null));
+        Until(() => RadiationCount("Announcements") > alarms, 0.65f, "The sampler missed a single Geiger pulse.");
+        Advance(1);
+        Check(RadiationCount("Announcements") == alarms + 1, "One Geiger pulse created multiple alerts.");
+    }
+
+    private void SubmarineRadiationAlerts()
+    {
+        Hull compartment = GetSubmarineRoom();
+        var carrier = SpawnCharacter("assistant", 0, player: true, compartment: compartment);
+        var source = SpawnCharacter("assistant", 60, player: true, compartment: compartment);
+        var reporter = SpawnCharacter("assistant", -25, compartment: compartment);
+        Hull remoteRoom = Hull.HullList.Where(hull => hull.Submarine == compartment.Submarine && hull.WaterPercentage < 5)
+            .OrderByDescending(hull => Vector2.DistanceSquared(hull.WorldPosition, compartment.WorldPosition)).First();
+        var remote = SpawnCharacter("assistant", -25, compartment: remoteRoom);
+        var wrongChannel = SpawnCharacter("assistant", 25, compartment: remoteRoom);
+        HoldPosition(remote);
+        HoldPosition(wrongChannel);
+        HoldPosition(reporter);
+        var counter = CarryCounter(carrier);
+        Contaminate(source, 40);
+        Until(() => Knows(reporter, source), 3, "The nearby crew did not hear the counter.");
+        Check(ChatMessage.GetGarbleAmount(remote, reporter, ChatMessage.SpeakRange, obstructionMultiplier: 3) >= 1,
+            "The radio test receiver was in local chat range.");
+        Check(!Knows(remote, source), "An alarm reached a distant crew member without radio.");
+        Decontaminate(source);
+        Until(() => !Knows(reporter, source), 5, "Local listeners did not get the all-clear.");
+
+        EquipRadio(reporter, compartment, 12);
+        EquipRadio(remote, remoteRoom, 12);
+        EquipRadio(wrongChannel, remoteRoom, 13);
+        Check(ChatMessage.CanUseRadio(reporter), "The test reporter could not use the headset.");
+        Contaminate(source, 45);
+        Until(() => Knows(remote, source), 3, "The second alarm did not travel over radio.");
+        Check(!Knows(wrongChannel, source), "The alarm leaked to a distant NPC on another channel.");
+        SetCounter(counter, false);
+        Decontaminate(source);
+        Advance(4);
+        Check(Knows(remote, source), "The remote NPC forgot the source while the counter was disabled.");
+        SetCounter(counter, true);
+        Until(() => !Knows(remote, source), 5, "The radio all-clear did not reach the remote listener.");
+    }
+
+    private void SubmarineRadiationMovement()
+    {
+        Hull start = GetSubmarineRoom();
+        Hull next = start.GetConnectedHulls(includingThis: false)
+            .Where(hull => hull.Submarine == start.Submarine && hull.WaterPercentage < 5 &&
+                hull.WorldRect.Width > 130 && hull.WorldRect.Height > 80)
+            .OrderBy(hull => Vector2.DistanceSquared(hull.WorldPosition, start.WorldPosition)).First();
+        var crew = SpawnCharacter("assistant", -25, compartment: start);
+        var carrier = SpawnCharacter("assistant", 0, player: true, compartment: start);
+        var source = SpawnCharacter("assistant", 55, player: true, compartment: start);
+        CarryCounter(carrier);
+        Contaminate(source, 40);
+        Until(() => Knows(crew, source), 3, "The crewmate did not learn about the source.");
+        Check(KnownRoom(crew, source) == start, "The initial known position was incorrect.");
+        var manager = ((HumanAIController)crew.AIController).ObjectiveManager;
+        Until(() => manager.CurrentObjective?.GetType().Name == "AvoidRadiationMovement" || crew.CurrentHull != start,
+            3, "The idle crewmate did not avoid the reported radiation.");
+
+        var routine = HoldPosition(crew);
+        crew.TeleportTo(RoomCenter(start) + new Vector2(-25, 0));
+        Hull hidden = Hull.HullList.Where(hull => hull.Submarine == start.Submarine && hull.WaterPercentage < 5)
+            .OrderByDescending(hull => Vector2.DistanceSquared(hull.WorldPosition, start.WorldPosition)).First();
+        source.TeleportTo(RoomCenter(hidden));
+        Advance(Step);
+        Check(Vector2.Distance(crew.WorldPosition, source.WorldPosition) > 650,
+            "The source is still within local observation range.");
+        Until(() => Field(KnowledgeOf(crew, source), "ClearedLocation") is true, 6,
+            "A quiet measurement at the old location did not clear that point.");
+        Check(KnownRoom(crew, source) == start, "Clearing the old spot revealed the hidden source or erased its identity.");
+
+        source.TeleportTo(RoomCenter(next));
+        carrier.TeleportTo(RoomCenter(next) + new Vector2(35, 0));
+        crew.TeleportTo(RoomCenter(next) + new Vector2(-35, 0));
+        Until(() => carrier.CurrentHull == next && crew.CurrentHull == next && source.CurrentHull == next, 1,
+            "Could not position the counter, witness, and source in the new compartment.");
+        Until(() => KnownRoom(crew, source) == next, 3, null);
+        Check(KnownRoom(crew, source) == next, $"The crew did not update the source position. Visible: {crew.CanSeeTarget(source)}. " +
+            $"Known room: {KnownRoom(crew, source)?.ID}, new room: {next.ID}, tracks: {DescribeRadiationTracks()}.");
+        Check(Field(KnowledgeOf(crew, source), "ClearedLocation") is false, "The old all-clear carried over to the new location.");
+        Until(() => manager.CurrentObjective == routine, 3, "Radiation avoidance preempted work.");
+        manager.SetForcedOrder(null);
+        var fire = new FireSource(RoomCenter(next), next) { DamagesCharacters = false, DamagesItems = false };
+        try
+        {
+            manager.AddObjective(new AIObjectiveExtinguishFire(crew, next, manager));
+            Until(() => manager.CurrentObjective is AIObjectiveExtinguishFire or AIObjectiveExtinguishFires,
+                4, "Radiation avoidance preempted firefighting.");
+        }
+        finally { fire.Remove(); }
+    }
+
+    internal void RunRadiationBenchmark()
+    {
+        var source = SpawnCharacter("assistant", 0, player: true);
+        var counters = new List<Item>();
+        for (int index = 0; index < 6; index++)
+        {
+            var carrier = SpawnCharacter("assistant", 35 + index * 10, player: true);
+            counters.Add(CarryCounter(carrier));
+        }
+        for (int index = 0; index < 6; index++)
+        {
+            var witness = SpawnCharacter("assistant", -35 - index * 10);
+            if (index > 0) { HoldPosition(witness); }
+        }
+        foreach (bool active in new[] { false, true })
+        {
+            foreach (var counter in counters) { SetCounter(counter, active); }
+            Contaminate(source, 45);
+            Advance(4);
+            int scans = RadiationCount("SourceScans");
+            int searches = RadiationCount("RefugeSearches");
+            int samples = RadiationCount("Samples");
+            foreach (int run in Enumerable.Range(1, 3))
+            {
+                var timings = new double[600];
+                for (int frame = 0; frame < timings.Length; frame++)
+                {
+                    Timing.TotalTime += Step;
+                    Timing.TotalTimeUnpaused += Step;
+                    GameMain.GameScreen.Update(Step);
+                    long start = Stopwatch.GetTimestamp();
+                    foreach (var hook in postUpdate) { hook(Step); }
+                    timings[frame] = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
+                }
+                Array.Sort(timings);
+                Console.WriteLine($"BENCH counters={active} run={run} mean-us={timings.Average():F2} p95-us={timings[569]:F2}");
+            }
+            Console.WriteLine($"BENCH counters={active} samples={RadiationCount("Samples") - samples} " +
+                $"source-scans={RadiationCount("SourceScans") - scans} refuge-searches={RadiationCount("RefugeSearches") - searches}");
+        }
+    }
+
+    private Item CarryCounter(Character character)
+    {
+        var counter = SpawnItem(GeigerId, 0, character.CurrentHull);
+        Check(character.Inventory.TryPutItem(counter, character, new[] { InvSlotType.Any }), "Could not equip a counter.");
+        SetCounter(counter, true);
+        return counter;
+    }
+
+    private static void SetCounter(Item item, bool enabled)
+    {
+        var component = item.GetComponentByName("CustomInterface".ToIdentifier())!;
+        component.SerializableProperties["elementstates".ToIdentifier()].SetValue(component, enabled.ToString());
+    }
+
+    private static AIObjectiveGoTo HoldPosition(Character npc)
+    {
+        var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
+        var order = new AIObjectiveGoTo(npc, npc, manager, repeat: true) { IsWaitOrder = true };
+        manager.SetForcedOrder(order);
+        return order;
+    }
+
+    private void EquipRadio(Character npc, Hull room, int channel)
+    {
+        var radio = SpawnItem("headset".ToIdentifier(), 0, room);
+        Check(npc.Inventory.TryPutItem(radio, npc, new[] { InvSlotType.Headset }), "Could not equip a headset.");
+        radio.GetComponent<WifiComponent>().Channel = channel;
+    }
+
+    private static void Contaminate(Character character, float strength) => character.CharacterHealth.ApplyAffliction(null,
+        AfflictionPrefab.Prefabs[Contamination].Instantiate(strength));
+
+    private static void Decontaminate(Character character) => character.CharacterHealth.ReduceAfflictionOnAllLimbs(Contamination, 1000);
+
+    private object? RadiationResponse => Field(postUpdate.Single(hook => hook.Method.DeclaringType?.Assembly.GetName().Name == "EnhancedReactorAI.Server").Target,
+        "radiationResponse");
+
+    private static object? Field(object? instance, string name) => instance?.GetType().GetField(name,
+        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(instance);
+
+    private static object? Property(object? instance, string name) => instance?.GetType().GetProperty(name,
+        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(instance);
+
+    private int RadiationCount(string name) => (int?)Property(RadiationResponse, name) ?? 0;
+
+    private bool IsDetecting(Item counter) => ((IDictionary?)Property(Field(RadiationResponse, "readings"), "Carriers"))?.Contains(counter) == true;
+
+    private object? KnowledgeOf(Character listener, Entity source)
+    {
+        if (Field(RadiationResponse, "listeners") is not IDictionary listeners ||
+            Field(listeners[listener], "Known") is not IDictionary records) { return null; }
+        foreach (DictionaryEntry entry in records)
+        {
+            if (ReferenceEquals(Property(entry.Key, "Entity"), source)) { return entry.Value; }
+        }
+        return null;
+    }
+
+    private bool Knows(Character listener, Entity source) => KnowledgeOf(listener, source) != null;
+    private Hull? KnownRoom(Character listener, Entity source) => Property(Field(KnowledgeOf(listener, source), "Place"), "Room") as Hull;
+
+    private string DescribeRadiationTracks() => string.Join("; ", ((IDictionary)Field(RadiationResponse, "threats")!).Values.Cast<object>()
+        .Select(track => $"{Property(Field(track, "Key"), "Entity")} {Field(track, "Place")} clear={Field(track, "Cleared")}"));
+}

@@ -74,6 +74,12 @@ internal static class Program
         Console.WriteLine("Testing " + outpost.Info.Name);
         var reputation = campaign.Map.CurrentLocation.Reputation ??
             throw new InvalidOperationException("The starting outpost has no reputation.");
-        return new OutpostScenarios(outpost, reputation).Run();
+        var scenarios = new OutpostScenarios(outpost, reputation);
+        if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_RADIATION_BENCHMARK") == "1")
+        {
+            scenarios.RunRadiationBenchmark();
+            return 0;
+        }
+        return scenarios.Run();
     }
 }

@@ -7,6 +7,7 @@ public sealed class Plugin : IBarotraumaPlugin
 {
     private readonly OutpostResponse response = new();
     private readonly SubmarineRodResponse submarineResponse = new();
+    private readonly IndirectRadiationResponse radiationResponse = new();
 
     public void Init()
     {
@@ -41,11 +42,13 @@ public sealed class Plugin : IBarotraumaPlugin
     {
         response.Update(deltaTime);
         submarineResponse.Update(deltaTime);
+        radiationResponse.Update(deltaTime);
     }
 
     private void Reset()
     {
         response.Reset();
         submarineResponse.Reset();
+        radiationResponse.Reset();
     }
 }

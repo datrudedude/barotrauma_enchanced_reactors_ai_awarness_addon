@@ -1,0 +1,80 @@
+using System.Collections.Generic;
+using System.Linq;
+using Barotrauma;
+using Barotrauma.Items.Components;
+using Microsoft.Xna.Framework;
+
+namespace EnhancedReactorAI;
+
+internal static class RadiationSources
+{
+    private static readonly Identifier Contaminated = "contaminated".ToIdentifier();
+    private static readonly Identifier Shielding = "containradiation".ToIdentifier();
+    private static readonly Identifier ExtraShielding = "extrashielding".ToIdentifier();
+
+    internal readonly record struct Source(Entity Entity, float Range, bool IsRod = false);
+
+    internal static bool IsAreaEmitter(Entity? entity) => entity is Item item &&
+        item.Prefab.Identifier.Value.StartsWith("effect_trigger_radiation_", System.StringComparison.Ordinal);
+
+    // These candidates locate a signal that ER has already played. They never create a reading.
+    internal static IEnumerable<Source> Capture()
+    {
+        foreach (var item in Item.ItemList)
+        {
+            if (item.Removed) { continue; }
+            if (OutpostResponse.IsExposedRod(item))
+            {
+                yield return new Source(item, item.Prefab.Identifier.Value switch
+                {
+                    "thoriumfuelrod_er" => 1000,
+                    "fulguriumfuelrod_er" => 2000,
+                    _ => 1500
+                }, IsRod: true);
+                continue;
+            }
+            float range = item.Prefab.Identifier.Value switch
+            {
+                "fulgurium" when item.ParentInventory?.Owner is not Item container || !container.HasTag(Shielding) => 150,
+                "corpseirradiator2" or "corpseirradiator3" or "irradiator" => 200,
+                "radioactivewaste" or "radioactivewastebubble" => 250,
+                "effect_trigger_radiation_medium" or "effect_trigger_radiation_high"
+                    when item.GetComponent<LightComponent>() is { IsOn: true, IsActive: true } => 1000,
+                _ => 0
+            };
+            if (range > 0)
+            {
+                Entity emitter = item.Prefab.Identifier.Value is "corpseirradiator2" or "corpseirradiator3" &&
+                    item.GetRootInventoryOwner() is Character corpse ? corpse : item;
+                yield return new Source(emitter, range);
+            }
+            else if (item.ConditionPercentage < 75 && !item.HasTag(ExtraShielding) && item.GetComponent<Reactor>() != null &&
+                item.OwnInventory is { } inventory && inventory.AllItems.Any(rod =>
+                    OutpostResponse.IsActiveFuelRod(rod) && (item.ConditionPercentage < 50 ||
+                        rod.Prefab.Identifier.Value is "fulguriumfuelrod_er" or "fulguriumfuelrodvolatile_er")))
+            {
+                yield return new Source(item, 1000);
+            }
+        }
+        foreach (var character in Character.CharacterList)
+        {
+            if (!character.Removed && !character.IsDead &&
+                character.CharacterHealth.GetAfflictionStrengthByIdentifier(Contaminated) >= 30)
+            {
+                yield return new Source(character, 200);
+            }
+        }
+    }
+
+    internal static (Hull? Room, Vector2 Position) Locate(Entity entity)
+    {
+        if (entity is Item item)
+        {
+            if (item.GetRootInventoryOwner() is Character owner) { return (owner.CurrentHull, owner.WorldPosition); }
+            var root = item.RootContainer ?? item;
+            return (root.CurrentHull, root.WorldPosition);
+        }
+        var character = (Character)entity;
+        return (character.CurrentHull, character.WorldPosition);
+    }
+}
