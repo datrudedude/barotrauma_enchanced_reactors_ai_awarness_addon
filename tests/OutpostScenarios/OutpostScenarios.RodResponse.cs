@@ -16,7 +16,6 @@ internal sealed partial class OutpostScenarios
         {
             var engineer = SpawnCharacter("engineer", 0, compartment: compartment);
             engineer.GodMode = true;
-            SuspendNativeEvacuation(engineer);
             var reactor = SpawnItem("reactor1".ToIdentifier(), 65, compartment);
             var crate = SpawnItem(CrateId, -65, compartment);
             var tongs = SpawnItem(TongsId, 0, compartment);
@@ -36,16 +35,29 @@ internal sealed partial class OutpostScenarios
             if (setup == "damaged") { reactor.Condition = reactor.MaxCondition * 0.4f; }
             var rod = SpawnItem(setup == "spent outside" ? SpentRodId : RodId, 20, compartment);
             rod.AddTag(Active);
+            var assignments = Field(ModUpdate.Target, "cleanup")!;
+            var jobs = (IDictionary)Field(assignments, "jobs")!;
+            var stepJob = assignments.GetType().GetMethod("Continue", BindingFlags.Instance | BindingFlags.NonPublic)!;
             if (setup == "fills during cleanup")
             {
-                var jobs = (IDictionary)Field(Field(ModUpdate.Target, "cleanup"), "jobs")!;
                 RunPluginUpdate();
                 Check(Property(jobs[rod], "Reactor") == reactor && rod.ParentInventory == null,
                     "The reactor was not reserved before pickup.");
                 Check(reactor.OwnInventory.TryPutItem(oldRod!, user: null), "Could not fill a reserved reactor.");
             }
             Item expected = setup is "empty" or "spent inside" ? reactor : crate;
-            Until(() => rod.ParentInventory?.Owner == expected, 22, $"Cleanup did not use the expected destination for {setup}.");
+            Until(() =>
+            {
+                // Exercise the real assignment and transfers with controlled travel; vanilla evacuation can preempt the job.
+                if (jobs[rod] is { } job && CleanupObjective(engineer) is { } objective &&
+                    stepJob.Invoke(assignments, new object[] { job, Timing.TotalTimeUnpaused,
+                        (Action<ISpatialEntity>)(target => engineer.TeleportTo(target.WorldPosition + new Vector2(0, 20))),
+                        (Action)(() => { }) }) is false)
+                {
+                    objective.GetType().GetMethod("Cancel", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(objective, null);
+                }
+                return rod.ParentInventory?.Owner == expected;
+            }, 22, $"Cleanup did not use the expected destination for {setup}.");
             Check(oldRod == null || oldRod.ParentInventory?.Owner == reactor, "Cleanup removed the rod already in the reactor.");
         }
         finally
@@ -161,7 +173,8 @@ internal sealed partial class OutpostScenarios
 
     private static void SuspendNativeEvacuation(Character npc)
     {
-        if (((HumanAIController)npc.AIController).ObjectiveManager.GetObjective<AIObjectiveFindSafety>() is { } safety)
+        var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
+        foreach (var safety in manager.Objectives.OfType<AIObjectiveFindSafety>())
         {
             safety.Abandon = true;
         }
