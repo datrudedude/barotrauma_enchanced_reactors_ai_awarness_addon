@@ -7,7 +7,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'scripts\Get-ModPath.ps1')
+$repoRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'Get-ModPath.ps1')
 if (-not $GameDir) {
     $GameDir = Get-ModPath -EnvironmentVariable BAROTRAUMA_DIR -PropertyName BarotraumaDir
 }
@@ -29,7 +30,7 @@ if ($LASTEXITCODE -ne 0) {
     throw 'The release failed its scenario tests. LocalMods was not updated.'
 }
 
-$packageDir = Join-Path $PSScriptRoot 'artifacts\Release\EnhancedReactorAIMod'
+$packageDir = Join-Path $repoRoot 'artifacts\Release\EnhancedReactorAIMod'
 $manifest = [xml](Get-Content -LiteralPath (Join-Path $packageDir 'filelist.xml') -Raw -Encoding UTF8)
 $versionText = $manifest.DocumentElement.GetAttribute('modversion')
 $releaseVersion = [Version] $versionText
@@ -45,5 +46,5 @@ foreach ($target in 'Client', 'Server') {
     }
 }
 
-& (Join-Path $PSScriptRoot 'scripts\Install-ModPackage.ps1') -PackageDir $packageDir -LocalModsDir $LocalModsDir -WorkshopId $WorkshopId -WorkshopRelease
+& (Join-Path $PSScriptRoot 'Install-ModPackage.ps1') -PackageDir $packageDir -LocalModsDir $LocalModsDir -WorkshopId $WorkshopId -WorkshopRelease
 Write-Host "Release $versionText is ready. Open Mods > Publish in Barotrauma to submit it to Steam."

@@ -8,7 +8,7 @@ A C# addon for Barotrauma that makes NPCs respond to radiation from Enhanced Rea
 
 ## Build and develop locally
 
-You'll need the Windows version of Barotrauma that matches `gameversion` in [the mod manifest](mod/filelist.xml), an installed copy of Enhanced Reactors, PowerShell, and a .NET SDK that can target `net8.0`.
+You'll need the Windows version of [Barotrauma](https://store.steampowered.com/app/602960/Barotrauma/) that matches `gameversion` in [the mod manifest](mod/filelist.xml), an installed copy of Enhanced Reactors, PowerShell, and a .NET SDK that can target `net8.0`.
 
 From the repository root, copy the configuration template.
 
@@ -25,7 +25,7 @@ Fill in the paths in `Directory.Build.local.props`. Git ignores this file.
 Build the addon from the repository root.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\Build-Mod.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Mod.ps1
 ```
 
 The package is written to `artifacts\Release\EnhancedReactorAIMod`. Add `-Configuration Debug` for debug symbols, or open [EnhancedReactorAI.sln](EnhancedReactorAI.sln) in your IDE.
@@ -33,7 +33,7 @@ The package is written to `artifacts\Release\EnhancedReactorAIMod`. Add `-Config
 For in-game testing, close Barotrauma and build with `-Install` to copy the package into `LocalMods`.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\Build-Mod.ps1 -Install
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Mod.ps1 -Install
 ```
 
 In the Mods menu, enable Enhanced Reactors and the local addon, then approve the C# code when prompted. If you also subscribe to the Workshop version of the addon, disable that copy while testing. Press **F3** to check for `[Enhanced Reactor AI] Client: content loaded.`
@@ -41,7 +41,7 @@ In the Mods menu, enable Enhanced Reactors and the local addon, then approve the
 Run the server scenarios from the repository root.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\Test-Mod.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-Mod.ps1
 ```
 
 Most gameplay code lives in [`src/Shared/`](src/Shared), and package content lives in [`mod/`](mod). See the [implementation notes](docs/IMPLEMENTATION.md) for code entry points and the [test guide](docs/TEST.md) for coverage and troubleshooting.

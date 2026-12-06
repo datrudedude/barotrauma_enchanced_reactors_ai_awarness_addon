@@ -31,7 +31,7 @@ jobs:
           "$RUNNER_TEMP/actionlint"
 
   server-checks:
-    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main')
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: windows-2025
     timeout-minutes: 30
     defaults:
@@ -40,6 +40,7 @@ jobs:
     env:
       EnableNETAnalyzers: 'true'
       TreatWarningsAsErrors: 'true'
+      INCLUDE_WORKSHOP: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -49,19 +50,50 @@ jobs:
           dotnet-version: |
             8.0.x
             10.0.x
-      - name: Download public Steam dependencies
+      - name: Resolve public Steam dependency revisions
+        id: revisions
+        run: ./scripts/Get-CiSteamDependencies.ps1 -ResolveCacheKeys -DedicatedServer -IncludeWorkshop:($env:INCLUDE_WORKSHOP -eq 'true')
+      - name: Restore Dedicated Server
+        id: server-cache
+        if: steps.revisions.outputs.server_build != ''
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/barotrauma-dedicated-server
+          key: barotrauma-server-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.revisions.outputs.server_build }}
+      - name: Restore Enhanced Reactors
+        id: workshop-cache
+        if: steps.revisions.outputs.workshop_revision != ''
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/enhanced-reactors
+          key: enhanced-reactors-v1-${{ runner.os }}-${{ steps.revisions.outputs.workshop_revision }}
+      - name: Prepare public Steam dependencies
+        id: dependencies
         env:
-          INCLUDE_WORKSHOP: ${{ github.event_name == 'pull_request' }}
+          EXPECTED_SERVER_BUILD: ${{ steps.revisions.outputs.server_build }}
+          EXPECTED_WORKSHOP_REVISION: ${{ steps.revisions.outputs.workshop_revision }}
         run: ./scripts/Get-CiSteamDependencies.ps1 -DedicatedServer -IncludeWorkshop:($env:INCLUDE_WORKSHOP -eq 'true')
       - name: Build the server DLL
-        if: github.event_name == 'push'
+        if: env.INCLUDE_WORKSHOP != 'true'
         run: dotnet build src/Server/EnhancedReactorAI.Server.csproj --configuration Release
       - name: Build the server DLL and run scenarios
-        if: github.event_name == 'pull_request'
-        run: ./Test-Mod.ps1 -ServerOnly
+        if: env.INCLUDE_WORKSHOP == 'true'
+        run: ./scripts/Test-Mod.ps1 -ServerOnly
+      - name: Cache Dedicated Server from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.server-cache.outputs.cache-hit != 'true' && steps.dependencies.outputs.server_cache_ready == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/barotrauma-dedicated-server
+          key: ${{ steps.server-cache.outputs.cache-primary-key }}
+      - name: Cache Enhanced Reactors from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.workshop-cache.outputs.cache-hit != 'true' && steps.dependencies.outputs.workshop_cache_ready == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/enhanced-reactors
+          key: ${{ steps.workshop-cache.outputs.cache-primary-key }}
 
   test-and-publish:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     needs: lint-workflow
     runs-on: windows-2025
     timeout-minutes: 40
@@ -73,7 +105,7 @@ jobs:
         shell: pwsh
     env:
       WORKSHOP_ID: ${{ vars.STEAM_WORKSHOP_ID }}
-      PUBLISH: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}
+      PUBLISH: ${{ inputs.publish }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -91,10 +123,20 @@ jobs:
           dotnet-version: |
             8.0.x
             10.0.x
-      - name: Get Barotrauma and Enhanced Reactors from Steam
+      - name: Resolve Enhanced Reactors revision
+        id: revisions
+        run: ./scripts/Get-CiSteamDependencies.ps1 -ResolveCacheKeys -IncludeWorkshop
+      - name: Restore Enhanced Reactors
+        if: steps.revisions.outputs.workshop_revision != ''
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/enhanced-reactors
+          key: enhanced-reactors-v1-${{ runner.os }}-${{ steps.revisions.outputs.workshop_revision }}
+      - name: Prepare Barotrauma and Enhanced Reactors
         env:
           STEAM_USERNAME: ${{ secrets.STEAM_USERNAME }}
           STEAM_CONFIG_VDF: ${{ secrets.STEAM_CONFIG_VDF }}
+          EXPECTED_WORKSHOP_REVISION: ${{ steps.revisions.outputs.workshop_revision }}
         run: ./scripts/Get-CiSteamDependencies.ps1 -IncludeWorkshop
       - name: Run C# analyzers, server scenarios and package checks
         env:
@@ -109,8 +151,27 @@ jobs:
             LocalModsDir = $staging
           }
           if ($env:PUBLISH -eq 'true') { $parameters.WorkshopId = [UInt64] $env:WORKSHOP_ID }
-          ./Prepare-Workshop.ps1 @parameters
+          ./scripts/Prepare-Workshop.ps1 @parameters
           "WORKSHOP_PACKAGE=$(Join-Path $staging 'EnhancedReactorAIMod')" >> $env:GITHUB_ENV
+      - name: Verify the exact release contents
+        run: |
+          $package = (Resolve-Path -LiteralPath $env:WORKSHOP_PACKAGE).ProviderPath
+          $expected = @(
+            'filelist.xml', 'PluginInfo.xml', 'Text/English.xml', 'Text/Russian.xml',
+            'Windows/Client/EnhancedReactorAI.Client.dll', 'Windows/Server/EnhancedReactorAI.Server.dll'
+          )
+          $items = @(Get-Item -LiteralPath $package -Force) + @(Get-ChildItem -LiteralPath $package -Force -Recurse)
+          $links = $items | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }
+          if ($links) { throw 'The release package contains a symbolic link or junction.' }
+          $files = @($items | Where-Object { -not $_.PSIsContainer } | ForEach-Object {
+            $_.FullName.Substring($package.Length + 1).Replace('\', '/')
+          })
+          $differences = Compare-Object -ReferenceObject $expected -DifferenceObject $files -CaseSensitive
+          if ($differences) {
+            $differences | Format-Table | Out-String | Write-Host
+            throw 'The release package contains unexpected files or is missing required files.'
+          }
+          $files | Sort-Object | Write-Host
       - uses: actions/upload-artifact@v7
         with:
           name: EnhancedReactorAIMod

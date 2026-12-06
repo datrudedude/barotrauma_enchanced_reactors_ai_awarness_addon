@@ -5,14 +5,14 @@
 Install the Windows version of Barotrauma, Enhanced Reactors, and the .NET SDK as described in the [README](../README.md). Run the following command in PowerShell from the repository root.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\Test-Mod.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-Mod.ps1
 ```
 
-[Test-Mod.ps1](../Test-Mod.ps1) reads paths from explicit arguments, environment variables, or local configuration. `-GameDir` points to the folder containing `DedicatedServer.dll`. `-EnhancedReactorsDir` points to the dependency folder containing `filelist.xml`. The script builds the scenario runner and both addon DLLs, copies the game resources and mod packages to `artifacts/scenarios/<game-version>/`, writes the server configuration, and runs the checks there. Test mods and saves stay in `artifacts`. Subsequent runs update the resource copy. Run tests for a given version sequentially because they share the same directory.
+[Test-Mod.ps1](../scripts/Test-Mod.ps1) reads paths from explicit arguments, environment variables, or local configuration. `-GameDir` points to the folder containing `DedicatedServer.dll`. `-EnhancedReactorsDir` points to the dependency folder containing `filelist.xml`. The script builds the scenario runner and both addon DLLs, copies the game resources and mod packages to `artifacts/scenarios/<game-version>/`, writes the server configuration, and runs the checks there. Test mods and saves stay in `artifacts`. Subsequent runs update the resource copy. Run tests for a given version sequentially because they share the same directory.
 
 Use `-ServerOnly` with Barotrauma Dedicated Server to build only the server DLL and run the same scenarios in `artifacts/scenarios/server-only/<game-version>/`. This mode stages a server-only mod package for the tests.
 
-For pull requests targeting `main`, GitHub Actions runs `actionlint`, builds the server DLL with C# analyzers, and runs all server scenarios. These checks download their dependencies anonymously and need no Steam credentials from contributors.
+For pull requests targeting `main` and after each merge into `main`, GitHub Actions runs `actionlint`, builds the server DLL with C# analyzers, and runs all server scenarios. CI can restore the dedicated server and Enhanced Reactors from cache or download them anonymously. These checks need no Steam credentials from contributors.
 
 ## How the simulation works
 

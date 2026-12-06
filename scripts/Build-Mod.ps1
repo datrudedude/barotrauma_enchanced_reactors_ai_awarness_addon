@@ -7,12 +7,13 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$repoRoot = Split-Path -Parent $PSScriptRoot
 $packageName = 'EnhancedReactorAIMod'
-$artifactDir = Join-Path $PSScriptRoot "artifacts\$Configuration"
+$artifactDir = Join-Path $repoRoot "artifacts\$Configuration"
 $packageDir = Join-Path $artifactDir $packageName
 
 if ($Install) {
-    . (Join-Path $PSScriptRoot 'scripts\Get-ModPath.ps1')
+    . (Join-Path $PSScriptRoot 'Get-ModPath.ps1')
     if (-not $LocalModsDir) {
         $LocalModsDir = Get-ModPath -EnvironmentVariable LOCAL_MODS_DIR -PropertyName LocalModsDir
     }
@@ -26,7 +27,7 @@ if ($Install) {
     }
 }
 
-dotnet build (Join-Path $PSScriptRoot 'EnhancedReactorAI.sln') --configuration $Configuration
+dotnet build (Join-Path $repoRoot 'EnhancedReactorAI.sln') --configuration $Configuration
 if ($LASTEXITCODE -ne 0) {
     throw "dotnet build failed (exit code $LASTEXITCODE)."
 }
@@ -35,10 +36,10 @@ if ($LASTEXITCODE -ne 0) {
 $stagingDir = Join-Path $artifactDir ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
 try {
-    Copy-Item -Path (Join-Path $PSScriptRoot 'mod\*') -Destination $stagingDir -Recurse
+    Copy-Item -Path (Join-Path $repoRoot 'mod\*') -Destination $stagingDir -Recurse
     foreach ($target in 'Client', 'Server') {
         $assembly = "EnhancedReactorAI.$target"
-        $outputDir = Join-Path $PSScriptRoot "src\$target\bin\$Configuration\net8.0"
+        $outputDir = Join-Path $repoRoot "src\$target\bin\$Configuration\net8.0"
         $destination = Join-Path $stagingDir "Windows\$target"
         New-Item -ItemType Directory -Path $destination | Out-Null
         Copy-Item -LiteralPath (Join-Path $outputDir "$assembly.dll") -Destination $destination
@@ -72,5 +73,5 @@ finally {
 Write-Host "Package: $packageDir"
 
 if ($Install) {
-    & (Join-Path $PSScriptRoot 'scripts\Install-ModPackage.ps1') -PackageDir $packageDir -LocalModsDir $LocalModsDir
+    & (Join-Path $PSScriptRoot 'Install-ModPackage.ps1') -PackageDir $packageDir -LocalModsDir $LocalModsDir
 }
