@@ -14,6 +14,8 @@ internal sealed class ThreatAvoidance
     private readonly Dictionary<(Character Npc, Hull Refuge), double> retries = new();
     private double nextProgressCheck;
     internal Func<Character, Hull, bool>? IsKnownDanger { get; set; }
+    internal Func<Character, Hull, bool>? IsPendingDanger { get; set; }
+    internal bool IsResponding(Character npc) => tasks.ContainsKey(npc);
 
     internal Task? Get(Character npc, AvoidanceMode mode) =>
         tasks.GetValueOrDefault(npc) is { } task && task.Mode == mode ? task : null;
@@ -25,13 +27,14 @@ internal sealed class ThreatAvoidance
 
     internal void Move(Character npc, Hull refuge, Hull? sourceRoom, AvoidanceMode mode, double until = double.PositiveInfinity)
     {
+        if (HasEmergencyWork(npc)) { return; }
         if (tasks.TryGetValue(npc, out var previous))
         {
             if (previous.Mode > mode && !previous.Goal.Abandon && !previous.Goal.IsCompleted) { return; }
-            if (previous.Mode == mode && previous.Refuge == refuge && previous.SourceRoom == sourceRoom &&
+            if (previous.Mode == mode && previous.Refuge == refuge &&
                 !previous.Goal.Abandon && !previous.Goal.IsCompleted)
             {
-                tasks[npc] = previous with { Until = until };
+                tasks[npc] = previous with { SourceRoom = sourceRoom, Until = until };
                 return;
             }
             previous.Goal.Abandon = true;
@@ -48,13 +51,24 @@ internal sealed class ThreatAvoidance
         if (Get(npc, mode) is not { } task) { return; }
         tasks.Remove(npc);
         // GoTo.OnAbandon can face the destination and needs the NPC's live collider.
-        if (!npc.Removed && !task.Goal.Abandon && !task.Goal.IsCompleted) { task.Goal.Abandon = true; }
+        if (npc.Removed) { return; }
+        if (!task.Goal.Abandon && !task.Goal.IsCompleted) { task.Goal.Abandon = true; }
+        if (npc.AIController is HumanAIController ai)
+        {
+            ai.ObjectiveManager.Objectives.Remove(task.Goal);
+            ai.ObjectiveManager.SortObjectives();
+        }
     }
 
     internal void Reset(AvoidanceMode? mode = null)
     {
         foreach (var (npc, task) in tasks.ToArray())
         {
+            if (HasEmergencyWork(npc))
+            {
+                Stop(npc, task.Mode);
+                continue;
+            }
             if (mode == null || task.Mode == mode) { Stop(npc, task.Mode); }
         }
         if (mode == null)
@@ -77,20 +91,21 @@ internal sealed class ThreatAvoidance
         {
             if (task.Mode == AvoidanceMode.ContaminatedWait || npc.CurrentHull == task.Refuge ||
                 npc.Removed || npc.IsIncapacitated || npc.AIController is not HumanAIController ai) { continue; }
-            if (!task.Goal.Abandon && !task.Progress.IsStalled(npc, ai.ObjectiveManager.CurrentObjective == task.Goal, now)) { continue; }
+            if (!task.Goal.Abandon && !task.Progress.IsStalled(npc, task.Refuge,
+                ai.ObjectiveManager.CurrentObjective == task.Goal, now)) { continue; }
             retries[(npc, task.Refuge)] = now + 12;
             Stop(npc, task.Mode);
         }
     }
 
     internal Hull? FindRefuge(Character npc, Hull room, Func<Hull, bool> exposed,
-        bool ignoreClosedGaps = false, bool excludeUnsafeHulls = true, Func<Hull, float>? clearance = null)
+        bool ignoreClosedGaps = false, Func<Hull, float>? clearance = null)
     {
         var ai = (HumanAIController)npc.AIController;
         return room.GetConnectedHulls(includingThis: false, ignoreClosedGaps: ignoreClosedGaps)
-            .Where(hull => hull.Submarine == room.Submarine && IsSafe(hull) &&
-                !ai.UnreachableHulls.Contains(hull) && (!excludeUnsafeHulls || !ai.UnsafeHulls.Contains(hull)) &&
-                !exposed(hull) && IsKnownDanger?.Invoke(npc, hull) != true && !retries.ContainsKey((npc, hull)))
+            .Where(hull => hull.Submarine == room.Submarine && IsSafeFor(npc, hull) &&
+                !ai.UnreachableHulls.Contains(hull) && !exposed(hull) && IsKnownDanger?.Invoke(npc, hull) != true &&
+                IsPendingDanger?.Invoke(npc, hull) != true && !retries.ContainsKey((npc, hull)))
             .OrderBy(hull => clearance == null ? 0 : Math.Min(1, clearance(hull)) * -1)
             .ThenBy(hull => Vector2.DistanceSquared(npc.WorldPosition, hull.WorldPosition))
             .FirstOrDefault(hull =>
@@ -108,6 +123,22 @@ internal sealed class ThreatAvoidance
 
     internal static bool IsSafe(Hull hull) => !hull.Removed && hull.OxygenPercentage > 35 &&
         hull.WaterPercentage < 50 && hull.LethalPressure <= 0 && hull.FireSources.Count == 0;
+
+    internal static bool IsSafeFor(Character npc, Hull hull) => IsSafe(hull) &&
+        npc.AIController is HumanAIController ai && !ai.UnsafeHulls.Contains(hull) &&
+        !Character.CharacterList.Any(other => other != npc && other.CurrentHull == hull &&
+            !other.Removed && !other.IsIncapacitated && !ai.IsFriendly(other) && npc.CanSeeTarget(other));
+
+    internal static bool HasEmergencyWork(Character npc)
+    {
+        if (npc.Removed || npc.AIController is not HumanAIController ai) { return false; }
+        var manager = ai.ObjectiveManager;
+        return FirefighterPreference.HasFireWork(manager) || manager.Objectives.Any(goal =>
+            !goal.Abandon && !goal.IsCompleted && goal.Priority > 0 &&
+            (goal is AIObjectiveCombat or AIObjectiveRescueAll ||
+             goal is AIObjectiveFindSafety && (goal.Priority >= AIObjectiveManager.EmergencyObjectivePriority - 1 ||
+                 manager.CurrentObjective == goal && (npc.CurrentHull == null || !IsSafe(npc.CurrentHull)))));
+    }
 
     internal sealed record Task(AvoidanceMode Mode, Hull Refuge, Hull? SourceRoom, AIObjective Goal, double Until,
         MovementProgress Progress);

@@ -31,6 +31,7 @@ internal sealed class OutpostResponse
     private readonly ThreatEvents events;
     private readonly RadiationThreats threats;
     private readonly ThreatAvoidance avoidance;
+    private readonly ProtectionGear protection;
     private readonly FirefighterPreference firefighterPreference;
     private readonly CleanupAssignments cleanupAssignments;
     private Submarine? outpost;
@@ -40,11 +41,12 @@ internal sealed class OutpostResponse
     private bool stockAttempted;
 
     internal OutpostResponse(ThreatEvents events, RadiationThreats threats, ThreatAvoidance avoidance,
-        FirefighterPreference firefighterPreference, CleanupAssignments cleanupAssignments)
+        FirefighterPreference firefighterPreference, CleanupAssignments cleanupAssignments, ProtectionGear protection)
     {
         this.events = events;
         this.threats = threats;
         this.avoidance = avoidance;
+        this.protection = protection;
         this.firefighterPreference = firefighterPreference;
         this.cleanupAssignments = cleanupAssignments;
         events.Raised += React;
@@ -367,7 +369,7 @@ internal sealed class OutpostResponse
 
         if (rods.Any(rod => ExposedRod.IsNear(guard, rod)))
         {
-            OutpostEquipment.EquipNearbySuit(guard, items);
+            OutpostEquipment.EquipNearbySuit(guard, items, protection, rods.Where(rod => ExposedRod.IsNear(guard, rod)));
         }
         StopTask(guard);
         if (activeCombat == null && target.Value.AttemptedGuards.Add(guard))
@@ -382,27 +384,32 @@ internal sealed class OutpostResponse
 
     private void Retreat(Character npc, Submarine station, Item[] rods, Item[] items, double now)
     {
-        Item? nearby = rods.FirstOrDefault(rod => ExposedRod.GetCarrier(rod) is { IsOnPlayerTeam: false } carrier
-            ? carrier != npc && carrier.CurrentHull == npc.CurrentHull
-            : ExposedRod.IsNear(npc, rod) || IsMerchant(npc) && ExposedRod.GetRoom(rod) == npc.CurrentHull);
+        if (ThreatAvoidance.HasEmergencyWork(npc))
+        {
+            StopTask(npc);
+            return;
+        }
+        Item? nearby = rods.FirstOrDefault(IsExposedToRod);
         if (nearby == null)
         {
             if (avoidance.Get(npc, AvoidanceMode.OutpostRod) is { SourceRoom: { } hazardRoom } oldTask &&
-                now < oldTask.Until && rods.Any(rod => ExposedRod.GetRoom(rod) == hazardRoom) &&
+                now < oldTask.Until && rods.Any(rod => threats.PlanningRoom(rod) == hazardRoom) &&
+                ThreatAvoidance.IsSafeFor(npc, oldTask.Refuge) &&
+                !rods.Any(rod => threats.PlanningRoom(rod) == oldTask.Refuge) &&
                 avoidance.IsKnownDanger?.Invoke(npc, oldTask.Refuge) != true)
             {
                 // Hold a refuge for a short time instead of returning straight into the hazard.
-                OutpostEquipment.EquipNearbySuit(npc, items);
+                OutpostEquipment.EquipNearbySuit(npc, items, protection, rods.Where(rod => ExposedRod.GetRoom(rod) == hazardRoom));
                 return;
             }
             StopTask(npc);
             return;
         }
         if (npc.CurrentHull is not { } room) { return; }
-        var sourceRoom = ExposedRod.GetRoom(nearby);
+        var sourceRoom = threats.PlanningRoom(nearby);
         var previous = avoidance.Get(npc, AvoidanceMode.OutpostRod);
-        var refuge = previous is { Goal: { Abandon: false, IsCompleted: false } } && previous.SourceRoom == sourceRoom &&
-            ThreatAvoidance.IsSafe(previous.Refuge) && !rods.Any(rod => ExposedRod.GetRoom(rod) == previous.Refuge) &&
+        var refuge = previous is { Goal: { Abandon: false, IsCompleted: false } } &&
+            ThreatAvoidance.IsSafeFor(npc, previous.Refuge) && !rods.Any(rod => threats.PlanningRoom(rod) == previous.Refuge) &&
             avoidance.IsKnownDanger?.Invoke(npc, previous.Refuge) != true
             ? previous.Refuge
             : FindRefuge(ignoreClosedGaps: true);
@@ -415,9 +422,21 @@ internal sealed class OutpostResponse
         }
         else { StopTask(npc); }
 
+        bool IsExposedToRod(Item rod)
+        {
+            Hull? planned = threats.PlanningRoom(rod);
+            if (ExposedRod.GetCarrier(rod) is { IsOnPlayerTeam: false } carrier)
+            {
+                return carrier != npc && planned == npc.CurrentHull;
+            }
+            if (ExposedRod.GetRoom(rod) != planned) { return planned == npc.CurrentHull; }
+            return ExposedRod.IsNear(npc, rod) || IsMerchant(npc) && planned == npc.CurrentHull;
+        }
+
         Hull? FindRefuge(bool ignoreClosedGaps) =>
-            avoidance.FindRefuge(npc, room, hull => hull.Submarine != station || rods.Any(rod => ExposedRod.GetRoom(rod) == hull),
-                ignoreClosedGaps, excludeUnsafeHulls: false,
+            avoidance.FindRefuge(npc, room, hull => hull.Submarine != station ||
+                rods.Any(rod => threats.PlanningRoom(rod) == hull || threats.Crossing(rod, hull)),
+                ignoreClosedGaps,
                 clearance: hull => rods.Min(rod => Vector2.Distance(hull.WorldPosition, ExposedRod.GetSource(rod).WorldPosition) / ExposedRod.GetRange(rod)));
     }
 
@@ -473,7 +492,7 @@ internal sealed class OutpostResponse
     private bool CleanupMovementFailed(Character npc, EngineerCleanup job, double now)
     {
         if (!tasks.TryGetValue(npc, out var task) || npc.AIController is not HumanAIController ai) { return false; }
-        if (task.Objective is { Abandon: true, IsCompleted: false } || task.Progress.IsStalled(npc,
+        if (task.Objective is { Abandon: true, IsCompleted: false } || task.Progress.IsStalled(npc, task.Target,
                 task.Objective is { Abandon: false, IsCompleted: false } && ai.ObjectiveManager.CurrentObjective == task.Objective, now))
         {
             job.MarkFailed();

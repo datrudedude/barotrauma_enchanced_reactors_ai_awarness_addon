@@ -33,7 +33,9 @@ Geiger reports use the game's chat rules. The speech reaction selects local spee
 
 Movement, firefighting, and cleanup remain ongoing tasks that reevaluate current conditions. [ThreatAvoidance](../src/Shared/ThreatAvoidance.cs) tracks one avoidance objective per NPC. It shares refuge selection across rod and Geiger responses and excludes compartments with another exposed rod or a Geiger hazard known to that NPC. Outpost retreat keeps its short refuge hold and priority. Submarine rod avoidance yields to firefighting, and Geiger avoidance stays below work orders. Geiger refuge retries are throttled.
 
-Refuge selection checks the native waypoint graph before issuing a GoTo objective. Existing goals are retained while their refuge and the source compartment stay valid. [MovementProgress](../src/Shared/MovementProgress.cs) tracks the current path node and local movement while the objective is running. A stalled refuge or cleanup responder is deferred briefly so another destination or responder can be tried.
+Refuge selection checks the native waypoint graph, environmental safety, the NPC's unsafe compartments, and visible hostile characters. A portable source's observed position remains available immediately to reports and memory. Movement uses the last compartment seen for at least one second and excludes both compartments when selecting a new refuge during a crossing. Existing routes continue as long as their destination remains safe. [MovementProgress](../src/Shared/MovementProgress.cs) tracks forward progress through waypoints and improvement in distance while the objective is running, so passing the same segment repeatedly does not extend the timeout.
+
+[ProtectionGear](../src/Shared/ProtectionGear.cs) records the suit, source rods, and origin cabinet when the addon equips a suit. It returns the borrowed suit after a five-second safe interval without active hazards or response work. Return uses a cabinet the NPC can already reach in its compartment, with a local drop as fallback.
 
 ## NPC behavior entry points
 

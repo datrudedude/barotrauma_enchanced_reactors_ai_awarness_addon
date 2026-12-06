@@ -93,7 +93,9 @@ internal sealed partial class OutpostScenarios
             ("outpost rod retreat avoids a known Geiger hazard", () => MixedThreatRefuge(onOutpost: true)),
             ("submarine rod retreat avoids a known Geiger hazard", () => MixedThreatRefuge(onOutpost: false)),
             ("stalled submarine retreat switches to another refuge", StalledRodRetreat),
-            ("a reported contaminated NPC waits and yields to assigned work", ContaminatedNpcWaits)
+            ("a reported contaminated NPC waits and yields to assigned work", ContaminatedNpcWaits),
+            ("borrowed protection is returned after a safe interval", ReturnsBorrowedSuit),
+            ("radiation refuge rejects flooding, fire and visible hostiles", RefugeRejectsNewHazards)
         };
         string? filter = Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER");
         if (!string.IsNullOrEmpty(filter))
@@ -874,6 +876,9 @@ internal sealed partial class OutpostScenarios
         var firstCrew = SpawnCharacter("captain", 30, compartment: initial);
         var nextCrew = SpawnCharacter("captain", 0, compartment: next);
         var engineer = SpawnCharacter("engineer", -30, compartment: initial);
+        HoldPosition(firstCrew);
+        HoldPosition(nextCrew);
+        HoldPosition(engineer);
         float reputationBefore = reputation.Value;
         var tongs = SpawnItem(TongsId, -30, initial);
         var rod = SpawnItem(RodId, -30, initial);
@@ -884,12 +889,20 @@ internal sealed partial class OutpostScenarios
         Check(IsAvoiding(firstCrew) && !IsAvoiding(nextCrew),
             "Only the compartment where the engineer is carrying the rod should be avoided.");
 
+        for (int i = 0; i < 3; i++)
+        {
+            engineer.TeleportTo(RoomCenter(next) + new Vector2(-25, 0));
+            Advance(0.35f);
+            Check(!IsAvoiding(nextCrew), "A brief crossing changed the exposed compartment.");
+            engineer.TeleportTo(RoomCenter(initial) + new Vector2(-30, 0));
+            Advance(0.35f);
+        }
         engineer.TeleportTo(RoomCenter(next) + new Vector2(-25, 0));
         Advance(0.35f);
         Check(engineer.CurrentHull == next && rod.GetRootInventoryOwner() == engineer,
             "The engineer did not carry the rod to the next compartment.");
-        Check(!IsAvoiding(firstCrew) && IsAvoiding(nextCrew),
-            "Crew avoidance did not move with the engineer.");
+        Until(() => !IsAvoiding(firstCrew) && IsAvoiding(nextCrew), 2.5f,
+            "Crew avoidance did not move with the engineer after a sustained crossing.");
         if (onOutpost)
         {
             CheckReputation(reputationBefore, "An outpost engineer carrying the rod changed reputation.");
@@ -899,6 +912,74 @@ internal sealed partial class OutpostScenarios
             ? ((HumanAIController)npc.AIController).ObjectiveManager.Objectives
                 .Any(goal => IsAvoidingThreat(goal, "OutpostRod"))
             : RodAvoidance(npc) != null;
+    }
+
+    private void ReturnsBorrowedSuit()
+    {
+        RemoveEmergencyGear();
+        var npc = SpawnCharacter("engineer", 0);
+        var alreadySuited = SpawnCharacter("assistant", 80);
+        HoldPosition(npc);
+        HoldPosition(alreadySuited);
+        npc.GodMode = true;
+        alreadySuited.GodMode = true;
+        var locker = SpawnItem("divingsuitlocker".ToIdentifier(), 10);
+        var suit = SpawnItem(SuitId, 10);
+        var personal = SpawnItem(SuitId, 80);
+        Check(locker.OwnInventory.TryPutItem(suit, npc), "The locker could not hold the test suit.");
+        var outer = new[] { InvSlotType.OuterClothes };
+        Check(alreadySuited.Inventory.TryPutItem(personal, alreadySuited, outer), "Could not equip the personal suit.");
+        var carrier = SpawnCharacter("captain", -20, player: true);
+        var rod = SpawnItem(SpentRodId, -20);
+        var protection = Field(ModUpdate.Target, "protection")!;
+        var equip = protection.GetType().GetMethod("Equip", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        Check(equip.Invoke(protection, new object[] { npc, suit, new[] { rod } }) is true, "Could not lend the test suit.");
+        Check(carrier.Inventory.TryPutItem(rod, carrier, Hands), "Could not hold the hazard during the test.");
+        Advance(6);
+        Check(npc.HasEquippedItem(suit, InvSlotType.OuterClothes), "The NPC removed protection during an active incident.");
+        rod.Remove();
+        Advance(2);
+        Check(npc.HasEquippedItem(suit, InvSlotType.OuterClothes), "The NPC skipped the safe interval.");
+        npc.TeleportTo(locker.WorldPosition + new Vector2(0, 10));
+        Until(() => suit.ParentInventory?.Owner == locker, 9, "The NPC did not return the borrowed suit to its locker.");
+        Check(alreadySuited.HasEquippedItem(personal, InvSlotType.OuterClothes), "The addon removed a suit it never lent.");
+
+        Check(equip.Invoke(protection, new object[] { npc, suit, Array.Empty<Item>() }) is true, "Could not borrow again.");
+        var storage = Item.ItemList.Where(item => item.CurrentHull == room && item.OwnInventory != null &&
+            !item.NonInteractable).ToArray();
+        try
+        {
+            foreach (var item in storage) { item.NonInteractable = true; }
+            Until(() => suit.ParentInventory == null, 9, "The NPC kept the borrowed suit with all lockers unavailable.");
+        }
+        finally
+        {
+            foreach (var item in storage) { item.NonInteractable = false; }
+        }
+    }
+
+    private void RefugeRejectsNewHazards()
+    {
+        var compartment = GetSubmarineRoom();
+        var npc = SpawnCharacter("assistant", 0, compartment: compartment);
+        var type = ModAssembly.GetType("EnhancedReactorAI.ThreatAvoidance", throwOnError: true)!;
+        var safe = type.GetMethod("IsSafeFor", BindingFlags.Static | BindingFlags.NonPublic)!;
+        Check(IsSafe(), "The initial refuge was not safe.");
+        float water = compartment.WaterVolume;
+        try
+        {
+            compartment.WaterVolume = compartment.Volume * 0.75f;
+            Check(!IsSafe(), "An increasingly flooded refuge stayed valid.");
+        }
+        finally { compartment.WaterVolume = water; }
+        var fire = new FireSource(RoomCenter(compartment), compartment) { DamagesCharacters = false, DamagesItems = false };
+        try { Check(!IsSafe(), "A burning refuge stayed valid."); }
+        finally { fire.Remove(); }
+        var hostile = SpawnCharacter("securityofficer", 40, player: true, compartment: compartment);
+        hostile.TeamID = CharacterTeamType.Team2;
+        Check(npc.CanSeeTarget(hostile) && !IsSafe(), "A visible hostile did not invalidate the refuge.");
+
+        bool IsSafe() => safe.Invoke(null, new object[] { npc, compartment }) is true;
     }
 
     private void RunPluginUpdate()

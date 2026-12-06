@@ -30,6 +30,7 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
         var hazards = threats.Rods.Values
             .Where(source => source.Room?.Submarine is { } sub && IsPlayerSubmarine(sub)).ToArray();
         var byRoom = hazards.ToLookup(source => source.Room);
+        var plannedByRoom = hazards.ToLookup(source => threats.PlanningRoom(source.Rod));
         firefighterPreference.Update(FireScope.Submarine, byRoom.Select(group => group.Key).OfType<Hull>()
             .Where(room => room.FireSources.Count != 0).ToHashSet(), Character.CharacterList.Where(CanRespond));
         AssignCleanups(hazards, byRoom, Timing.TotalTimeUnpaused);
@@ -37,7 +38,7 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
         bool HasRod(Hull hull, Character npc)
         {
             cleanups.TryGetValue(npc, out var cleanup);
-            return byRoom[hull].Any(source => source.Carrier != npc && source.Rod != cleanup?.Job.Rod);
+            return plannedByRoom[hull].Any(source => source.Carrier != npc && source.Rod != cleanup?.Job.Rod);
         }
 
         foreach (var npc in avoidance.Responders(AvoidanceMode.SubmarineRod).ToArray())
@@ -45,7 +46,7 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
             var task = avoidance.Get(npc, AvoidanceMode.SubmarineRod)!;
             if (!CanRespond(npc) || task.Goal.Abandon || task.Goal.IsCompleted ||
                 task.SourceRoom is not { } source || !HasRod(source, npc) || npc.CurrentHull?.Submarine != source.Submarine ||
-                HasRod(task.Refuge, npc) || !ThreatAvoidance.IsSafe(task.Refuge) || avoidance.IsKnownDanger?.Invoke(npc, task.Refuge) == true)
+                HasRod(task.Refuge, npc) || !ThreatAvoidance.IsSafeFor(npc, task.Refuge) || avoidance.IsKnownDanger?.Invoke(npc, task.Refuge) == true)
             {
                 avoidance.Stop(npc, AvoidanceMode.SubmarineRod);
             }
@@ -54,11 +55,12 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
 
         foreach (Character npc in Character.CharacterList)
         {
-            if (npc.CurrentHull is not { } room || !HasRod(room, npc) || !CanRespond(npc) ||
+            if (npc.CurrentHull is not { } room || !HasRod(room, npc) || !CanRespond(npc) || ThreatAvoidance.HasEmergencyWork(npc) ||
                 npc.AIController is not HumanAIController) { continue; }
             if (avoidance.Get(npc, AvoidanceMode.SubmarineRod)?.SourceRoom == room) { continue; }
 
-            var refuge = avoidance.FindRefuge(npc, room, hull => HasRod(hull, npc));
+            var refuge = avoidance.FindRefuge(npc, room, hull => HasRod(hull, npc) ||
+                hazards.Any(source => source.Carrier != npc && threats.Crossing(source.Rod, hull)));
             if (refuge == null) { continue; }
             avoidance.Move(npc, refuge, room, AvoidanceMode.SubmarineRod);
         }
@@ -206,7 +208,7 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
             {
                 nextAction = now + UpdateInterval;
                 if (movement is { Abandon: true, IsCompleted: false } ||
-                    progress.IsStalled(character, movement is { Abandon: false, IsCompleted: false }, now))
+                    movement is { Abandon: false, IsCompleted: false } && progress.IsStalled(character, movement.Target, true, now))
                 {
                     Job.MarkFailed();
                     Cancel();

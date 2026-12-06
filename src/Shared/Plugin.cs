@@ -1,3 +1,4 @@
+using System.Linq;
 using Barotrauma;
 using Barotrauma.Plugins;
 
@@ -10,8 +11,9 @@ public sealed class Plugin : IBarotraumaPlugin
     private readonly SubmarineRodResponse submarineResponse;
     private readonly IndirectRadiationResponse radiationResponse;
     private readonly ThreatAvoidance avoidance = new();
-    private readonly FirefighterPreference firefighting = new();
-    private readonly CleanupAssignments cleanup = new();
+    private readonly ProtectionGear protection;
+    private readonly FirefighterPreference firefighting;
+    private readonly CleanupAssignments cleanup;
 #if CLIENT && DEBUG
     private ManualScenarios? manualScenarios;
 #endif
@@ -21,9 +23,13 @@ public sealed class Plugin : IBarotraumaPlugin
         var events = new ThreatEvents();
         events.Raised += ThreatReputation.React;
         threats = new RadiationThreats(events);
+        protection = new ProtectionGear(NeedsProtection, HasNearbyRadiation);
+        firefighting = new FirefighterPreference(protection, threats);
+        cleanup = new CleanupAssignments(protection);
         radiationResponse = new IndirectRadiationResponse(events, threats, avoidance);
         avoidance.IsKnownDanger = radiationResponse.IsKnownDanger;
-        response = new OutpostResponse(events, threats, avoidance, firefighting, cleanup);
+        avoidance.IsPendingDanger = radiationResponse.IsPendingDanger;
+        response = new OutpostResponse(events, threats, avoidance, firefighting, cleanup, protection);
         submarineResponse = new SubmarineRodResponse(threats, avoidance, firefighting, cleanup);
     }
 
@@ -87,7 +93,14 @@ public sealed class Plugin : IBarotraumaPlugin
         response.Update(deltaTime);
         submarineResponse.Update(deltaTime);
         radiationResponse.Update(deltaTime);
+        protection.Update();
     }
+
+    private bool NeedsProtection(Character npc) => cleanup.IsResponding(npc) || firefighting.HasFireWork(npc) ||
+        ThreatAvoidance.HasEmergencyWork(npc) || avoidance.IsResponding(npc);
+
+    private bool HasNearbyRadiation(Character npc, Hull room) => radiationResponse.IsKnownDanger(npc, room) ||
+        radiationResponse.IsPendingDanger(npc, room) || threats.Rods.Keys.Any(rod => ExposedRod.IsNear(npc, rod));
 
     private void Reset(bool keepOutpostStock = false)
     {
@@ -98,5 +111,6 @@ public sealed class Plugin : IBarotraumaPlugin
         firefighting.Reset();
         threats.Reset();
         cleanup.ResetFailures();
+        if (!keepOutpostStock) { protection.Reset(); }
     }
 }

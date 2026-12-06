@@ -41,6 +41,7 @@ internal sealed class EngineerCleanup
     internal Item Rod { get; }
     internal Character Responder => engineer;
     internal bool Failed { get; private set; }
+    internal ProtectionGear? Protection { get; set; }
     internal bool UsesOcean => ocean != null;
     internal bool ReservesSuit(Item item) => suit == item;
     internal void MarkFailed() => Failed = true;
@@ -221,17 +222,21 @@ internal sealed class EngineerCleanup
         if (!OutpostEquipment.IsAvailableTo(item, engineer)) { return true; }
         if (OutpostEquipment.CanReachItem(engineer, item))
         {
-            if (!engineer.Inventory.TryPutItem(item, engineer, slots) &&
+            if (!Equip() &&
                 ocean != null && item == suit &&
                 engineer.Inventory.GetItemInLimbSlot(InvSlotType.OuterClothes) is { } previousSuit)
             {
                 previousSuit.Drop(engineer);
-                if (!engineer.Inventory.TryPutItem(item, engineer, slots))
+                if (!Equip())
                 {
                     engineer.Inventory.TryPutItem(previousSuit, engineer, slots);
                 }
             }
             return true;
+
+            bool Equip() => item == suit && Protection is { } gear
+                ? gear.Equip(engineer, item, new[] { Rod })
+                : engineer.Inventory.TryPutItem(item, engineer, slots);
         }
         move(item.RootContainer ?? item);
         return false;

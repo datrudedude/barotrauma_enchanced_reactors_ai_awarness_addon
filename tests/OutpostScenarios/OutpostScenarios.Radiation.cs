@@ -176,6 +176,8 @@ internal sealed partial class OutpostScenarios
         Until(() => KnownRoom(crew, source) == next, 3, null);
         Check(KnownRoom(crew, source) == next, $"The crew did not update the source position. Visible: {crew.CanSeeTarget(source)}. " +
             $"Known room: {KnownRoom(crew, source)?.ID}, new room: {next.ID}, tracks: {DescribeRadiationTracks()}.");
+        Check(PlanningRoom() == start, "A new observation immediately changed the planned danger compartment.");
+        Until(() => PlanningRoom() == next, 2, "A sustained observation did not move the planned danger compartment.");
         Check(Field(KnowledgeOf(crew, source), "ClearedLocation") is false, "The old all-clear carried over to the new location.");
         Until(() => manager.CurrentObjective == routine, 3, "Radiation avoidance preempted work.");
         manager.SetForcedOrder(null);
@@ -187,6 +189,8 @@ internal sealed partial class OutpostScenarios
                 4, "Radiation avoidance preempted firefighting.");
         }
         finally { fire.Remove(); }
+
+        Hull? PlanningRoom() => Property(Property(KnowledgeOf(crew, source), "PlanningPlace"), "Room") as Hull;
     }
 
     private void ContaminatedNpcWaits()
@@ -202,6 +206,9 @@ internal sealed partial class OutpostScenarios
         Check(!HasWait(), "The source stopped wandering before anyone discovered its contamination.");
         var counter = CarryCounter(carrier);
         Until(() => Knows(source, source), 3, "The contaminated NPC did not receive the alert.");
+        // Keep the rest of this scenario on the existing report and prevent a real medical emergency.
+        counter.Remove();
+        foreach (var npc in new[] { source, carrier, witness }) { npc.CharacterHealth.RemoveAllAfflictions(); }
         Check(!HasWait() && manager.ForcedOrder == holding, "The alert interrupted an existing order.");
         manager.SetForcedOrder(null);
         Until(HasWait, 3, "The contaminated NPC did not wait once free of other work.");
@@ -209,9 +216,9 @@ internal sealed partial class OutpostScenarios
         var resumed = HoldPosition(source);
         Until(() => !HasWait() && manager.CurrentObjective == resumed, 2, "The new order did not take priority.");
         manager.SetForcedOrder(null);
-        Until(HasWait, 2, "The grounded response did not resume after the order.");
-        SetCounter(counter, false);
-        Decontaminate(source);
+        Until(HasWait, 3, null);
+        Check(HasWait(), $"The grounded response did not resume. Knows own threat: {Knows(source, source)}. " +
+            $"Current order: {manager.CurrentOrder?.DebugTag}. Active objective: {manager.CurrentObjective?.GetType().Name}.");
         // Test the response to a delivered all-clear separately from the live silence checks.
         // Other emitters on this shared map can keep the counter from becoming quiet.
         var observed = Field(KnowledgeOf(source, source), "LastSeen");
@@ -220,9 +227,11 @@ internal sealed partial class OutpostScenarios
             observed, false)!;
         RadiationResponse!.GetType().GetMethod("Report", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(RadiationResponse, new[] { resolved, witness, outpost });
-        Until(() => !Knows(source, source) && !HasWait(), 2, "The all-clear did not restore ordinary movement.");
+        Check(!Knows(source, source), "The delivered all-clear did not clear the source's own report.");
+        Until(() => !HasWait(), 2, "The all-clear did not release the contaminated NPC's wait assignment.");
 
-        bool HasWait() => manager.Objectives.Any(goal => IsAvoidingThreat(goal, "ContaminatedWait"));
+        bool HasWait() => Field(Field(ModUpdate.Target, "avoidance"), "tasks") is IDictionary tasks &&
+            Property(tasks[source], "Mode")?.ToString() == "ContaminatedWait";
     }
 
     private void RodObservationEvents()

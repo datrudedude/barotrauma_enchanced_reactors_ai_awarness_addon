@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Barotrauma;
 using Microsoft.Xna.Framework;
 
@@ -7,28 +8,46 @@ internal sealed class MovementProgress
 {
     private const double StallSeconds = 5;
     private double? lastProgress;
-    private Vector2 lastPosition;
+    private readonly Dictionary<WayPoint, float> bestByNode = new();
+    private float bestWithoutNode = float.PositiveInfinity;
     private object? lastPath;
     private int lastNode;
 
-    internal bool IsStalled(Character npc, bool active, double now)
+    internal bool IsStalled(Character npc, ISpatialEntity target, bool active, double now)
     {
         if (!active)
         {
             lastProgress = null;
+            bestByNode.Clear();
+            bestWithoutNode = float.PositiveInfinity;
+            lastPath = null;
             return false;
         }
         var path = (npc.AIController as HumanAIController)?.PathSteering.CurrentPath;
-        int node = path?.CurrentIndex ?? 0;
-        // Local coordinates exclude movement of the submarine itself.
-        if (lastProgress == null || Vector2.DistanceSquared(npc.Position, lastPosition) >= 40 * 40 ||
-            path != null && ReferenceEquals(path, lastPath) && node > lastNode)
+        int index = path?.CurrentIndex ?? 0;
+        var node = path?.CurrentNode;
+        float distance = Vector2.Distance(npc.WorldPosition, node?.WorldPosition ?? target.WorldPosition);
+        lastProgress ??= now;
+        if (node != null)
         {
+            if (!bestByNode.TryGetValue(node, out float best))
+            {
+                bestByNode[node] = distance;
+                if (ReferenceEquals(path, lastPath) && index > lastNode) { lastProgress = now; }
+            }
+            else if (distance <= best - 40)
+            {
+                bestByNode[node] = distance;
+                lastProgress = now;
+            }
+        }
+        else if (distance <= bestWithoutNode - 40)
+        {
+            bestWithoutNode = distance;
             lastProgress = now;
-            lastPosition = npc.Position;
         }
         lastPath = path;
-        lastNode = node;
+        lastNode = index;
         return now - lastProgress >= StallSeconds;
     }
 }

@@ -356,6 +356,10 @@ internal sealed class IndirectRadiationResponse
                 if (!SameArea(known.Place, current)) { known.ClearedLocation = false; }
                 known.LastSeen = known.LastSeen with { Place = current };
             }
+            if (known.Threat.Key.Entity is Character or Item && !RadiationSources.IsAreaEmitter(known.Threat.Key.Entity))
+            {
+                known.Movement.Update(known.Place, now);
+            }
         }
 
         var manager = ai.ObjectiveManager;
@@ -363,21 +367,21 @@ internal sealed class IndirectRadiationResponse
         var task = avoidance.Get(npc, AvoidanceMode.Geiger);
         var wait = avoidance.Get(npc, AvoidanceMode.ContaminatedWait);
         if (npc.IsIncapacitated || npc.IsHandcuffed || manager.CurrentOrder != null ||
-            FirefighterPreference.HasFireWork(manager) ||
-            (objective != task?.Goal && objective != wait?.Goal &&
+            ThreatAvoidance.HasEmergencyWork(npc) ||
+            (objective is { Abandon: false, IsCompleted: false } && objective != task?.Goal && objective != wait?.Goal &&
                 objective is not AIObjectiveIdle { Behavior: not AIObjectiveIdle.BehaviorType.StayInHull }))
         {
             StopMovement(npc);
             return;
         }
 
-        bool HasRod(Hull hull) => sources.Rods.Values.Any(rod => rod.Room == hull && rod.Carrier != npc);
+        bool HasRod(Hull hull) => sources.Rods.Values.Any(rod => sources.PlanningRoom(rod.Rod) == hull && rod.Carrier != npc);
 
         bool danger = IsKnownDanger(npc, listener, room, npc.WorldPosition);
         bool unsafeIdleTarget = objective is AIObjectiveIdle { TargetHull: { } idleRoom } && IsKnownDanger(npc, idleRoom);
         bool knowsOwnContamination = listener.Known.Values.Any(known => !known.ClearedLocation &&
             known.LastSeen.Level >= RadiationLevel.Medium && known.Threat.Key.Entity == npc);
-        if (knowsOwnContamination && !danger && ThreatAvoidance.IsSafe(room) && !HasRod(room))
+        if (knowsOwnContamination && !danger && ThreatAvoidance.IsSafeFor(npc, room) && !HasRod(room))
         {
             avoidance.Stop(npc, AvoidanceMode.Geiger);
             avoidance.Move(npc, room, room, AvoidanceMode.ContaminatedWait);
@@ -390,23 +394,29 @@ internal sealed class IndirectRadiationResponse
             return;
         }
         if (task is { Goal: { Abandon: false, IsCompleted: false }, Refuge: var previous } &&
-            ThreatAvoidance.IsSafe(previous) && !IsKnownDanger(npc, previous) && !HasRod(previous)) { return; }
+            ThreatAvoidance.IsSafeFor(npc, previous) && !IsKnownDanger(npc, previous) && !HasRod(previous)) { return; }
         avoidance.Stop(npc, AvoidanceMode.Geiger);
         if (now < listener.RetryAt) { return; }
         listener.RetryAt = now + 2;
         RefugeSearches++;
-        var refuge = danger ? avoidance.FindRefuge(npc, room, HasRod) : room;
-        if (refuge == null || !ThreatAvoidance.IsSafe(refuge) || HasRod(refuge)) { return; }
+        var refuge = danger ? avoidance.FindRefuge(npc, room, hull => HasRod(hull) ||
+            sources.Rods.Values.Any(rod => rod.Carrier != npc && sources.Crossing(rod.Rod, hull))) : room;
+        if (refuge == null || !ThreatAvoidance.IsSafeFor(npc, refuge) || HasRod(refuge)) { return; }
         avoidance.Move(npc, refuge, room, AvoidanceMode.Geiger);
     }
 
     internal bool IsKnownDanger(Character npc, Hull room) =>
         listeners.TryGetValue(npc, out var listener) && IsKnownDanger(npc, listener, room, room.WorldPosition);
 
+    internal bool IsPendingDanger(Character npc, Hull room) => listeners.TryGetValue(npc, out var listener) &&
+        listener.Known.Values.Any(known => IsDangerFor(npc, known) && known.Movement.Crossing(room, Timing.TotalTimeUnpaused));
+
     private static bool IsKnownDanger(Character npc, Listener listener, Hull room, Vector2 position) =>
-        listener.Known.Values.Any(known => !known.ClearedLocation && known.LastSeen.Level >= RadiationLevel.Medium &&
-            known.Threat.Key.Entity != npc && known.Place.Room == room &&
-            Vector2.DistanceSquared(position, known.Place.WorldPosition) <= known.LastSeen.Range * known.LastSeen.Range);
+        listener.Known.Values.Any(known => IsDangerFor(npc, known) && known.PlanningPlace.Room == room &&
+            Vector2.DistanceSquared(position, known.PlanningPlace.WorldPosition) <= known.LastSeen.Range * known.LastSeen.Range);
+
+    private static bool IsDangerFor(Character npc, Knowledge known) => !known.ClearedLocation &&
+        known.LastSeen.Level >= RadiationLevel.Medium && known.Threat.Key.Entity != npc;
 
     private static bool CanObserve(Character observer, Entity entity) =>
         (entity is not Item { ParentInventory: not null } item ||
@@ -465,6 +475,9 @@ internal sealed class IndirectRadiationResponse
         internal readonly Threat Threat = threat;
         internal RadiationThreat LastSeen = threat.Current;
         internal ThreatPlace Place => LastSeen.Place!.Value;
+        internal readonly MovingThreatPlace Movement = new(threat.Place);
+        internal ThreatPlace PlanningPlace => Threat.Key.Entity is Character or Item && !RadiationSources.IsAreaEmitter(Threat.Key.Entity)
+            ? Movement.Stable : Place;
         internal bool ClearedLocation;
     }
 

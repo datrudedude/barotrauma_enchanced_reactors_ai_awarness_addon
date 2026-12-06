@@ -9,7 +9,7 @@ namespace EnhancedReactorAI;
 
 internal enum FireScope { Outpost, Submarine }
 
-internal sealed class FirefighterPreference
+internal sealed class FirefighterPreference(ProtectionGear protection, RadiationThreats threats)
 {
     private const double SuitSearchSeconds = 6;
     private readonly Dictionary<Hull, Assignment> dispatched = new();
@@ -57,7 +57,7 @@ internal sealed class FirefighterPreference
                 .FirstOrDefault();
             if (selected.Npc?.AIController is not HumanAIController ai) { continue; }
             var manager = ai.ObjectiveManager;
-            var objective = new PreferredFirefighting(selected.Npc, room, manager, selected.Suit);
+            var objective = new PreferredFirefighting(selected.Npc, room, manager, selected.Suit, protection, threats);
             dispatched.Add(room, new Assignment(scope, selected.Npc, objective));
             manager.AddObjective(objective);
             manager.SortObjectives();
@@ -181,7 +181,8 @@ internal sealed class FirefighterPreference
 
     private sealed record Assignment(FireScope Scope, Character Responder, PreferredFirefighting Objective);
 
-    private sealed class PreferredFirefighting(Character responder, Hull room, AIObjectiveManager manager, Item? suit)
+    private sealed class PreferredFirefighting(Character responder, Hull room, AIObjectiveManager manager, Item? suit,
+        ProtectionGear protection, RadiationThreats threats)
         : AIObjectiveExtinguishFire(responder, room, manager)
     {
         private readonly double preparationDeadline = Timing.TotalTimeUnpaused + SuitSearchSeconds;
@@ -216,7 +217,7 @@ internal sealed class FirefighterPreference
             }
             if (OutpostEquipment.CanReachItem(character, Suit))
             {
-                if (!character.Inventory.TryPutItem(Suit, character, new[] { InvSlotType.OuterClothes }))
+                if (!protection.Equip(character, Suit, threats.Rods.Values.Where(rod => rod.Room == Room).Select(rod => rod.Rod)))
                 {
                     Abandon = true;
                 }

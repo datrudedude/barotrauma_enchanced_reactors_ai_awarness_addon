@@ -6,13 +6,14 @@ using Barotrauma;
 namespace EnhancedReactorAI;
 
 // Keep reservations for the lifetime of the job, including travel and gear preparation.
-internal sealed class CleanupAssignments
+internal sealed class CleanupAssignments(ProtectionGear protection)
 {
     private readonly Dictionary<Item, EngineerCleanup> jobs = new();
     private readonly Dictionary<(Item Rod, Character Responder), double> failed = new();
 
     internal bool IsAssigned(Item rod) => jobs.ContainsKey(rod);
     internal bool ReservesSuit(Item suit) => jobs.Values.Any(job => job.ReservesSuit(suit));
+    internal bool IsResponding(Character npc) => jobs.Values.Any(job => job.Responder == npc);
 
     internal (Character Responder, EngineerCleanup Job)? Assign(Item rod, Submarine submarine,
         IEnumerable<Character> candidates, Func<Item[]> getItems, double now, bool allowOcean = false)
@@ -34,6 +35,7 @@ internal sealed class CleanupAssignments
                 items ??= getItems();
                 var job = EngineerCleanup.TryCreate(responder, rod, submarine, items, jobs.Values, now, ocean);
                 if (job == null) { continue; }
+                job.Protection = protection;
                 jobs.Add(rod, job);
                 return (responder, job);
             }
