@@ -6,6 +6,8 @@
 - The [client](../src/Client/EnhancedReactorAI.Client.csproj) and [server](../src/Server/EnhancedReactorAI.Server.csproj) projects compile the same `src/Shared` sources for `net8.0` against their respective Barotrauma assemblies. Windows is currently the only supported platform. [PluginInfo.xml](../mod/PluginInfo.xml) declares both Windows DLLs and enables multiplayer package synchronization. AI decisions run on the dedicated server or in the single-player client. In a multiplayer client, `Plugin.Init` skips updates when `GameMain.Client` is present. Barotrauma handles mod compatibility checks on connection.
 - [Plugin.cs](../src/Shared/Plugin.cs) implements `IBarotraumaPlugin` and registers native update and round-end hooks. The addon does not require LuaCs. The response systems update roughly every 0.25 seconds of game time. They clear temporary objectives and state when the round ends or the plugin unloads. The addon uses the existing campaign save format and the game's reputation system.
 - Set local absolute paths in the ignored `Directory.Build.local.props` using the [template](../Directory.Build.local.props.example). [MSBuild](../Directory.Build.props) and the [scripts](../scripts/Get-ModPath.ps1) read this file. [Build-Mod.ps1](../scripts/Build-Mod.ps1) packages `mod/` and both DLLs.
+- The Debug client registers `erai_test` through `IDebugConsole`. It opens an isolated single-player round and uses native entities and Enhanced Reactors effects. Scene cleanup reuses the plugin reset while retaining the current outpost's stock state. The [test guide](TEST.md) covers the commands.
+- Manual reset cancels AI objectives while participants still exist. The Debug client reports reset failures with the failing step and logs the first full stack of each distinct addon update failure per round.
 
 ## Hazard detection
 
@@ -23,6 +25,8 @@ For a rod carried by a character, the hazard uses that character's `CurrentHull`
 
 Geiger reports use the game's chat rules. The speech reaction selects local speech or radio, and the knowledge reaction applies the same delivery rules to NPC memory. Direct witnesses learn independently of speech. Local observation updates the last known position for that NPC. Keep the source catalogue and reporting rules independent when adding new ways to detect a threat.
 
+Each counter remembers its last unambiguous contaminated emitter. If a fresh pulse lands just past the character's emission range, the sampler can keep the character's identity when the emitter is still nearby or the carrier was in range within the pulse window. When a unique character is confirmed shortly after an unknown reading from the same counter in the same area, that provisional site is replaced in listeners' knowledge. A second identifiable source keeps its own record.
+
 ## Threat events and reactions
 
 [ThreatEvents](../src/Shared/ThreatEvents.cs) dispatches events synchronously within the authoritative plugin update. An event can have zero or more reactions. `ThreatDetected`, `ThreatMoved`, and `ThreatResolved` carry the source snapshot. `ThreatReported` carries a report to the speech and knowledge reactions. The explicit rod sample emits observations. The Geiger response uses its existing report cooldown and silence verification for reports and all-clears. An all-clear at an old location is identified separately from clearing the source.
@@ -30,6 +34,12 @@ Geiger reports use the game's chat rules. The speech reaction selects local spee
 `ThreatWitnessed` triggers the outpost warning when a player is first witnessed carrying the rod. Evidence gathered after the warning can produce `ViolationConfirmed`. A qualifying death can produce `ThreatDeathAttributed` even after the rod was contained or removed. Reputation and guard enforcement subscribe independently. The incident owns duplicate protection, while NPC knowledge belongs to the detection and reporting system.
 
 Movement, firefighting, and cleanup remain ongoing tasks that reevaluate current conditions. [ThreatAvoidance](../src/Shared/ThreatAvoidance.cs) tracks one avoidance objective per NPC. It shares refuge selection across rod and Geiger responses and excludes compartments with another exposed rod or a Geiger hazard known to that NPC. Outpost retreat keeps its short refuge hold and priority. Submarine rod avoidance yields to firefighting, and Geiger avoidance stays below work orders. Geiger refuge retries are throttled.
+
+Refuge selection checks the native waypoint graph, environmental safety, the NPC's unsafe compartments, and visible hostile characters. A portable source's observed position remains available immediately to reports and memory. Movement uses the last compartment seen for at least one second and excludes both compartments when selecting a new refuge during a crossing. Existing routes continue as long as their destination remains safe. [MovementProgress](../src/Shared/MovementProgress.cs) tracks forward progress through waypoints and improvement in distance while the objective is running, so passing the same segment repeatedly does not extend the timeout.
+
+The Geiger response checks the remaining vanilla idle waypoints after a retreat. A path that crosses a personally known hazardous compartment is cleared, even if the destination is safe. A replacement uses the native pathfinder with a node filter and an endpoint off ladders and stairs. If there is no safe route, the NPC waits and checks again after two seconds. The filter reads the NPC's own knowledge and applies only to autonomous idle movement and the associated retreat.
+
+[ProtectionGear](../src/Shared/ProtectionGear.cs) records the suit, source rods, and origin cabinet when the addon equips a suit. It returns the borrowed suit after a five-second safe interval without active hazards or response work. Return uses a cabinet the NPC can already reach in its compartment, with a local drop as fallback.
 
 ## NPC behavior entry points
 

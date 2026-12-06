@@ -11,6 +11,7 @@ internal static class RadiationSources
     private static readonly Identifier Contaminated = "contaminated".ToIdentifier();
     private static readonly Identifier Shielding = "containradiation".ToIdentifier();
     private static readonly Identifier ExtraShielding = "extrashielding".ToIdentifier();
+    internal const float ContaminatedCharacterRange = 200;
 
     internal readonly record struct Source(Entity Entity, float Range, bool IsRod = false);
 
@@ -58,13 +59,15 @@ internal static class RadiationSources
         }
         foreach (var character in Character.CharacterList)
         {
-            if (!character.Removed && !character.IsDead &&
-                character.CharacterHealth.GetAfflictionStrengthByIdentifier(Contaminated) >= 30)
+            if (IsContaminatedEmitter(character))
             {
-                yield return new Source(character, 200);
+                yield return new Source(character, ContaminatedCharacterRange);
             }
         }
     }
+
+    internal static bool IsContaminatedEmitter(Character character) => !character.Removed && !character.IsDead &&
+        character.CharacterHealth.GetAfflictionStrengthByIdentifier(Contaminated) >= 30;
 
     internal static (Hull? Room, Vector2 Position) Locate(Entity entity)
     {

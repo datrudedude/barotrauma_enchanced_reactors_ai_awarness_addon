@@ -78,6 +78,7 @@ internal sealed record ExposedRod(Item Rod, Hull? Room, Character? Carrier, Radi
 internal sealed class RadiationThreats(ThreatEvents events)
 {
     private Dictionary<Item, ExposedRod> rods = new();
+    private readonly Dictionary<Item, MovingThreatPlace> movement = new();
     private double sampledAt = double.NaN;
 
     internal IReadOnlyDictionary<Item, ExposedRod> Rods
@@ -91,20 +92,39 @@ internal sealed class RadiationThreats(ThreatEvents events)
             rods = Item.ItemList.Where(ExposedRod.IsExposed).ToDictionary(rod => rod, ExposedRod.Capture);
             foreach (var (item, rod) in rods)
             {
+                if (rod.Description.Place is { } position)
+                {
+                    if (!movement.TryGetValue(item, out var location))
+                    {
+                        movement[item] = location = new MovingThreatPlace(position);
+                    }
+                    location.Update(position, now);
+                }
+                else { movement.Remove(item); }
                 if (!previous.TryGetValue(item, out var old)) { events.Publish(new ThreatDetected(rod.Description)); }
                 else if (old.Room != rod.Room || old.Carrier != rod.Carrier) { events.Publish(new ThreatMoved(rod.Description)); }
             }
             foreach (var (item, rod) in previous)
             {
-                if (!rods.ContainsKey(item)) { events.Publish(new ThreatResolved(rod.Description)); }
+                if (!rods.ContainsKey(item))
+                {
+                    movement.Remove(item);
+                    events.Publish(new ThreatResolved(rod.Description));
+                }
             }
             return rods;
         }
     }
 
+    internal Hull? PlanningRoom(Item rod) => movement.GetValueOrDefault(rod)?.Stable.Room;
+
+    internal bool Crossing(Item rod, Hull room) =>
+        movement.GetValueOrDefault(rod)?.Crossing(room, Timing.TotalTimeUnpaused) == true;
+
     internal void Reset()
     {
         rods.Clear();
+        movement.Clear();
         sampledAt = double.NaN;
     }
 }

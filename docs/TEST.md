@@ -24,16 +24,42 @@ Set `ENHANCED_REACTOR_RADIATION_BENCHMARK=1` and run the same script to time the
 
 Each scenario resets reputation before it starts. Cleanup removes temporary characters, items, and fires and gives the game time to update. All scenarios in a run share one round. The fixed seed establishes the starting level, and individual scenarios control additional conditions. For example, priority tests use active spent rods and disable some incidental damage so exposure or fire does not interrupt the behavior under test.
 
+## Manual tests in Barotrauma
+
+Close Barotrauma and run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Build-Mod.ps1 -Configuration Debug -Install`. Enable Enhanced Reactors and the local addon, then open the console with **F3** in the main menu. These commands are available in the Debug client for single-player sessions.
+
+| Command | What to try |
+| --- | --- |
+| `erai_test list` | List the commands. |
+| `erai_test load submarine` | Open the Dugong sandbox. Walk between compartments and decks. |
+| `erai_test load outpost` | Start a disposable campaign and open the seeded outpost. Choose a dry compartment on the station. |
+| `erai_test start rod-floor [gear\|none] [spawn-npcs\|no-npcs]` | Check the rod ID and initial position in F3. By default the scene adds a test engineer and civilian. `gear` requires a wide room and places the charged suit, tongs and crate away from the rod. `none` uses the gear already on the level. |
+| `erai_test start rod-carry [spawn-npcs\|no-npcs]` | Free both hands. The scene equips a charged hazmat suit and puts an exposed rod in the tongs. By default it uses existing NPCs. `spawn-npcs` adds a witness and, on an outpost, a guard. |
+| `erai_test start geiger <item\|character\|area> [spawn-npcs\|no-npcs]` | Use a charged counter near radioactive waste, a contaminated NPC or a fixed radiation zone. By default the scene adds a witness. The contaminated source in `geiger character` also spawns with `no-npcs`. |
+| `erai_test add-source <item\|character\|area>` | Add a source in the current compartment. Place sources in different rooms or on different decks to test independent reports. |
+| `erai_test sources` and `erai_test stop-source <id\|all>` | Get source IDs and stop one or all. Stay near a stopped source with the counter active and verify the all-clear once readings go quiet. |
+| `erai_test reset` and `erai_test clear` | Both end the current scene, remove its equipment, reset threat responses and reputation, and fully heal the player and NPC participants, including radiation burns. Reset also returns the player to the scene's starting room. Use `start` again to repeat a scene. |
+
+Use `erai_test start rod-floor none no-npcs` aboard Dugong to test the existing engineer with the supplies already on board. After `reset`, run `erai_test start rod-floor none spawn-npcs` to compare with the scenario engineer.
+
+Use the main menu to switch test locations. If a native character has despawned or the original compartment has become unsafe, reload the test round. Restore the Release build with `scripts/Build-Mod.ps1 -Install` when returning to regular play.
+
+For a reset or movement issue, capture the full console message and stack. The Debug client labels addon update failures and includes the step that failed during a scene reset. Record which scene was active, the compartment, and whether another mod also reproduces the message during normal play.
+
 ## Coverage
 
-`OutpostScenarios.Run` lists all **40 scenarios** by name. Set `ENHANCED_REACTOR_SCENARIO_FILTER` to run matching scenarios during local debugging. The table summarizes what the suite checks.
+`OutpostScenarios.Run` lists all **49 scenarios** by name. Set `ENHANCED_REACTOR_SCENARIO_FILTER` to run matching scenarios during local debugging. The table summarizes what the suite checks.
 
 | Group | Behavior under test |
 | --- | --- |
 | Geiger alerts | Real ER effects verify held and inventoried counters, silence on the floor and in a nested bag, depletion, and one isolated signal. Separate scenarios cover station-wide warnings, independent all-clears, and re-alerting from the same source. On the submarine they cover local speech, matching and mismatched radio channels, source movement, and work and fire priorities. |
 | Shared threats | Two reactions each receive the same rod detection, movement, and resolution events. Observation without a confirmed violation leaves reputation intact. At an outpost and on a submarine, an NPC retreating from a rod picks a single objective whose destination avoids a known Geiger hazard. |
+| Navigation and waiting | A crew member who makes no progress switches refuges. Removing that NPC discards the movement assignment safely. Brief movements of a portable source leave the planned danger compartment in place, while sustained crossings update it. A refuge becomes invalid when flooded, burning, or occupied by a visible hostile. A contaminated resident follows an order when one arrives and resumes ordinary movement after an all-clear. |
+| Returning from a refuge | The test applies an idle route with safe endpoints and a known emitter between them. The witness takes a detour, a safe route and an uninformed NPC's route stay intact, and an order or all-clear releases the detour. |
+| Repeated Geiger readings | A fresh pulse just after returning to the emission boundary keeps the contaminated character's identity without making them flee themselves. An independent emitter still prompts avoidance. A separate check confirms that identifying the character replaces a provisional location alert from the same counter. |
+| Borrowed protection | An active rod and the five-second safe interval keep an equipped suit in place. The NPC then returns it to the original reachable cabinet or drops it if storage is unavailable. The addon leaves independently equipped suits alone. |
 | Outpost supplies | The scenario clears existing supplies from a generated outpost. The plugin adds one suit, one set of tongs, and one crate. The suit has oxygen, the items end up in suitable locations, and further updates leave the stock unchanged. |
-| Shielding and cleanup | A closed crate triggers neither a penalty nor an arrest. An unattended, radioactive spent rod is cleaned up with full gear, with tongs only, or without either item. A full crate remains untouched, and the deconstructor processes the rod. |
+| Shielding and cleanup | A closed crate triggers neither a penalty nor an arrest. An unattended, radioactive spent rod is cleaned up with full gear, with tongs only, or without either item. Cleanup continues by hand if the reserved tongs become full or release the rod during transport. A full crate remains untouched, and the deconstructor processes the rod. |
 | Witnesses and reputation | Carrying a rod in sight of residents and then dropping it leads to a single incident penalty and an arrest objective. The scenarios also check deaths from rod exposure, deaths from other damage, deaths without an identified carrier, the vanilla reputation cap, and reactor leaks that start before or after an attributable dose. |
 | Submarines and priorities | Crew members and mechanics react to rods carried by hand or with tongs, as well as rods in an open crate. An NPC can move to a neighboring compartment, and shielding ends avoidance. Floor cleanup interrupts routine work, uses available gear, and allows previous work to resume. Firefighting takes priority over both avoidance and cleanup. |
 | Reactor room | Idle NPCs avoid selecting the reactor room as a place to stay. Explicit objectives and scripted `StayInHull` behavior remain available. |
@@ -43,7 +69,7 @@ Each scenario resets reputation before it starts. Cleanup removes temporary char
 
 ## Reading the results
 
-- A successful full run prints `PASS` for each scenario and ends with `Outpost scenarios: 40/40 passed.` A failure returns a nonzero exit code so the CI check fails.
+- A successful full run prints `PASS` for each scenario and ends with `Outpost scenarios: 49/49 passed.` A failure returns a nonzero exit code so the CI check fails.
 - If the run fails before the first `PASS`, check the resolved paths, the game version, the dependency manifest, and the `Enabled packages` line. When package loading fails, the runner reports available manifest errors and plugin messages.
 - If a scenario fails, start with the `FAIL` line. The following output includes NPC compartments, coordinates, current objectives, condition, and inventory, as well as item owners and shielding. Compare this information with the setup in the scenario. Run it again if the game simulation may have affected the setup.
 - Add checks to the group whose behavior changes. When changing scenario setup, keep the assertion about the observable result. Update the table when coverage changes.

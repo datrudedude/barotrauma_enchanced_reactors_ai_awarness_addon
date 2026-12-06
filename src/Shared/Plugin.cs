@@ -1,3 +1,4 @@
+using System.Linq;
 using Barotrauma;
 using Barotrauma.Plugins;
 
@@ -10,17 +11,25 @@ public sealed class Plugin : IBarotraumaPlugin
     private readonly SubmarineRodResponse submarineResponse;
     private readonly IndirectRadiationResponse radiationResponse;
     private readonly ThreatAvoidance avoidance = new();
-    private readonly FirefighterPreference firefighting = new();
-    private readonly CleanupAssignments cleanup = new();
+    private readonly ProtectionGear protection;
+    private readonly FirefighterPreference firefighting;
+    private readonly CleanupAssignments cleanup;
+#if CLIENT && DEBUG
+    private ManualScenarios? manualScenarios;
+#endif
 
     public Plugin()
     {
         var events = new ThreatEvents();
         events.Raised += ThreatReputation.React;
         threats = new RadiationThreats(events);
+        protection = new ProtectionGear(NeedsProtection, HasNearbyRadiation);
+        firefighting = new FirefighterPreference(protection, threats);
+        cleanup = new CleanupAssignments(protection);
         radiationResponse = new IndirectRadiationResponse(events, threats, avoidance);
         avoidance.IsKnownDanger = radiationResponse.IsKnownDanger;
-        response = new OutpostResponse(events, threats, avoidance, firefighting, cleanup);
+        avoidance.IsPendingDanger = radiationResponse.IsPendingDanger;
+        response = new OutpostResponse(events, threats, avoidance, firefighting, cleanup, protection);
         submarineResponse = new SubmarineRodResponse(threats, avoidance, firefighting, cleanup);
     }
 
@@ -30,14 +39,26 @@ public sealed class Plugin : IBarotraumaPlugin
         PluginServiceProvider.GetService<ISimpleHookService>()
             .RegisterHook<PluginOnPostUpdateDelegate>(deltaTime =>
             {
-                if (GameMain.Client == null) { Update(deltaTime); }
+                if (GameMain.Client != null) { return; }
+#if DEBUG
+                try { Update(deltaTime); }
+                catch (System.Exception error) when (manualScenarios != null) { manualScenarios.ReportUpdateFailure(error); }
+#else
+                Update(deltaTime);
+#endif
             });
 #else
         PluginServiceProvider.GetService<ISimpleHookService>()
             .RegisterHook<PluginOnPostUpdateDelegate>(Update);
 #endif
         PluginServiceProvider.GetService<ISimpleHookService>()
-            .RegisterHook<PluginRoundEndedDelegate>(_ => Reset());
+            .RegisterHook<PluginRoundEndedDelegate>(_ =>
+            {
+#if CLIENT && DEBUG
+                manualScenarios?.RoundEnded();
+#endif
+                Reset();
+            });
     }
 
     public void OnContentLoaded()
@@ -47,26 +68,49 @@ public sealed class Plugin : IBarotraumaPlugin
 #else
         const string target = "Client";
 #endif
-        PluginServiceProvider.GetService<IDebugConsole>()
-            .NewMessage($"[Enhanced Reactor AI] {target}: content loaded.");
+        var console = PluginServiceProvider.GetService<IDebugConsole>();
+        console.NewMessage($"[Enhanced Reactor AI] {target}: content loaded.");
+#if CLIENT && DEBUG
+        manualScenarios ??= new ManualScenarios(console, () => Reset(keepOutpostStock: true));
+#endif
     }
 
-    public void Dispose() => Reset();
+    public void Dispose()
+    {
+        Reset();
+#if CLIENT && DEBUG
+        manualScenarios?.Dispose();
+        manualScenarios = null;
+#endif
+    }
 
     private void Update(float deltaTime)
     {
+#if CLIENT && DEBUG
+        manualScenarios?.Update();
+#endif
+        avoidance.Update();
         response.Update(deltaTime);
         submarineResponse.Update(deltaTime);
         radiationResponse.Update(deltaTime);
+        protection.Update();
     }
 
-    private void Reset()
+    private bool NeedsProtection(Character npc) => cleanup.IsResponding(npc) || firefighting.HasFireWork(npc) ||
+        ThreatAvoidance.HasEmergencyWork(npc) || avoidance.IsResponding(npc);
+
+    private bool HasNearbyRadiation(Character npc, Hull room) => radiationResponse.IsKnownDanger(npc, room) ||
+        radiationResponse.IsPendingDanger(npc, room) || threats.Rods.Keys.Any(rod => ExposedRod.IsNear(npc, rod));
+
+    private void Reset(bool keepOutpostStock = false)
     {
-        response.Reset();
+        response.Reset(keepOutpostStock);
         submarineResponse.Reset();
         radiationResponse.Reset();
         avoidance.Reset();
         firefighting.Reset();
         threats.Reset();
+        cleanup.ResetFailures();
+        if (!keepOutpostStock) { protection.Reset(); }
     }
 }

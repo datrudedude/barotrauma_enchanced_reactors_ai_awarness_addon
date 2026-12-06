@@ -55,11 +55,11 @@ internal static class OutpostEquipment
     internal static bool HasSuit(Character npc) =>
         npc.Inventory?.AllItems.Any(item => IsUsableSuit(item) && npc.HasEquippedItem(item)) == true;
 
-    internal static bool EquipNearbySuit(Character npc, IEnumerable<Item> items)
+    internal static bool EquipNearbySuit(Character npc, IEnumerable<Item> items, ProtectionGear protection, IEnumerable<Item> hazards)
     {
         if (HasSuit(npc)) { return true; }
         Item? suit = FindSuits(items, npc).FirstOrDefault(item => CanReachItem(npc, item));
-        return suit != null && npc.Inventory?.TryPutItem(suit, npc, new[] { InvSlotType.OuterClothes }) == true;
+        return suit != null && protection.Equip(npc, suit, hazards);
     }
 
     internal static void Stock(IReadOnlyList<Item> items, Submarine outpost)
@@ -120,7 +120,7 @@ internal static class OutpostEquipment
         }
     }
 
-    private static int StoragePriority(Item item)
+    internal static int StoragePriority(Item item)
     {
         if (item.HasTag("reactorcab".ToIdentifier()) || item.HasTag("engcab".ToIdentifier())) { return 3; }
         if (item.HasTag("fuelcratecontainer".ToIdentifier()) || item.HasTag("ammoboxcontainer".ToIdentifier())) { return 2; }

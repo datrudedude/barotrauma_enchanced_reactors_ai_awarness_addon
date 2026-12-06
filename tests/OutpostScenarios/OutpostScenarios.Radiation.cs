@@ -176,6 +176,8 @@ internal sealed partial class OutpostScenarios
         Until(() => KnownRoom(crew, source) == next, 3, null);
         Check(KnownRoom(crew, source) == next, $"The crew did not update the source position. Visible: {crew.CanSeeTarget(source)}. " +
             $"Known room: {KnownRoom(crew, source)?.ID}, new room: {next.ID}, tracks: {DescribeRadiationTracks()}.");
+        Check(PlanningRoom() == start, "A new observation immediately changed the planned danger compartment.");
+        Until(() => PlanningRoom() == next, 2, "A sustained observation did not move the planned danger compartment.");
         Check(Field(KnowledgeOf(crew, source), "ClearedLocation") is false, "The old all-clear carried over to the new location.");
         Until(() => manager.CurrentObjective == routine, 3, "Radiation avoidance preempted work.");
         manager.SetForcedOrder(null);
@@ -187,6 +189,49 @@ internal sealed partial class OutpostScenarios
                 4, "Radiation avoidance preempted firefighting.");
         }
         finally { fire.Remove(); }
+
+        Hull? PlanningRoom() => Property(Property(KnowledgeOf(crew, source), "PlanningPlace"), "Room") as Hull;
+    }
+
+    private void ContaminatedNpcWaits()
+    {
+        var source = SpawnCharacter("assistant", 30);
+        var carrier = SpawnCharacter("assistant", 0, player: true);
+        var witness = SpawnCharacter("assistant", -45);
+        HoldPosition(witness);
+        var holding = HoldPosition(source);
+        var manager = ((HumanAIController)source.AIController).ObjectiveManager;
+        Contaminate(source, 40);
+        Advance(0.75f);
+        Check(!HasWait(), "The source stopped wandering before anyone discovered its contamination.");
+        var counter = CarryCounter(carrier);
+        Until(() => Knows(source, source), 3, "The contaminated NPC did not receive the alert.");
+        // Keep the rest of this scenario on the existing report and prevent a real medical emergency.
+        counter.Remove();
+        foreach (var npc in new[] { source, carrier, witness }) { npc.CharacterHealth.RemoveAllAfflictions(); }
+        Check(!HasWait() && manager.ForcedOrder == holding, "The alert interrupted an existing order.");
+        manager.SetForcedOrder(null);
+        Until(HasWait, 3, "The contaminated NPC did not wait once free of other work.");
+        Check(!manager.Objectives.Any(goal => IsAvoidingThreat(goal, "Geiger")), "The source tried to flee its own radiation.");
+        var resumed = HoldPosition(source);
+        Until(() => !HasWait() && manager.CurrentObjective == resumed, 2, "The new order did not take priority.");
+        manager.SetForcedOrder(null);
+        Until(HasWait, 3, null);
+        Check(HasWait(), $"The grounded response did not resume. Knows own threat: {Knows(source, source)}. " +
+            $"Current order: {manager.CurrentOrder?.DebugTag}. Active objective: {manager.CurrentObjective?.GetType().Name}.");
+        // Test the response to a delivered all-clear separately from the live silence checks.
+        // Other emitters on this shared map can keep the counter from becoming quiet.
+        var observed = Field(KnowledgeOf(source, source), "LastSeen");
+        Check(observed != null, "The test source had no recorded Geiger observation.");
+        var resolved = Activator.CreateInstance(ModAssembly.GetType("EnhancedReactorAI.ThreatResolved", throwOnError: true)!,
+            observed, false)!;
+        RadiationResponse!.GetType().GetMethod("Report", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(RadiationResponse, new[] { resolved, witness, outpost });
+        Check(!Knows(source, source), "The delivered all-clear did not clear the source's own report.");
+        Until(() => !HasWait(), 2, "The all-clear did not release the contaminated NPC's wait assignment.");
+
+        bool HasWait() => Field(Field(ModUpdate.Target, "avoidance"), "tasks") is IDictionary tasks &&
+            Property(tasks[source], "Mode")?.ToString() == "ContaminatedWait";
     }
 
     private void RodObservationEvents()
@@ -226,6 +271,88 @@ internal sealed partial class OutpostScenarios
             raised.GetRemoveMethod(nonPublic: true)!.Invoke(events, new[] { reaction1 });
             raised.GetRemoveMethod(nonPublic: true)!.Invoke(events, new[] { reaction2 });
         }
+    }
+
+    private void RepeatedGeigerApproach()
+    {
+        ResetRadiationResponse();
+        var source = SpawnCharacter("assistant", -95);
+        var carrier = SpawnCharacter("assistant", -45, player: true);
+        var witness = SpawnCharacter("assistant", -65);
+        witness.GodMode = true;
+        HoldPosition(witness);
+        HoldPosition(source);
+        var manager = ((HumanAIController)source.AIController).ObjectiveManager;
+        var counter = CarryCounter(carrier);
+        Contaminate(source, 40);
+        Until(() => Knows(source, source) && Knows(witness, source), 4,
+            "The first approach did not identify the contaminated character.");
+        manager.ClearForcedOrder();
+        Until(() => HasResponse("ContaminatedWait"), 3, "The identified source did not wait.");
+        var knownOwnSource = KnowledgeOf(source, source);
+        float sourceX = source.WorldPosition.X;
+        float floorY = RoomCenter(room).Y;
+        carrier.TeleportTo(new Vector2(sourceX + 290, floorY));
+        Advance(2.25f);
+        Check(Knows(witness, source), "Walking outside counter range erased knowledge of the source.");
+
+        // Sample a valid ER sound after the carrier has already stepped past the precise emission radius.
+        carrier.TeleportTo(new Vector2(source.WorldPosition.X + 235, floorY));
+        Advance(0.3f);
+        Check(IsDetecting(counter) && carrier.CurrentHull == room && source.CurrentHull == room &&
+            Vector2.Distance(carrier.WorldPosition, source.WorldPosition) > 200 &&
+            Vector2.Distance(carrier.WorldPosition, source.WorldPosition) < 260, "The repeat pulse was not sampled at the range boundary.");
+        var effect = AfflictionPrefab.Prefabs["radiationsoundmedium".ToIdentifier()].Effects
+            .SelectMany(entry => entry.StatusEffects).Single(entry => entry.Duration == 0.6f);
+        var history = ((IDictionary)Field(RadiationResponse, "counterHistory")!)[counter]!;
+        double previousConfirmation = (double)Field(history, "ConfirmedAt")!;
+        int announcements = RadiationCount("Announcements");
+        StatusEffect.DurationList.Add(new DurationListElement(effect, carrier, new[] { carrier }, effect.Duration, null));
+        Until(() => (double)Field(history, "ConfirmedAt")! > previousConfirmation, 0.75f,
+            "The pulse at the range boundary was not associated with the previous emitter.");
+        Check(RadiationCount("Announcements") == announcements && ReferenceEquals(KnowledgeOf(source, source), knownOwnSource) &&
+            !HasResponse("Geiger") && !HasResponse("GeigerIdle"),
+            $"The second reading generated a new alert or made the source flee itself. " +
+            $"Alerts added: {RadiationCount("Announcements") - announcements}. Waiting: {HasResponse("ContaminatedWait")}. " +
+            $"Sources: {DescribeRadiationTracks()}.");
+
+        carrier.TeleportTo(new Vector2(source.WorldPosition.X + 40, floorY));
+        var independent = SpawnItem("irradiator".ToIdentifier(), -65);
+        Until(() => Knows(source, independent) && HasResponse("Geiger"), 5,
+            "The infected NPC did not avoid the independent source after recognizing its own.");
+
+        bool HasResponse(string mode) => Field(Field(ModUpdate.Target, "avoidance"), "tasks") is IDictionary tasks &&
+            Property(tasks[source], "Mode")?.ToString() == mode;
+    }
+
+    private void IdentifiedGeigerSourceReplacesProvisionalSite()
+    {
+        ResetRadiationResponse();
+        var carrier = SpawnCharacter("assistant", 80, player: true);
+        var source = SpawnCharacter("assistant", 110);
+        var witness = SpawnCharacter("assistant", 45);
+        HoldPosition(source);
+        HoldPosition(witness);
+        var counter = CarryCounter(carrier);
+        SetCounter(counter, false);
+        var response = RadiationResponse!;
+        var measure = response.GetType().GetMethod("Measure", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var level = Enum.Parse(ModAssembly.GetType("EnhancedReactorAI.RadiationLevel", throwOnError: true)!, "Medium");
+        var histories = (IDictionary)Field(response, "counterHistory")!;
+
+        Measure();
+        var provisional = Field(histories[counter], "Provisional");
+        Check(provisional != null && Property(Property(provisional, "Key"), "Entity") == null,
+            "The unmatched pulse did not create a provisional site.");
+        var key = Property(provisional, "Key")!;
+        Contaminate(source, 40);
+        Measure();
+        Check(!((IDictionary)Field(response, "threats")!).Contains(key) && Knows(witness, source) && Knows(source, source),
+            $"Confirming the emitter left the provisional site in shared knowledge. " +
+            $"Confirmed emitter: {Field(histories[counter], "Emitter")}. Source strength: " +
+            $"{source.CharacterHealth.GetAfflictionStrengthByIdentifier(Contamination)}. Tracks: {DescribeRadiationTracks()}.");
+
+        void Measure() => measure.Invoke(response, new[] { counter, (object)carrier, outpost, level, Timing.TotalTimeUnpaused });
     }
 
     private void MixedThreatRefuge(bool onOutpost)
@@ -268,6 +395,79 @@ internal sealed partial class OutpostScenarios
         Check(tasks.Length == 1 && IsAvoidingThreat(tasks[0], mode) && tasks[0].Target is Hull target &&
             target != baseline && target != start,
             "The NPC did not pick a single refuge that avoids both the rod and the known Geiger source.");
+    }
+
+    private void IdlePathAvoidsKnownRadiation()
+    {
+        var observer = SpawnCharacter("assistant", 0);
+        var ai = (HumanAIController)observer.AIController;
+        var manager = ai.ObjectiveManager;
+        HoldPosition(observer);
+        var route = room.GetConnectedHulls(includingThis: false)
+            .Where(end => end.Submarine == outpost && end.WaterPercentage < 5)
+            .OrderByDescending(end => Vector2.DistanceSquared(end.WorldPosition, room.WorldPosition))
+            .Select(end => ai.PathSteering.PathFinder.FindPath(observer.SimPosition,
+                Submarine.GetRelativeSimPosition(observer, end), outpost, startHull: room,
+                nodeFilter: node => node.Waypoint.CurrentHull?.Submarine == outpost,
+                endNodeFilter: node => node.Waypoint.CurrentHull == end))
+            .First(path => !path.Unreachable && path.Nodes.Select(node => node.CurrentHull).Distinct().Count() >= 3);
+        var destination = route.Nodes.Last().CurrentHull;
+        var hazardous = route.Nodes.Select(node => node.CurrentHull).First(hull => hull != null && hull != room && hull != destination);
+        var source = SpawnCharacter("assistant", 30, player: true, compartment: hazardous);
+        var carrier = SpawnCharacter("assistant", 0, player: true, compartment: hazardous);
+        HoldPosition(SpawnCharacter("assistant", -35, compartment: hazardous));
+        var counter = CarryCounter(carrier);
+        Contaminate(source, 40);
+        Until(() => Knows(observer, source), 3, "The observer did not learn about the intermediate source.");
+        counter.Remove();
+        var uninformed = SpawnCharacter("assistant", -20);
+        var uninformedAi = (HumanAIController)uninformed.AIController;
+        Check(!Knows(uninformed, source), "The second NPC unexpectedly heard the original alert.");
+        manager.ClearForcedOrder();
+        Until(() => manager.CurrentObjective is AIObjectiveIdle, 4, "The witness did not return to ordinary idling.");
+
+        var safe = new SteeringPath();
+        safe.AddNode(route.Nodes.First(node => node.CurrentHull == room));
+        ai.PathSteering.SetPath(safe.Nodes.Last().SimPosition, safe);
+        RunPluginUpdate();
+        Check(ai.PathSteering.CurrentPath == safe && !HasDetour(observer), "A safe vanilla path was replaced.");
+
+        var blocked = CopyRoute();
+        var unawareRoute = CopyRoute();
+        ai.PathSteering.SetPath(blocked.Nodes.Last().SimPosition, blocked);
+        uninformedAi.PathSteering.SetPath(unawareRoute.Nodes.Last().SimPosition, unawareRoute);
+        RunPluginUpdate();
+        Check(ai.PathSteering.CurrentPath != blocked && HasDetour(observer) && Knows(observer, source),
+            "The witness kept a route through the known hazard or forgot the source.");
+        Check(uninformedAi.PathSteering.CurrentPath == unawareRoute && !HasDetour(uninformed),
+            "The path restriction leaked to an NPC who never received the alert.");
+
+        var order = HoldPosition(observer);
+        RunPluginUpdate();
+        Check(manager.ForcedOrder == order && !HasDetour(observer), "A work order did not displace the idle detour.");
+        manager.ClearForcedOrder();
+        Until(() => manager.CurrentObjective is AIObjectiveIdle, 4, "The witness did not resume idling after the order.");
+
+        // Use the normal report handler to deliver a clearance without waiting for unrelated background radiation.
+        var known = Field(KnowledgeOf(observer, source), "LastSeen");
+        var resolved = Activator.CreateInstance(ModAssembly.GetType("EnhancedReactorAI.ThreatResolved", throwOnError: true)!,
+            known, false)!;
+        RadiationResponse!.GetType().GetMethod("Report", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(RadiationResponse, new[] { resolved, observer, outpost });
+        Check(!Knows(observer, source), "The all-clear did not clear the route restriction's source.");
+        ai.PathSteering.SetPath(route.Nodes.Last().SimPosition, route);
+        RunPluginUpdate();
+        Check(ai.PathSteering.CurrentPath == route && !HasDetour(observer),
+            "The previous route stayed blocked after the all-clear.");
+
+        bool HasDetour(Character npc) => ((HumanAIController)npc.AIController).ObjectiveManager.Objectives
+            .Any(goal => IsAvoidingThreat(goal, "GeigerIdle"));
+        SteeringPath CopyRoute()
+        {
+            var copy = new SteeringPath();
+            foreach (var node in route.Nodes) { copy.AddNode(node); }
+            return copy;
+        }
     }
 
     internal void RunRadiationBenchmark()
@@ -346,8 +546,13 @@ internal sealed partial class OutpostScenarios
 
     private static void Decontaminate(Character character) => character.CharacterHealth.ReduceAfflictionOnAllLimbs(Contamination, 1000);
 
-    private object? RadiationResponse => Field(postUpdate.Single(hook => hook.Method.DeclaringType?.Assembly.GetName().Name == "EnhancedReactorAI.Server").Target,
-        "radiationResponse");
+    private PluginOnPostUpdateDelegate ModUpdate =>
+        postUpdate.Single(hook => hook.Method.DeclaringType?.Assembly.GetName().Name == "EnhancedReactorAI.Server");
+    private Assembly ModAssembly => ModUpdate.Method.DeclaringType!.Assembly;
+    private object? RadiationResponse => Field(ModUpdate.Target, "radiationResponse");
+
+    private void ResetRadiationResponse() => RadiationResponse!.GetType().GetMethod("Reset", BindingFlags.Instance | BindingFlags.NonPublic)!
+        .Invoke(RadiationResponse, null);
 
     private static object? Field(object? instance, string name) => instance?.GetType().GetField(name,
         BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(instance);
