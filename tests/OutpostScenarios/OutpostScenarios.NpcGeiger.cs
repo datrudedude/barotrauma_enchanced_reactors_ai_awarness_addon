@@ -187,10 +187,11 @@ internal sealed partial class OutpostScenarios
 
     private void GeigerPresentation()
     {
-        var npc = SpawnCharacter("assistant", 0);
+        var npc = SpawnCharacter("securityofficer", 0);
         HoldPosition(npc);
         var counter = CarryCounter(npc, active: false);
         var wrench = SpawnItem("wrench".ToIdentifier(), 0);
+        wrench.UnequipAutomatically = false;
         var screwdriver = SpawnItem("screwdriver".ToIdentifier(), 0);
         var filler = SpawnItem("wrench".ToIdentifier(), 0);
         var inventory = npc.Inventory;
@@ -209,21 +210,27 @@ internal sealed partial class OutpostScenarios
         origin = Enumerable.Range(0, inventory.Capacity).Single(index => inventory.GetItemAt(index) == counter);
         RunNpcCounters();
         Check(InLeftHand() && inventory.GetItemInLimbSlot(InvSlotType.RightHand) == wrench, "The scan did not use the only free hand.");
-        int trackedOrigin = (int)((IDictionary)Field(NpcCounters, "displayed")!)[npc]!;
+        int trackedOrigin = DisplayOrigin();
         Check(trackedOrigin == origin && inventory.GetItemAt(origin) == null, "Displaying the counter did not free its ordinary slot.");
-        SetCounterField(state, "ScanUntil", 0d);
-        SetCounterField(state, "KeepOnUntil", 0d);
-        RunNpcCounters();
-        Check(!InLeftHand() && !IsCounterOn(counter) && inventory.GetItemAt(origin) == counter,
+        Until(() =>
+        {
+            double now = Timing.TotalTimeUnpaused;
+            if (now >= (double)Field(state, "ScanUntil")!) { return !IsCounterOn(counter); }
+            Check(InLeftHand() && IsCounterOn(counter), $"Vanilla interrupted an idle scan after " +
+                $"{now - (double)Field(state, "ScanStarted")!:F2}s. Goal: {manager.CurrentObjective?.DebugTag}.");
+            return false;
+        }, 14, "The idle scan did not end on schedule.");
+        Check(!InLeftHand() && !IsCounterOn(counter) && inventory.GetItemAt(origin) == counter && counter.UnequipAutomatically,
             "The completed scan did not return the counter to ordinary inventory.");
 
         SetCounterField(state, "NextScan", Timing.TotalTimeUnpaused);
         RunNpcCounters();
-        origin = (int)((IDictionary)Field(NpcCounters, "displayed")!)[npc]!;
+        origin = DisplayOrigin();
         Check(InLeftHand() && inventory.TryPutItem(filler, origin, false, false, npc), "Could not occupy the counter's old slot.");
         HoldPosition(npc);
         RunPluginUpdate();
-        Check(!InLeftHand() && IsCounterOn(counter) && counter.ParentInventory == inventory && inventory.GetItemAt(origin) == filler,
+        Check(!InLeftHand() && IsCounterOn(counter) && counter.ParentInventory == inventory && inventory.GetItemAt(origin) == filler &&
+            counter.UnequipAutomatically,
             "A new order did not stow the still-active counter in a different slot.");
 
         ResumeIdling();
@@ -242,6 +249,7 @@ internal sealed partial class OutpostScenarios
             "The NPC did not drop and switch off the counter with no room to stow it.");
 
         bool InLeftHand() => inventory.GetItemInLimbSlot(InvSlotType.LeftHand) == counter;
+        int DisplayOrigin() => (int)Property(((IDictionary)Field(NpcCounters, "displayed")!)[npc], "OriginalSlot")!;
         void ResumeIdling()
         {
             manager.ClearForcedOrder();

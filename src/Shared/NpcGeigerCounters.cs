@@ -13,7 +13,7 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Rad
     private static readonly InvSlotType[] DisplayHands = { InvSlotType.RightHand, InvSlotType.LeftHand };
     private readonly GeigerSuspicion suspicion = new();
     private readonly Dictionary<Character, CounterUse> users = new();
-    private readonly Dictionary<Character, int> displayed = new();
+    private readonly Dictionary<Character, Presentation> displayed = new();
     private readonly Dictionary<Character, Pickup> pickups = new();
     private readonly Dictionary<Character, double> retryPickupAt = new();
     private double nextUpdate;
@@ -25,8 +25,10 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Rad
         foreach (var (npc, _) in displayed)
         {
             var state = users[npc];
-            if (!IsHeld(npc, state.Counter)) { displayed.Remove(npc); }
-            else if (!state.OwnsSwitch || !GeigerCounter.IsCharged(state.Counter) || !CanDisplay(npc)) { StowCounter(npc, state); }
+            if (!IsHeld(npc, state.Counter) || !state.OwnsSwitch || !GeigerCounter.IsCharged(state.Counter) || !CanDisplay(npc))
+            {
+                StowCounter(npc, state);
+            }
         }
         double now = Timing.TotalTimeUnpaused;
         if (now < nextUpdate || !radiation.SupportsCounters) { return; }
@@ -152,7 +154,7 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Rad
         if (!npc.IsBot || !ResponseEligibility.CanWork(npc) || npc.BothHandsDisabled ||
             npc.AIController is not HumanAIController ai || ai.ObjectiveManager.CurrentOrder != null ||
             ai.ObjectiveManager.CurrentObjective is { Abandon: false, IsCompleted: false } current &&
-                current is not AIObjectiveIdle { Behavior: not AIObjectiveIdle.BehaviorType.StayInHull }) { return false; }
+                current is not (AIObjectiveIdle { Behavior: not AIObjectiveIdle.BehaviorType.StayInHull } or ThreatAvoidanceMovement)) { return false; }
         return !cleanup.IsResponding(npc) && !ThreatAvoidance.HasEmergencyWork(npc);
     }
 
@@ -172,7 +174,8 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Rad
             if (inventory.TryPutItem(counter, slot, allowSwapping: false, allowCombine: false, user: npc) &&
                 inventory.GetItemInLimbSlot(hand) == counter)
             {
-                displayed[npc] = origin;
+                displayed[npc] = new Presentation(origin, counter.UnequipAutomatically);
+                counter.UnequipAutomatically = false;
                 return;
             }
             if (!inventory.TryPutItem(counter, origin, allowSwapping: false, allowCombine: false, user: npc))
@@ -187,7 +190,10 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Rad
     private void StowCounter(Character npc, CounterUse use)
     {
         var counter = use.Counter;
-        if (!displayed.Remove(npc, out int origin) || !IsHeld(npc, counter)) { return; }
+        if (!displayed.Remove(npc, out var presentation)) { return; }
+        counter.UnequipAutomatically = presentation.UnequipAutomatically;
+        if (!IsHeld(npc, counter)) { return; }
+        int origin = presentation.OriginalSlot;
         var inventory = npc.Inventory;
         if (origin < inventory.Capacity && inventory.SlotTypes[origin] == InvSlotType.Any && TryStow(origin)) { return; }
         int slot = GeigerCounter.FreeSlot(inventory, counter.Prefab);
@@ -276,6 +282,8 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Rad
     }
 
     private sealed record Pickup(Item Item, AIObjectiveGoTo Goal, double Expires);
+
+    private readonly record struct Presentation(int OriginalSlot, bool UnequipAutomatically);
 
     private sealed class CounterUse(Item counter, double nextScan)
     {
