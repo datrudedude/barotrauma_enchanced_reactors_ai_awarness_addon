@@ -6,7 +6,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'scripts\Get-ModPath.ps1')
+$repoRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'Get-ModPath.ps1')
 if (-not $GameDir) {
     $GameDir = Get-ModPath -EnvironmentVariable BAROTRAUMA_DIR -PropertyName BarotraumaDir
 }
@@ -24,14 +25,14 @@ if (-not $EnhancedReactorsDir -or
 $EnhancedReactorsDir = (Resolve-Path -LiteralPath $EnhancedReactorsDir).ProviderPath
 
 $env:BAROTRAUMA_DIR = $GameDir
-$project = Join-Path $PSScriptRoot 'tests\OutpostScenarios\OutpostScenarios.csproj'
+$project = Join-Path $repoRoot 'tests\OutpostScenarios\OutpostScenarios.csproj'
 dotnet build $project --configuration Release --verbosity quiet -p:NuGetAudit=false
 if ($LASTEXITCODE -ne 0) { throw 'Could not compile the scenario runner.' }
-$modPackage = Join-Path $PSScriptRoot 'artifacts\Release\EnhancedReactorAIMod'
+$modPackage = Join-Path $repoRoot 'artifacts\Release\EnhancedReactorAIMod'
 if ($ServerOnly) {
-    $serverProject = Join-Path $PSScriptRoot 'src\Server\EnhancedReactorAI.Server.csproj'
+    $serverProject = Join-Path $repoRoot 'src\Server\EnhancedReactorAI.Server.csproj'
     dotnet build $serverProject --configuration Release
-    $modPackage = Join-Path $PSScriptRoot 'mod'
+    $modPackage = Join-Path $repoRoot 'mod'
 } else {
     powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Build-Mod.ps1')
 }
@@ -43,9 +44,9 @@ function Copy-ScenarioFiles([string] $source, [string] $destination) {
 }
 
 $gameVersion = (Get-Item -LiteralPath $server).VersionInfo.FileVersion
-$testRoot = Join-Path $PSScriptRoot "artifacts\scenarios\$gameVersion"
+$testRoot = Join-Path $repoRoot "artifacts\scenarios\$gameVersion"
 if ($ServerOnly) {
-    $testRoot = Join-Path $PSScriptRoot "artifacts\scenarios\server-only\$gameVersion"
+    $testRoot = Join-Path $repoRoot "artifacts\scenarios\server-only\$gameVersion"
 }
 New-Item -ItemType Directory -Path $testRoot -Force | Out-Null
 foreach ($folder in 'Content','Data') {
@@ -65,7 +66,7 @@ if ($ServerOnly) {
     }
     $pluginInfo.Save($pluginInfoPath)
 
-    $serverDll = Join-Path $PSScriptRoot 'src\Server\bin\Release\net8.0\EnhancedReactorAI.Server.dll'
+    $serverDll = Join-Path $repoRoot 'src\Server\bin\Release\net8.0\EnhancedReactorAI.Server.dll'
     $serverDir = Join-Path $testPackage 'Windows\Server'
     New-Item -ItemType Directory -Path $serverDir -Force | Out-Null
     Copy-Item -LiteralPath $serverDll -Destination $serverDir -Force
