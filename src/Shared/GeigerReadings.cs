@@ -9,9 +9,6 @@ internal enum RadiationLevel { Quiet, Low, Medium, High, Extreme }
 internal sealed class GeigerReadings
 {
     private static readonly Identifier CounterTag = "hasgeigercounter".ToIdentifier();
-    private static readonly Identifier CounterId = "geigercounter".ToIdentifier();
-    private static readonly Identifier CounterSwitch = "GreaterComponent".ToIdentifier();
-    private static readonly Identifier TimeFrame = "timeframe".ToIdentifier();
     private readonly Dictionary<StatusEffect, RadiationLevel> sounds = new();
     private readonly Dictionary<Character, RadiationLevel> audible = new();
     private readonly Dictionary<Character, RadiationLevel> fresh = new();
@@ -57,10 +54,10 @@ internal sealed class GeigerReadings
                     if (started && FreshLevelAt(character) < level) { fresh[character] = level; }
                 }
             }
-            else if (active.Entity is Item { Removed: false, Condition: > 0 } item && item.Prefab.Identifier == CounterId &&
+            else if (active.Entity is Item item && GeigerCounter.IsCharged(item) &&
                 active.Parent.HasTag(CounterTag) &&
                 item.ParentInventory is CharacterInventory { Owner: Character { Removed: false, IsDead: false } owner } &&
-                IsSwitchedOn(item) && active.Targets.Contains(owner))
+                GeigerCounter.IsSwitchedOn(item) && active.Targets.Contains(owner))
             {
                 carriers[item] = owner;
             }
@@ -71,8 +68,6 @@ internal sealed class GeigerReadings
     internal RadiationLevel LevelAt(Character character) => audible.GetValueOrDefault(character);
     internal RadiationLevel FreshLevelAt(Character character) => fresh.GetValueOrDefault(character);
 
-    private static bool IsSwitchedOn(Item counter) => counter.GetComponentByName(CounterSwitch) is { } component &&
-        component.SerializableProperties.TryGetValue(TimeFrame, out var setting) && setting.GetValue(component) is 1f;
 
     private void Add(string identifier, RadiationLevel level)
     {

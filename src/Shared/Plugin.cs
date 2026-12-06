@@ -15,6 +15,7 @@ public sealed class Plugin : IBarotraumaPlugin
     private readonly FirefighterPreference firefighting;
     private readonly CleanupAssignments cleanup;
     private readonly RodAnnouncements rodAnnouncements;
+    private readonly NpcGeigerCounters npcCounters;
 #if CLIENT && DEBUG
     private ManualScenarios? manualScenarios;
 #endif
@@ -30,6 +31,7 @@ public sealed class Plugin : IBarotraumaPlugin
         cleanup = new CleanupAssignments(protection, events);
         rodAnnouncements = new RodAnnouncements(events, threats, cleanup);
         radiationResponse = new IndirectRadiationResponse(events, threats, avoidance);
+        npcCounters = new NpcGeigerCounters(radiationResponse, threats, cleanup);
         avoidance.IsKnownDanger = radiationResponse.IsKnownDanger;
         avoidance.IsPendingDanger = radiationResponse.IsPendingDanger;
         response = new OutpostResponse(events, threats, avoidance, firefighting, cleanup, protection);
@@ -100,6 +102,7 @@ public sealed class Plugin : IBarotraumaPlugin
         response.Update(deltaTime);
         submarineResponse.Update(deltaTime);
         radiationResponse.Update(deltaTime);
+        if (GameMain.GameSession is { RoundEnding: false } && Level.Loaded != null) { npcCounters.Update(); }
         protection.Update();
     }
 
@@ -114,6 +117,7 @@ public sealed class Plugin : IBarotraumaPlugin
         response.Reset(keepOutpostStock);
         submarineResponse.Reset();
         rodAnnouncements.Reset();
+        npcCounters.Reset();
         radiationResponse.Reset();
         avoidance.Reset();
         firefighting.Reset();

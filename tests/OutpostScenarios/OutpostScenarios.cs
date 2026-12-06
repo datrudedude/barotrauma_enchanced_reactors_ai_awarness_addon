@@ -110,7 +110,13 @@ internal sealed partial class OutpostScenarios
             ("reactor cleanup falls back if the reactor contains fuel", () => ReactorCleanup("fuel inside")),
             ("reactor cleanup switches destinations when the reactor fills during the job", () => ReactorCleanup("fills during cleanup")),
             ("reactor cleanup falls back for a spent floor rod", () => ReactorCleanup("spent outside")),
-            ("reactor cleanup falls back if loading the reactor would cause a leak", () => ReactorCleanup("damaged"))
+            ("reactor cleanup falls back if loading the reactor would cause a leak", () => ReactorCleanup("damaged")),
+            ("outpost counters stock available slots without duplicating supplies", GeigerStock),
+            ("crew reserve a partially charged counter and yield to work", GeigerPickup),
+            ("crew leave Geiger counters alone when only hand slots are free", GeigerPickupNeedsInventorySlot),
+            ("NPC Geiger schedule reacts to new cues and releases the switch", GeigerSchedule),
+            ("NPC Geiger presentation leaves equipment and work orders alone", GeigerPresentation),
+            ("NPC Geiger scans discover sources and confirm quiet on their own", AutonomousGeiger)
         };
         string? filter = Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER");
         if (!string.IsNullOrEmpty(filter))

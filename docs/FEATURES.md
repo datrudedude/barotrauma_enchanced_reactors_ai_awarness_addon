@@ -19,6 +19,13 @@ NPCs report loose rods on the floor at outposts and aboard submarines. Submarine
 - When a counter briefly loses and regains contact with a known contaminated character, NPCs keep treating that character as the source. A contaminated NPC can still retreat from a separate radiation source.
 - Three seconds of confirmed silence near the source or measurement point clears that alert. A weak signal still interrupts the silence check. Silence at a moved source's old location only clears that point. An all-clear leaves other alerts in the same compartment intact. A new medium reading from a cleared source raises a fresh alert immediately.
 
+### NPC counter use
+
+- Outposts give a charged counter to engineers and guards with free inventory space and top up accessible cabinets to two charged counters where space permits. On submarines and outposts, engineers, medics and guards can collect a charged counter from the floor or a shared cabinet. Pickup yields to orders and emergency work.
+- NPCs periodically scan for radiation. Reactor rooms, rod crates and visible hazmat clothing make scans longer and more frequent. Personal nausea, visible vomiting or a badly damaged reactor can trigger an immediate scan. These cues prompt a measurement. Reports still require an Enhanced Reactors reading.
+- An NPC keeps the counter on near a visible exposed rod or a known source or last known location. It keeps measuring briefly after leaving or hearing an all-clear. NPCs can verify known locations along their normal route. They continue to avoid radiation and do not receive a separate order to investigate.
+- Idle NPCs show an automatic scan by holding the counter in a free hand. At the end of the scan or when work arrives, they stow it or switch it off and drop it if their inventory is full. Collecting a counter from the floor or a cabinet requires ordinary inventory space.
+
 ## Outposts
 
 - Civilians look for a safe compartment and use suitable protection when available. Merchants can leave their posts and return once the hazard is resolved.

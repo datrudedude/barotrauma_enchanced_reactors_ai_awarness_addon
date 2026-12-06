@@ -76,6 +76,24 @@ internal static class OutpostEquipment
         AddIfMissing(Tongs, item => item.Prefab.Identifier == Tongs && item.Condition > 0);
         AddIfMissing(Crate, item => item.Prefab.Identifier == Crate && item.Condition > 0);
 
+        if (ItemPrefab.Prefabs.TryGet(GeigerCounter.Id, out var counter))
+        {
+            var residents = outpost.Info.GetOutpostNPCs().ToHashSet();
+            foreach (var npc in Character.CharacterList.Where(npc => OutpostResponse.IsStaff(npc, outpost, residents) &&
+                (npc.HasJob("engineer") || GeigerCounter.IsSecurity(npc))))
+            {
+                if (npc.Inventory.AllItems.Any(item => item.Prefab.Identifier == GeigerCounter.Id)) { continue; }
+                int slot = GeigerCounter.FreeSlot(npc.Inventory, counter);
+                if (slot >= 0)
+                {
+                    spawner.AddItemToSpawnQueue(counter, npc.Inventory, spawnIfInventoryFull: false, ignoreLimbSlots: true);
+                }
+            }
+
+            int supplied = storage.Sum(cabinet => cabinet.OwnInventory.AllItems.Count(GeigerCounter.IsCharged));
+            while (supplied < 2 && TryStockCabinet(counter)) { supplied++; }
+        }
+
         void AddIfMissing(Identifier id, System.Func<Item, bool> matches)
         {
             if (items.Any(item => item.GetRootInventoryOwner() is not Character { IsOnPlayerTeam: true } &&
@@ -83,6 +101,22 @@ internal static class OutpostEquipment
             {
                 return;
             }
+            if (TryStockCabinet(prefab)) { return; }
+
+            // The crate does not fit ordinary cabinets. Use a dry room with station storage
+            // when a suitable shelf is unavailable.
+            if (id == Crate && storage.FirstOrDefault(item => item.CurrentHull is
+                { WaterPercentage: < 5, LethalPressure: <= 0 } hull && hull.Submarine == outpost)
+                ?.CurrentHull is { } room)
+            {
+                var position = new Vector2(room.WorldPosition.X, room.WorldRect.Y - room.WorldRect.Height + 40);
+                spawner.AddItemToSpawnQueue(prefab, position,
+                    onSpawned: item => item.SpawnedInNonPlayerOutpostOrSubmarine = !Level.IsLoadedTeam1Outpost);
+            }
+        }
+
+        bool TryStockCabinet(ItemPrefab prefab)
+        {
             foreach (Item cabinet in storage)
             {
                 var inventory = cabinet.OwnInventory;
@@ -96,27 +130,17 @@ internal static class OutpostEquipment
                         inventory.HowManyCanBePut(prefab, index, condition: null) > 0, -1);
                 if (slot < 0) { continue; }
                 reserved.Add(slot);
-                spawner.AddItemToSpawnQueue(prefab, inventory,
+                spawner.AddItemToSpawnQueue(prefab, inventory, spawnIfInventoryFull: false,
                     onSpawned: item =>
                     {
                         if (item.ParentInventory?.Owner == cabinet)
                         {
                             item.SpawnedInNonPlayerOutpostOrSubmarine = !Level.IsLoadedTeam1Outpost;
                         }
-                    }, spawnIfInventoryFull: false);
-                return;
+                    });
+                return true;
             }
-
-            // The crate does not fit ordinary cabinets. Use a dry room with station storage
-            // when a suitable shelf is unavailable.
-            if (id == Crate && storage.FirstOrDefault(item => item.CurrentHull is
-                { WaterPercentage: < 5, LethalPressure: <= 0 } hull && hull.Submarine == outpost)
-                ?.CurrentHull is { } room)
-            {
-                var position = new Vector2(room.WorldPosition.X, room.WorldRect.Y - room.WorldRect.Height + 40);
-                spawner.AddItemToSpawnQueue(prefab, position,
-                    onSpawned: item => item.SpawnedInNonPlayerOutpostOrSubmarine = !Level.IsLoadedTeam1Outpost);
-            }
+            return false;
         }
     }
 
