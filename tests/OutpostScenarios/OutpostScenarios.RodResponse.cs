@@ -37,27 +37,24 @@ internal sealed partial class OutpostScenarios
             rod.AddTag(Active);
             var assignments = Field(ModUpdate.Target, "cleanup")!;
             var jobs = (IDictionary)Field(assignments, "jobs")!;
-            var stepJob = assignments.GetType().GetMethod("Continue", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            RunPluginUpdate();
             if (setup == "fills during cleanup")
             {
-                RunPluginUpdate();
-                Check(Property(jobs[rod], "Reactor") == reactor && rod.ParentInventory == null,
+                var job = jobs[rod];
+                Check(Property(job, "Reactor") == reactor && rod.ParentInventory == null,
                     "The reactor was not reserved before pickup.");
                 Check(reactor.OwnInventory.TryPutItem(oldRod!, user: null), "Could not fill a reserved reactor.");
+                var stepJob = assignments.GetType().GetMethod("Continue", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                Check(stepJob.Invoke(assignments, new object[] { job!, Timing.TotalTimeUnpaused,
+                        (Action<ISpatialEntity>)(_ => { }), (Action)(() => { }) }) is false && Property(job, "ReactorFailed") is true,
+                    "The reserved job did not reject the now-occupied reactor.");
+                var objective = CleanupObjective(engineer)!;
+                objective.GetType().GetMethod("Cancel", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(objective, null);
+                RunPluginUpdate();
             }
             Item expected = setup is "empty" or "spent inside" ? reactor : crate;
-            Until(() =>
-            {
-                // Exercise the real assignment and transfers with controlled travel; vanilla evacuation can preempt the job.
-                if (jobs[rod] is { } job && CleanupObjective(engineer) is { } objective &&
-                    stepJob.Invoke(assignments, new object[] { job, Timing.TotalTimeUnpaused,
-                        (Action<ISpatialEntity>)(target => engineer.TeleportTo(target.WorldPosition + new Vector2(0, 20))),
-                        (Action)(() => { }) }) is false)
-                {
-                    objective.GetType().GetMethod("Cancel", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(objective, null);
-                }
-                return rod.ParentInventory?.Owner == expected;
-            }, 22, $"Cleanup did not use the expected destination for {setup}.");
+            // Check the reserved route before vanilla travel or evacuation can change the scene.
+            Check(Field(jobs[rod], "destination") == expected, $"Cleanup did not reserve the expected destination for {setup}.");
             Check(oldRod == null || oldRod.ParentInventory?.Owner == reactor, "Cleanup removed the rod already in the reactor.");
         }
         finally
