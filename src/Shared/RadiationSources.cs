@@ -18,12 +18,12 @@ internal static class RadiationSources
         item.Prefab.Identifier.Value.StartsWith("effect_trigger_radiation_", System.StringComparison.Ordinal);
 
     // These candidates locate a signal that ER has already played. They never create a reading.
-    internal static IEnumerable<Source> Capture()
+    internal static IEnumerable<Source> Capture(IReadOnlyDictionary<Item, ExposedRod> rods)
     {
         foreach (var item in Item.ItemList)
         {
             if (item.Removed) { continue; }
-            if (OutpostResponse.IsExposedRod(item))
+            if (rods.ContainsKey(item))
             {
                 yield return new Source(item, item.Prefab.Identifier.Value switch
                 {
@@ -50,7 +50,7 @@ internal static class RadiationSources
             }
             else if (item.ConditionPercentage < 75 && !item.HasTag(ExtraShielding) && item.GetComponent<Reactor>() != null &&
                 item.OwnInventory is { } inventory && inventory.AllItems.Any(rod =>
-                    OutpostResponse.IsActiveFuelRod(rod) && (item.ConditionPercentage < 50 ||
+                    ExposedRod.IsActive(rod) && (item.ConditionPercentage < 50 ||
                         rod.Prefab.Identifier.Value is "fulguriumfuelrod_er" or "fulguriumfuelrodvolatile_er")))
             {
                 yield return new Source(item, 1000);

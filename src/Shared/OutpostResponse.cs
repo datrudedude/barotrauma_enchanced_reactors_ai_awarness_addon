@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Barotrauma;
-using Barotrauma.Items.Components;
 using Microsoft.Xna.Framework;
 
 namespace EnhancedReactorAI;
@@ -12,8 +11,6 @@ internal sealed class OutpostResponse
     private const float UpdateInterval = 0.25f;
     private const float WarningSeconds = 2f;
     private const float ConfirmedExposure = 3f;
-    private const float PenaltyPerIncident = 5f;
-    private const float PenaltyPerDeath = 5f;
     private const float PursuitSeconds = 35f;
     private const float AttributionAfterDrop = 12f;
     private static readonly Identifier Warning = "enhancedreactorai.warning".ToIdentifier();
@@ -23,10 +20,6 @@ internal sealed class OutpostResponse
         "enhancedreactorai.warning.crate".ToIdentifier(),
         "enhancedreactorai.warning.leave".ToIdentifier()
     };
-    private static readonly Identifier FuelRod = "fuelroditem".ToIdentifier();
-    private static readonly Identifier ActiveRod = "activefuelrod".ToIdentifier();
-    private static readonly Identifier Shielding = "containradiation".ToIdentifier();
-    private static readonly Identifier PressureShielding = "deepdivinglarge".ToIdentifier();
 
     private readonly Dictionary<Item, Incident> incidents = new();
     private readonly Dictionary<Character, Suspect> suspects = new();
@@ -35,12 +28,27 @@ internal sealed class OutpostResponse
     private readonly Dictionary<Character, AIObjectiveGoTo> merchantOrders = new();
     private readonly Dictionary<Item, double> safeAgain = new();
     private readonly RadiationCasualties casualties = new();
-    private readonly FirefighterPreference firefighterPreference = new();
+    private readonly ThreatEvents events;
+    private readonly RadiationThreats threats;
+    private readonly ThreatAvoidance avoidance;
+    private readonly FirefighterPreference firefighterPreference;
+    private readonly CleanupAssignments cleanupAssignments;
     private Submarine? outpost;
     private float untilUpdate;
     private double lastUpdateAt;
     private double nextStockAttempt;
     private bool stockAttempted;
+
+    internal OutpostResponse(ThreatEvents events, RadiationThreats threats, ThreatAvoidance avoidance,
+        FirefighterPreference firefighterPreference, CleanupAssignments cleanupAssignments)
+    {
+        this.events = events;
+        this.threats = threats;
+        this.avoidance = avoidance;
+        this.firefighterPreference = firefighterPreference;
+        this.cleanupAssignments = cleanupAssignments;
+        events.Raised += React;
+    }
 
     internal void Update(float deltaTime)
     {
@@ -67,7 +75,8 @@ internal sealed class OutpostResponse
             nextStockAttempt = now + 3;
         }
 
-        Item[] activeRods = Item.ItemList.Where(item => IsExposedRod(item) && IsOnStation(item, station)).ToArray();
+        var stationThreats = threats.Rods.Values.Where(rod => rod.Room?.Submarine == station).ToArray();
+        Item[] activeRods = stationThreats.Select(rod => rod.Rod).ToArray();
         Item[]? items = null;
         if (!stockAttempted && now >= nextStockAttempt && Entity.Spawner != null)
         {
@@ -97,9 +106,10 @@ internal sealed class OutpostResponse
                 suspects.Remove(entry.Key);
             }
         }
-        if (activeRods.Length == 0 && suspects.Count == 0 && tasks.Count == 0 && cleanups.Count == 0)
+        if (activeRods.Length == 0 && suspects.Count == 0 && tasks.Count == 0 && cleanups.Count == 0 &&
+            !avoidance.HasTasks(AvoidanceMode.OutpostRod))
         {
-            firefighterPreference.Reset();
+            firefighterPreference.Reset(FireScope.Outpost);
             RestoreMerchantOrders(Array.Empty<Character>());
             UpdateCasualties(session.Campaign, now);
             return;
@@ -108,22 +118,23 @@ internal sealed class OutpostResponse
         items ??= GetStationItems(station);
         var residents = station.Info.GetOutpostNPCs().ToHashSet();
         Character[] staff = Character.CharacterList.Where(npc => IsStaff(npc, station, residents)).ToArray();
-        firefighterPreference.Update(activeRods.Select(RodRoom).OfType<Hull>()
+        firefighterPreference.Update(FireScope.Outpost, stationThreats.Select(rod => rod.Room).OfType<Hull>()
             .Where(room => room.FireSources.Count != 0).ToHashSet(), staff);
         items = items.Where(item => !firefighterPreference.IsSuitReserved(item)).ToArray();
         Character[] possibleVictims = activeRods.Length == 0 ? Array.Empty<Character>() :
             Character.CharacterList.Where(npc => npc.IsBot && !npc.Removed && !npc.IsDead &&
                 !npc.IsInstigator && (npc.TeamID == CharacterTeamType.FriendlyNPC || IsMerchant(npc)) &&
                 npc.CurrentHull?.Submarine == station).ToArray();
-        foreach (Item rod in activeRods)
+        foreach (var source in stationThreats)
         {
+            Item rod = source.Rod;
             safeAgain.Remove(rod);
             if (!incidents.TryGetValue(rod, out var incident))
             {
-                incidents.Add(rod, incident = new Incident());
+                incidents.Add(rod, incident = new Incident(new(source.Description.Key, events)));
             }
-            TrackCarrier(rod, incident, staff, session.Campaign, now, elapsed);
-            TrackVictimContacts(rod, incident, possibleVictims, now);
+            TrackCarrier(source, incident, staff, session.Campaign, now, elapsed);
+            TrackVictimContacts(source, incident, possibleVictims, now);
         }
         UpdateCasualties(session.Campaign, now);
 
@@ -131,7 +142,7 @@ internal sealed class OutpostResponse
         // The worker must be able to collect the suit selected before picking up the rod.
         if (cleanups.Count != 0)
         {
-            items = items.Where(item => !cleanups.Values.Any(job => job.ReservesSuit(item))).ToArray();
+            items = items.Where(item => !cleanupAssignments.ReservesSuit(item)).ToArray();
         }
         var addressedSuspects = new HashSet<Character>();
         foreach (Character npc in staff)
@@ -150,7 +161,8 @@ internal sealed class OutpostResponse
             if (npc.IsSecurity && RespondAsGuard(npc, activeRods, items, addressedSuspects, now)) { continue; }
             Retreat(npc, station, activeRods, items, now);
         }
-        foreach (Character npc in tasks.Keys.Where(npc => !staff.Contains(npc)).ToArray())
+        foreach (Character npc in tasks.Keys.Concat(avoidance.Responders(AvoidanceMode.OutpostRod))
+            .Where(npc => !staff.Contains(npc)).ToArray())
         {
             StopTask(npc);
         }
@@ -160,7 +172,8 @@ internal sealed class OutpostResponse
     internal void Reset()
     {
         foreach (var task in tasks.Values) { task.Objective.Abandon = true; }
-        foreach (var cleanup in cleanups.Values) { cleanup.Release(); }
+        foreach (var cleanup in cleanups.Values) { cleanupAssignments.Release(cleanup); }
+        avoidance.Reset(AvoidanceMode.OutpostRod);
         foreach (var suspect in suspects.Values) { suspect.Expires = 0; }
         tasks.Clear();
         cleanups.Clear();
@@ -168,33 +181,14 @@ internal sealed class OutpostResponse
         suspects.Clear();
         safeAgain.Clear();
         casualties.Clear();
-        firefighterPreference.Reset();
+        firefighterPreference.Reset(FireScope.Outpost);
         RestoreMerchantOrders(Array.Empty<Character>());
         outpost = null;
         stockAttempted = false;
     }
 
-    internal static bool IsExposedRod(Item rod)
-    {
-        if (!IsActiveFuelRod(rod)) { return false; }
-        return rod.ParentInventory?.Owner is not Item container ||
-            (container.GetComponent<Reactor>() == null && !IsShielding(container));
-    }
-
-    internal static bool IsActiveFuelRod(Item rod) => !rod.Removed && rod.HasTag(FuelRod) && rod.HasTag(ActiveRod);
-
-    internal static bool IsShielding(Item container) =>
-        container.HasTag(Shielding) || container.HasTag(PressureShielding) ||
-        StatusEffect.DurationList.Any(effect => effect.Timer > 0 && effect.Parent.HasTag(Shielding) &&
-            effect.Targets.Contains(container));
-
-    internal static bool IsOnStation(Item item, Submarine station) =>
-        item.GetRootInventoryOwner() is Character owner
-            ? owner.CurrentHull?.Submarine == station
-            : (item.RootContainer ?? item).CurrentHull?.Submarine == station;
-
     private static Item[] GetStationItems(Submarine station) =>
-        Item.ItemList.Where(item => !item.Removed && IsOnStation(item, station)).ToArray();
+        Item.ItemList.Where(item => !item.Removed && OutpostEquipment.IsInSubmarine(item, station)).ToArray();
 
     private static bool IsStaff(Character npc, Submarine station, HashSet<Character> residents) =>
         npc.IsBot && (residents.Contains(npc) || npc.TeamID == CharacterTeamType.FriendlyNPC || IsMerchant(npc)) &&
@@ -221,6 +215,7 @@ internal sealed class OutpostResponse
         {
             if (staff.Contains(npc) &&
                 (tasks.TryGetValue(npc, out var task) && !task.Objective.Abandon ||
+                 avoidance.Get(npc, AvoidanceMode.OutpostRod) is { Goal.Abandon: false } ||
                  cleanups.ContainsKey(npc) || firefighterPreference.HasFireWork(npc)))
             {
                 continue;
@@ -234,35 +229,12 @@ internal sealed class OutpostResponse
         }
     }
 
-    private static Character? Carrier(Item rod) => rod.GetRootInventoryOwner() as Character;
-
-    private static Entity RodSource(Item rod) => Carrier(rod) is { } carrier ? carrier : rod.RootContainer ?? rod;
-
-    private static Hull? RodRoom(Item rod) => Carrier(rod) is { } carrier
-        ? carrier.CurrentHull : (rod.RootContainer ?? rod).CurrentHull;
-
-    private static float DangerRadius(Item rod) => rod.Prefab.Identifier.Value switch
-    {
-        "emptyfuelrod" => 230f,
-        "thoriumfuelrod_er" => 500f,
-        "fulguriumfuelrod_er" or "fulguriumfuelrodvolatile_er" => 750f,
-        _ => 650f
-    };
-
-    internal static bool NearRod(Character npc, Item rod, float fraction = 1f)
-    {
-        Entity source = RodSource(rod);
-        float radius = DangerRadius(rod) * fraction;
-        return Vector2.DistanceSquared(npc.WorldPosition, source.WorldPosition) < radius * radius &&
-            (npc.CurrentHull == (source is Character holder ? holder.CurrentHull : ((Item)source).CurrentHull) ||
-             npc.CanSeeTarget(source));
-    }
-
-    private void TrackCarrier(Item rod, Incident incident, Character[] staff,
+    private void TrackCarrier(ExposedRod source, Incident incident, Character[] staff,
         CampaignMode? campaign, double now, float elapsed)
     {
-        Character? holder = Carrier(rod);
-        Character[] nearby = staff.Where(npc => npc != holder && NearRod(npc, rod)).ToArray();
+        Item rod = source.Rod;
+        Character? holder = source.Carrier;
+        Character[] nearby = staff.Where(npc => npc != holder && ExposedRod.IsNear(npc, rod)).ToArray();
         if (holder != null)
         {
             // Station personnel recovering the rod do not become the responsible carrier.
@@ -289,9 +261,8 @@ internal sealed class OutpostResponse
                 incident.LastWitnessed = now;
                 if (incident.WarnedAt == null)
                 {
-                    var line = WarningLines[Random.Shared.Next(WarningLines.Length)];
-                    observer.Speak(TextManager.Get(line).Value, identifier: Warning, minDurationBetweenSimilar: 5);
                     incident.WarnedAt = now;
+                    events.Publish(new ThreatWitnessed(incident.Responsibility.Key, observer));
                 }
             }
         }
@@ -305,13 +276,13 @@ internal sealed class OutpostResponse
         // Exposure here is a gameplay threshold: time and proximity to a witnessed source.
         // The underlying mod remains responsible for applying radiation and protection.
         bool severe = rod.Prefab.Identifier.Value == "fulguriumfuelrodvolatile_er" &&
-            nearby.Any(npc => NearRod(npc, rod, 0.35f));
-        incident.Exposure += nearby.Any(npc => NearRod(npc, rod, 0.5f)) ? elapsed * 2f : elapsed;
+            nearby.Any(npc => ExposedRod.IsNear(npc, rod, 0.35f));
+        incident.Exposure += nearby.Any(npc => ExposedRod.IsNear(npc, rod, 0.5f)) ? elapsed * 2f : elapsed;
         if (!severe && (now - incident.WarnedAt < WarningSeconds || incident.Exposure < ConfirmedExposure))
         {
             return;
         }
-        ChargeIncident(incident, carrier, campaign);
+        incident.Responsibility.Confirm(carrier, campaign);
         if (suspects.TryGetValue(carrier, out var response))
         {
             response.Rod = rod;
@@ -319,40 +290,44 @@ internal sealed class OutpostResponse
         }
     }
 
-    private void TrackVictimContacts(Item rod, Incident incident, Character[] victims, double now)
+    private void TrackVictimContacts(ExposedRod source, Incident incident, Character[] victims, double now)
     {
-        var holder = Carrier(rod);
+        Item rod = source.Rod;
+        var holder = source.Carrier;
         RadiationCasualties.Culpability? cause = incident.Carrier is { IsPlayer: true } carrier &&
             now - incident.LastWitnessed <= AttributionAfterDrop &&
-            (holder == null || holder == carrier || !holder.IsOnPlayerTeam && incident.Charged.Contains(carrier))
-            ? new(carrier, rod, incident)
+            (holder == null || holder == carrier || !holder.IsOnPlayerTeam && incident.Responsibility.IsConfirmed(carrier))
+            ? new(carrier, rod, incident.Responsibility)
             : null;
-        float range = DangerRadius(rod);
-        var sourcePosition = holder?.WorldPosition ?? (rod.RootContainer ?? rod).WorldPosition;
+        float range = source.Description.Range;
+        var sourcePosition = source.Description.Place!.Value.WorldPosition;
         foreach (Character victim in victims)
         {
-            if (victim == holder || !NearRod(victim, rod)) { continue; }
+            if (victim == holder || !ExposedRod.IsNear(victim, rod)) { continue; }
             float proximity = Vector2.DistanceSquared(victim.WorldPosition, sourcePosition) / (range * range);
             casualties.RecordContact(victim, proximity, cause);
         }
     }
 
-    private void ChargeIncident(Incident incident, Character carrier, CampaignMode? campaign)
+    private void React(ThreatEvent occurrence)
     {
-        if (!incident.Charged.Add(carrier)) { return; }
-        ApplyPenalty(campaign, PenaltyPerIncident);
-        carrier.IsCriminal = true;
-        if (!suspects.ContainsKey(carrier)) { suspects.Add(carrier, new Suspect()); }
-    }
-
-    private void PenalizeDeath(RadiationCasualties.Culpability contact, CampaignMode? campaign, double now)
-    {
-        ChargeIncident(contact.Incident, contact.Carrier, campaign);
-        ApplyPenalty(campaign, PenaltyPerDeath);
-        if (suspects.TryGetValue(contact.Carrier, out var response) && response.Expires < now)
+        switch (occurrence)
         {
-            response.Rod = contact.Rod;
-            response.Expires = now + PursuitSeconds;
+            case ThreatWitnessed witness when witness.Threat.Kind == RadiationThreatKind.ExposedRod:
+                var line = WarningLines[Random.Shared.Next(WarningLines.Length)];
+                witness.Observer.Speak(TextManager.Get(line).Value, identifier: Warning, minDurationBetweenSimilar: 5);
+                break;
+            case ViolationConfirmed violation when violation.Incident.Key.Kind == RadiationThreatKind.ExposedRod:
+                violation.Responsible.IsCriminal = true;
+                suspects.TryAdd(violation.Responsible, new Suspect());
+                break;
+            case ThreatDeathAttributed death when death.Incident.Key.Kind == RadiationThreatKind.ExposedRod &&
+                death.Incident.Key.Entity is Item rod && suspects.TryGetValue(death.Responsible, out var response):
+                double now = Timing.TotalTimeUnpaused;
+                if (response.Expires >= now) { break; }
+                response.Rod = rod;
+                response.Expires = now + PursuitSeconds;
+                break;
         }
     }
 
@@ -360,15 +335,8 @@ internal sealed class OutpostResponse
     {
         if (!casualties.HasSamples) { return; }
         var sources = RadiationInterference.Capture();
-        casualties.Update(now, sources.HasOtherSource, contact => PenalizeDeath(contact, campaign, now));
-    }
-
-    private static void ApplyPenalty(CampaignMode? campaign, float penalty)
-    {
-        if (!Level.IsLoadedTeam1Outpost)
-        {
-            campaign?.Map?.CurrentLocation?.Reputation?.AddReputation(-penalty, Reputation.MaxReputationLossFromNPCDamage);
-        }
+        casualties.Update(now, sources.HasOtherSource, (victim, contact) =>
+            contact.Incident.AttributeDeath(contact.Carrier, victim, campaign));
     }
 
     private bool RespondAsGuard(Character guard, Item[] rods, Item[] items,
@@ -389,14 +357,14 @@ internal sealed class OutpostResponse
         var target = suspects.Where(pair => pair.Key.CurrentHull?.Submarine == outpost &&
                 !pair.Key.IsIncapacitated && pair.Value.Expires > now &&
                 !pair.Value.AttemptedGuards.Contains(guard))
-            .OrderByDescending(pair => pair.Value.Rod is { } rod && Carrier(rod) == pair.Key && IsExposedRod(rod))
+            .OrderByDescending(pair => pair.Value.Rod is { } rod && ExposedRod.GetCarrier(rod) == pair.Key && ExposedRod.IsExposed(rod))
             .ThenBy(pair => addressedSuspects.Contains(pair.Key))
             .ThenBy(pair => Vector2.DistanceSquared(guard.WorldPosition, pair.Key.WorldPosition))
             .FirstOrDefault();
         if (target.Key == null) { return false; }
         addressedSuspects.Add(target.Key);
 
-        if (rods.Any(rod => NearRod(guard, rod)))
+        if (rods.Any(rod => ExposedRod.IsNear(guard, rod)))
         {
             OutpostEquipment.EquipNearbySuit(guard, items);
         }
@@ -413,13 +381,14 @@ internal sealed class OutpostResponse
 
     private void Retreat(Character npc, Submarine station, Item[] rods, Item[] items, double now)
     {
-        Item? nearby = rods.FirstOrDefault(rod => Carrier(rod) is { IsOnPlayerTeam: false } carrier
+        Item? nearby = rods.FirstOrDefault(rod => ExposedRod.GetCarrier(rod) is { IsOnPlayerTeam: false } carrier
             ? carrier != npc && carrier.CurrentHull == npc.CurrentHull
-            : NearRod(npc, rod) || IsMerchant(npc) && RodRoom(rod) == npc.CurrentHull);
+            : ExposedRod.IsNear(npc, rod) || IsMerchant(npc) && ExposedRod.GetRoom(rod) == npc.CurrentHull);
         if (nearby == null)
         {
-            if (tasks.TryGetValue(npc, out var oldTask) && oldTask.HazardRoom is { } hazardRoom &&
-                now < oldTask.Until && rods.Any(rod => RodRoom(rod) == hazardRoom))
+            if (avoidance.Get(npc, AvoidanceMode.OutpostRod) is { SourceRoom: { } hazardRoom } oldTask &&
+                now < oldTask.Until && rods.Any(rod => ExposedRod.GetRoom(rod) == hazardRoom) &&
+                avoidance.IsKnownDanger?.Invoke(npc, oldTask.Refuge) != true)
             {
                 // Hold a refuge for a short time instead of returning straight into the hazard.
                 OutpostEquipment.EquipNearbySuit(npc, items);
@@ -429,27 +398,20 @@ internal sealed class OutpostResponse
             return;
         }
         if (npc.CurrentHull is not { } room) { return; }
-        var ai = (HumanAIController)npc.AIController;
         var refuge = FindRefuge(ignoreClosedGaps: true);
         if (refuge == null && IsMerchant(npc)) { refuge = FindRefuge(ignoreClosedGaps: false); }
-        if (refuge != null) { Move(npc, refuge, now, repeat: true, hazardRoom: RodRoom(nearby)); }
+        if (refuge != null)
+        {
+            StopCleanupMovement(npc);
+            SuspendMerchantOrder(npc);
+            avoidance.Move(npc, refuge, ExposedRod.GetRoom(nearby), AvoidanceMode.OutpostRod, now + 4);
+        }
         else { StopTask(npc); }
 
         Hull? FindRefuge(bool ignoreClosedGaps) =>
-            room.GetConnectedHulls(includingThis: false, ignoreClosedGaps: ignoreClosedGaps)
-                .Where(hull => hull.Submarine == station && hull.OxygenPercentage > 35 &&
-                    hull.WaterPercentage < 50 && hull.LethalPressure <= 0 && !ai.UnreachableHulls.Contains(hull))
-                .Where(hull => hull.FireSources.Count == 0 && !rods.Any(rod => RodRoom(rod) == hull))
-                .Select(hull => new
-                {
-                    Hull = hull,
-                    Clearance = rods.Min(rod => Vector2.Distance(hull.WorldPosition, RodSource(rod).WorldPosition) / DangerRadius(rod))
-                })
-                .OrderByDescending(candidate => candidate.Clearance >= 1)
-                .ThenBy(candidate => candidate.Clearance < 1 ? -candidate.Clearance : 0)
-                .ThenBy(candidate => Vector2.DistanceSquared(npc.WorldPosition, candidate.Hull.WorldPosition))
-                .Select(candidate => candidate.Hull)
-                .FirstOrDefault();
+            avoidance.FindRefuge(npc, room, hull => hull.Submarine != station || rods.Any(rod => ExposedRod.GetRoom(rod) == hull),
+                ignoreClosedGaps, excludeUnsafeHulls: false,
+                clearance: hull => rods.Min(rod => Vector2.Distance(hull.WorldPosition, ExposedRod.GetSource(rod).WorldPosition) / ExposedRod.GetRange(rod)));
     }
 
     private void AssignEngineers(Item[] rods, Character[] staff, Item[] items, Submarine station, double now)
@@ -457,22 +419,22 @@ internal sealed class OutpostResponse
         foreach (var pair in cleanups.ToArray())
         {
             if (!staff.Contains(pair.Key) || firefighterPreference.HasFireWork(pair.Key) ||
-                RodRoom(pair.Value.Rod)?.FireSources.Count > 0 ||
+                ExposedRod.GetRoom(pair.Value.Rod)?.FireSources.Count > 0 ||
                 !pair.Value.Continue(now, target => Move(pair.Key, target, now, keepGear: pair.Value.UsesOcean),
                     () => StopTask(pair.Key)))
             {
-                pair.Value.Release();
+                cleanupAssignments.Release(pair.Value);
                 StopTask(pair.Key);
                 cleanups.Remove(pair.Key);
             }
         }
         foreach (Item rod in rods)
         {
-            if (RodRoom(rod)?.FireSources.Count > 0 ||
-                Carrier(rod) is { IsIncapacitated: false, IsHandcuffed: false } ||
+            if (ExposedRod.GetRoom(rod)?.FireSources.Count > 0 ||
+                ExposedRod.GetCarrier(rod) is { IsIncapacitated: false, IsHandcuffed: false } ||
                 rod.ParentInventory?.Owner is Item parent &&
                     parent.Prefab.Identifier == OutpostEquipment.Crate ||
-                cleanups.Values.Any(cleanup => cleanup.Rod == rod) ||
+                cleanupAssignments.IsAssigned(rod) ||
                 !incidents.TryGetValue(rod, out var incident) || now < incident.RetryAt)
             {
                 continue;
@@ -488,66 +450,62 @@ internal sealed class OutpostResponse
                 .ThenBy(npc => npc.IsSecurity || IsMerchant(npc))
                 .ThenByDescending(OutpostEquipment.HasSuit)
                 .ThenByDescending(npc => npc.HasJob("engineer"))
-                .ThenBy(npc => Vector2.DistanceSquared(npc.WorldPosition, rod.WorldPosition)).ToArray();
+                .ThenBy(npc => Vector2.DistanceSquared(npc.WorldPosition, rod.WorldPosition));
             incident.RetryAt = now + 1;
-            if (!Assign(allowOcean: false)) { Assign(allowOcean: true); }
-
-            bool Assign(bool allowOcean)
+            var assignment = cleanupAssignments.Assign(rod, station, candidates, () => items, now, allowOcean: true);
+            if (assignment is { } selected)
             {
-                foreach (Character responder in candidates)
-                {
-                    var cleanup = EngineerCleanup.TryCreate(responder, rod, station, items, cleanups.Values, now, allowOcean);
-                    if (cleanup == null) { continue; }
-                    cleanups.Add(responder, cleanup);
-                    incident.LastCleanupResponder = responder;
-                    incident.RetryAt = now + 5;
-                    return true;
-                }
-                return false;
+                cleanups.Add(selected.Responder, selected.Job);
+                incident.LastCleanupResponder = selected.Responder;
+                incident.RetryAt = now + 5;
             }
         }
     }
 
-    private void Move(Character npc, ISpatialEntity target, double now, bool repeat = false, Hull? hazardRoom = null,
-        bool keepGear = false)
+    private void Move(Character npc, ISpatialEntity target, double now, bool keepGear)
     {
         SuspendMerchantOrder(npc);
         if (tasks.TryGetValue(npc, out var old) && old.Target == target && !old.Objective.Abandon &&
-            !old.Objective.IsCompleted && now < old.Until && old.HazardRoom == hazardRoom &&
+            !old.Objective.IsCompleted && now < old.Until &&
             old.Objective.KeepDivingGearOn == keepGear)
         {
             return;
         }
         var ai = (HumanAIController)npc.AIController;
-        var goal = new OutpostMovement(target, npc, ai.ObjectiveManager, repeat, keepGear ? outpost : null);
-        StartTask(npc, target, goal, now + (target is Hull ? 4 : 10), hazardRoom);
+        var goal = new OutpostMovement(target, npc, ai.ObjectiveManager, keepGear ? outpost : null);
+        StartTask(npc, target, goal, now + (target is Hull ? 4 : 10));
     }
 
-    private void StartTask(Character npc, ISpatialEntity target, AIObjective goal, double until, Hull? hazardRoom)
+    private void StartTask(Character npc, ISpatialEntity target, AIObjective goal, double until)
     {
         StopTask(npc);
         var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
         goal.ForceHighestPriority = true;
         manager.AddObjective(goal);
         manager.SortObjectives();
-        tasks[npc] = new NpcTask(target, goal, until, hazardRoom);
+        tasks[npc] = new NpcTask(target, goal, until);
     }
 
-    internal void StopTask(Character npc)
+    private void StopTask(Character npc)
+    {
+        avoidance.Stop(npc, AvoidanceMode.OutpostRod);
+        StopCleanupMovement(npc);
+    }
+
+    private void StopCleanupMovement(Character npc)
     {
         if (tasks.Remove(npc, out var task)) { task.Objective.Abandon = true; }
     }
 
-    private sealed record NpcTask(ISpatialEntity Target, AIObjective Objective, double Until, Hull? HazardRoom);
+    private sealed record NpcTask(ISpatialEntity Target, AIObjective Objective, double Until);
 
     // A distinct objective type keeps AddObjective from replacing the game's own GoTo orders.
     private sealed class OutpostMovement : AIObjectiveGoTo
     {
         private readonly bool oceanDisposal;
 
-        internal OutpostMovement(ISpatialEntity target, Character npc, AIObjectiveManager manager, bool repeat,
-            Submarine? disposalStation)
-            : base(target, npc, manager, repeat, getDivingGearIfNeeded: false)
+        internal OutpostMovement(ISpatialEntity target, Character npc, AIObjectiveManager manager, Submarine? disposalStation)
+            : base(target, npc, manager, getDivingGearIfNeeded: false)
         {
             AllowGoingOutside = false;
             SpeakIfFails = false;
@@ -569,7 +527,7 @@ internal sealed class OutpostResponse
         }
     }
 
-    internal sealed class Incident
+    private sealed class Incident(ThreatIncident responsibility)
     {
         internal Character? Carrier;
         internal float Exposure;
@@ -577,7 +535,7 @@ internal sealed class OutpostResponse
         internal double LastWitnessed;
         internal double RetryAt;
         internal Character? LastCleanupResponder;
-        internal HashSet<Character> Charged { get; } = new();
+        internal ThreatIncident Responsibility { get; } = responsibility;
     }
 
     private sealed class Suspect

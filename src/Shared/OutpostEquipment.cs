@@ -14,6 +14,11 @@ internal static class OutpostEquipment
     internal static readonly Identifier PressureSuit = "hazmatsuit2".ToIdentifier();
     private static readonly Identifier Oxygen = "oxygensource".ToIdentifier();
 
+    internal static bool IsInSubmarine(Item item, Submarine submarine) =>
+        item.GetRootInventoryOwner() is Character owner
+            ? owner.CurrentHull?.Submarine == submarine
+            : (item.RootContainer ?? item).CurrentHull?.Submarine == submarine;
+
     internal static bool IsSuit(Item item) =>
         item.Prefab.Identifier == Suit || item.Prefab.Identifier == PressureSuit;
 

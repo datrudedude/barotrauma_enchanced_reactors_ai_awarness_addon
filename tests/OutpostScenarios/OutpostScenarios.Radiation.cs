@@ -153,7 +153,7 @@ internal sealed partial class OutpostScenarios
         Until(() => Knows(crew, source), 3, "The crewmate did not learn about the source.");
         Check(KnownRoom(crew, source) == start, "The initial known position was incorrect.");
         var manager = ((HumanAIController)crew.AIController).ObjectiveManager;
-        Until(() => manager.CurrentObjective?.GetType().Name == "AvoidRadiationMovement" || crew.CurrentHull != start,
+        Until(() => IsAvoidingThreat(manager.CurrentObjective, "Geiger") || crew.CurrentHull != start,
             3, "The idle crewmate did not avoid the reported radiation.");
 
         var routine = HoldPosition(crew);
@@ -187,6 +187,87 @@ internal sealed partial class OutpostScenarios
                 4, "Radiation avoidance preempted firefighting.");
         }
         finally { fire.Remove(); }
+    }
+
+    private void RodObservationEvents()
+    {
+        var events = Field(RadiationResponse, "events")!;
+        var raised = events.GetType().GetEvent("Raised", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var first = new List<object>();
+        var second = new List<object>();
+        var add = typeof(List<object>).GetMethod(nameof(List<object>.Add))!;
+        var reaction1 = add.CreateDelegate(raised.EventHandlerType!, first);
+        var reaction2 = add.CreateDelegate(raised.EventHandlerType!, second);
+        raised.GetAddMethod(nonPublic: true)!.Invoke(events, new[] { reaction1 });
+        raised.GetAddMethod(nonPublic: true)!.Invoke(events, new[] { reaction2 });
+        try
+        {
+            float before = reputation.Value;
+            var rod = SpawnItem(SpentRodId, 0);
+            rod.AddTag(Active);
+            RunPluginUpdate();
+            RunPluginUpdate();
+            var carrier = SpawnCharacter("assistant", 0, player: true);
+            Check(carrier.Inventory.TryPutItem(rod, carrier, Hands), "Could not put the rod in the player's hands.");
+            RunPluginUpdate();
+            rod.Remove();
+            RunPluginUpdate();
+
+            var occurrences = first.Where(occurrence => ReferenceEquals(
+                Property(Property(Property(occurrence, "Threat"), "Key"), "Entity"), rod)).ToArray();
+            Check(occurrences.Select(occurrence => occurrence.GetType().Name).SequenceEqual(
+                new[] { "ThreatDetected", "ThreatMoved", "ThreatResolved" }),
+                "The rod did not generate exactly one detection, move, and resolution.");
+            Check(first.SequenceEqual(second), "The two reactions did not receive the same events.");
+            CheckReputation(before, "Observations without a confirmed violation changed reputation.");
+        }
+        finally
+        {
+            raised.GetRemoveMethod(nonPublic: true)!.Invoke(events, new[] { reaction1 });
+            raised.GetRemoveMethod(nonPublic: true)!.Invoke(events, new[] { reaction2 });
+        }
+    }
+
+    private void MixedThreatRefuge(bool onOutpost)
+    {
+        Hull start = onOutpost ? room : GetSubmarineRoom();
+        var crew = SpawnCharacter("assistant", 0, compartment: start);
+        var rodCarrier = SpawnCharacter("assistant", -40, player: true, compartment: start);
+        var rod = SpawnItem(SpentRodId, -40, start);
+        Check(rodCarrier.Inventory.TryPutItem(rod, rodCarrier, Hands), "Could not equip the test rod.");
+        var mode = onOutpost ? "OutpostRod" : "SubmarineRod";
+        var manager = ((HumanAIController)crew.AIController).ObjectiveManager;
+        rod.AddTag(Active);
+        RunPluginUpdate();
+        var baseline = manager.Objectives.OfType<AIObjectiveGoTo>()
+            .SingleOrDefault(goal => IsAvoidingThreat(goal, mode))?.Target as Hull;
+        Check(baseline != null, "The crew member did not have a refuge with only a rod present.");
+
+        rod.RemoveTag(Active);
+        RunPluginUpdate();
+        var order = HoldPosition(crew);
+        var source = SpawnCharacter("assistant", 0, player: true, compartment: baseline);
+        var counterCarrier = SpawnCharacter("assistant", 25, player: true, compartment: baseline);
+        var reporter = SpawnCharacter("assistant", -25, compartment: baseline);
+        HoldPosition(reporter);
+        if (!onOutpost)
+        {
+            EquipRadio(crew, start, 17);
+            EquipRadio(reporter, baseline!, 17);
+        }
+        var counter = CarryCounter(counterCarrier);
+        Contaminate(source, 45);
+        Until(() => Knows(crew, source), 4, "The crew member did not learn that their usual refuge was contaminated.");
+        SetCounter(counter, false);
+        Check(crew.CurrentHull == start && manager.ForcedOrder == order, "The test NPC left the starting compartment.");
+
+        rod.AddTag(Active);
+        RunPluginUpdate();
+        var tasks = manager.Objectives.OfType<AIObjectiveGoTo>()
+            .Where(goal => IsAvoidingThreat(goal, mode) || IsAvoidingThreat(goal, "Geiger")).ToArray();
+        Check(tasks.Length == 1 && IsAvoidingThreat(tasks[0], mode) && tasks[0].Target is Hull target &&
+            target != baseline && target != start,
+            "The NPC did not pick a single refuge that avoids both the rod and the known Geiger source.");
     }
 
     internal void RunRadiationBenchmark()
@@ -290,8 +371,8 @@ internal sealed partial class OutpostScenarios
     }
 
     private bool Knows(Character listener, Entity source) => KnowledgeOf(listener, source) != null;
-    private Hull? KnownRoom(Character listener, Entity source) => Property(Field(KnowledgeOf(listener, source), "Place"), "Room") as Hull;
+    private Hull? KnownRoom(Character listener, Entity source) => Property(Property(KnowledgeOf(listener, source), "Place"), "Room") as Hull;
 
     private string DescribeRadiationTracks() => string.Join("; ", ((IDictionary)Field(RadiationResponse, "threats")!).Values.Cast<object>()
-        .Select(track => $"{Property(Field(track, "Key"), "Entity")} {Field(track, "Place")} clear={Field(track, "Cleared")}"));
+        .Select(track => $"{Property(Property(track, "Key"), "Entity")} {Property(track, "Place")} clear={Field(track, "Cleared")}"));
 }

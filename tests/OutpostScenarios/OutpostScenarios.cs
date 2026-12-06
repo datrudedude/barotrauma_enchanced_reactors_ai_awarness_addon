@@ -86,7 +86,10 @@ internal sealed partial class OutpostScenarios
             ("outpost reports an emitting item and a single unlocated Geiger pulse", OutpostRadiationItems),
             ("outpost Geiger alarms, independent all-clear and repeated alarm", OutpostRadiationAlerts),
             ("submarine Geiger alarms use local speech and radio", SubmarineRadiationAlerts),
-            ("submarine radiation memory follows observations and yields to work and fire", SubmarineRadiationMovement)
+            ("submarine radiation memory follows observations and yields to work and fire", SubmarineRadiationMovement),
+            ("exposed rod observations reach multiple event reactions without assigning blame", RodObservationEvents),
+            ("outpost rod retreat avoids a known Geiger hazard", () => MixedThreatRefuge(onOutpost: true)),
+            ("submarine rod retreat avoids a known Geiger hazard", () => MixedThreatRefuge(onOutpost: false))
         };
         string? filter = Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER");
         if (!string.IsNullOrEmpty(filter))
@@ -517,7 +520,11 @@ internal sealed partial class OutpostScenarios
 
     private static AIObjective? RodAvoidance(Character crew) =>
         ((HumanAIController)crew.AIController).ObjectiveManager.Objectives
-            .FirstOrDefault(goal => !goal.Abandon && goal.GetType().Name == "AvoidRodMovement");
+            .FirstOrDefault(goal => IsAvoidingThreat(goal, "SubmarineRod"));
+
+    private static bool IsAvoidingThreat(AIObjective? goal, string mode) =>
+        goal is { Abandon: false } && goal.GetType().Name == "ThreatAvoidanceMovement" &&
+        Property(goal, "Mode")?.ToString() == mode;
 
     private static AIObjective? CleanupObjective(Character crew) =>
         ((HumanAIController)crew.AIController).ObjectiveManager.Objectives
@@ -803,7 +810,7 @@ internal sealed partial class OutpostScenarios
 
         bool IsAvoiding(Character npc) => onOutpost
             ? ((HumanAIController)npc.AIController).ObjectiveManager.Objectives
-                .Any(goal => !goal.Abandon && goal.GetType().Name == "OutpostMovement")
+                .Any(goal => IsAvoidingThreat(goal, "OutpostRod"))
             : RodAvoidance(npc) != null;
     }
 
@@ -833,7 +840,7 @@ internal sealed partial class OutpostScenarios
         rod.AddTag(Active);
         RunPluginUpdate();
         Check(manager.ForcedOrder == null && manager.Objectives.Any(goal =>
-                !goal.Abandon && goal.GetType().Name == "OutpostMovement"),
+                IsAvoidingThreat(goal, "OutpostRod")),
             "The merchant did not suspend the shop order to avoid the rod.");
         Until(() => merchant.CurrentHull is { } other && other != room && other.Submarine == outpost,
             18, "The merchant did not leave the exposed shop.");
