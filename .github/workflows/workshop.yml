@@ -11,6 +11,9 @@ on:
         description: Update the existing Workshop item after the checks pass
         type: boolean
         default: false
+      release_tag:
+        description: Published GitHub Release tag (required to update Steam Workshop)
+        type: string
 
 permissions:
   contents: read
@@ -45,6 +48,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Test Workshop release rules
+        run: ./tests/WorkshopRelease.Tests.ps1
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: |
@@ -92,7 +97,7 @@ jobs:
           path: ${{ runner.temp }}/enhanced-reactors
           key: ${{ steps.workshop-cache.outputs.cache-primary-key }}
 
-  test-and-publish:
+  prepare-release:
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     needs: lint-workflow
     runs-on: windows-2025
@@ -100,24 +105,30 @@ jobs:
     environment: workshop
     concurrency:
       group: steam-workshop
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      package_hash: ${{ steps.package.outputs.package_hash }}
+      workshop_revision: ${{ steps.package.outputs.workshop_revision }}
+      version_only: ${{ steps.package.outputs.version_only }}
+      artifact_id: ${{ steps.artifact.outputs.artifact-id }}
     defaults:
       run:
         shell: pwsh
     env:
       WORKSHOP_ID: ${{ vars.STEAM_WORKSHOP_ID }}
       PUBLISH: ${{ inputs.publish }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Validate release inputs
-        run: |
-          if ($env:PUBLISH -ne 'true') { return }
-          [UInt64] $id = 0
-          if ($env:WORKSHOP_ID -notmatch '^[1-9][0-9]*$' -or
-              -not [UInt64]::TryParse($env:WORKSHOP_ID, [ref] $id) -or $id -eq 3045796581) {
-            throw 'Set STEAM_WORKSHOP_ID to the ID of the existing add-on Workshop item.'
-          }
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/Invoke-WorkshopRelease.ps1 -Phase Resolve
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: |
@@ -150,69 +161,66 @@ jobs:
             EnhancedReactorsDir = $env:ENHANCED_REACTORS_DIR
             LocalModsDir = $staging
           }
-          if ($env:PUBLISH -eq 'true') { $parameters.WorkshopId = [UInt64] $env:WORKSHOP_ID }
+          if ($env:RELEASE_TAG) { $parameters.WorkshopId = [UInt64] $env:WORKSHOP_ID }
           ./scripts/Prepare-Workshop.ps1 @parameters
           "WORKSHOP_PACKAGE=$(Join-Path $staging 'EnhancedReactorAIMod')" >> $env:GITHUB_ENV
-      - name: Verify the exact release contents
-        run: |
-          $package = (Resolve-Path -LiteralPath $env:WORKSHOP_PACKAGE).ProviderPath
-          $expected = @(
-            'filelist.xml', 'PluginInfo.xml', 'Text/English.xml', 'Text/Russian.xml',
-            'Windows/Client/EnhancedReactorAI.Client.dll', 'Windows/Server/EnhancedReactorAI.Server.dll'
-          )
-          $items = @(Get-Item -LiteralPath $package -Force) + @(Get-ChildItem -LiteralPath $package -Force -Recurse)
-          $links = $items | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }
-          if ($links) { throw 'The release package contains a symbolic link or junction.' }
-          $files = @($items | Where-Object { -not $_.PSIsContainer } | ForEach-Object {
-            $_.FullName.Substring($package.Length + 1).Replace('\', '/')
-          })
-          $differences = Compare-Object -ReferenceObject $expected -DifferenceObject $files -CaseSensitive
-          if ($differences) {
-            $differences | Format-Table | Out-String | Write-Host
-            throw 'The release package contains unexpected files or is missing required files.'
-          }
-          $files | Sort-Object | Write-Host
+      - name: Verify package contents and compare with Workshop
+        id: package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/Invoke-WorkshopRelease.ps1 -Phase Inspect
       - uses: actions/upload-artifact@v7
+        id: artifact
         with:
           name: EnhancedReactorAIMod
           path: ${{ env.WORKSHOP_PACKAGE }}
           if-no-files-found: error
+          overwrite: true
+
+  approve-version-only:
+    if: inputs.publish && needs.prepare-release.outputs.version_only == 'true'
+    needs: prepare-release
+    runs-on: ubuntu-latest
+    environment: workshop-version-only
+    permissions: {}
+    steps:
+      - run: echo 'Approved publishing a version-only change.'
+
+  publish-release:
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish &&
+      needs.prepare-release.result == 'success' &&
+      ((needs.prepare-release.outputs.version_only == 'false' && needs.approve-version-only.result == 'skipped') ||
+      (needs.prepare-release.outputs.version_only == 'true' && needs.approve-version-only.result == 'success'))
+    needs: [prepare-release, approve-version-only]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    environment: workshop
+    concurrency:
+      group: steam-workshop
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      WORKSHOP_ID: ${{ vars.STEAM_WORKSHOP_ID }}
+      PUBLISH: ${{ inputs.publish }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      EXPECTED_PACKAGE_HASH: ${{ needs.prepare-release.outputs.package_hash }}
+      EXPECTED_WORKSHOP_REVISION: ${{ needs.prepare-release.outputs.workshop_revision }}
+      VERSION_ONLY_APPROVAL: ${{ needs.approve-version-only.result }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.prepare-release.outputs.artifact_id }}
+          path: ${{ runner.temp }}/workshop-package
       - name: Update the existing Workshop item
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish
         env:
+          GH_TOKEN: ${{ github.token }}
+          WORKSHOP_PACKAGE: ${{ runner.temp }}/workshop-package
           STEAM_USERNAME: ${{ secrets.STEAM_USERNAME }}
-        run: |
-          $steamDir = Join-Path $env:RUNNER_TEMP 'steamcmd'
-          $steam = Join-Path $steamDir 'steamcmd.exe'
-          $config = Join-Path $env:RUNNER_TEMP 'workshop.vdf'
-          $package = $env:WORKSHOP_PACKAGE.Replace('\', '/')
-          $manifest = [xml](Get-Content (Join-Path $package 'filelist.xml') -Raw -Encoding UTF8)
-          if ($manifest.DocumentElement.GetAttribute('steamworkshopid') -cne $env:WORKSHOP_ID) {
-            throw 'The packaged manifest does not match the configured Workshop ID.'
-          }
-          $version = $manifest.DocumentElement.GetAttribute('modversion')
-          @"
-          "workshopitem"
-          {
-            "appid" "602960"
-            "publishedfileid" "$env:WORKSHOP_ID"
-            "contentfolder" "$package"
-            "changenote" "Version $version"
-          }
-          "@ | Set-Content -LiteralPath $config -Encoding utf8NoBOM
-          $main = git ls-remote --exit-code origin refs/heads/main
-          if ($LASTEXITCODE -ne 0 -or ($main -split '\s+')[0] -cne $env:GITHUB_SHA) {
-            throw 'This run is no longer at the tip of main. Start a new release from main.'
-          }
-          Push-Location -LiteralPath $steamDir
-          try {
-            $commands = @('+login', $env:STEAM_USERNAME, '+workshop_build_item', $config, '+quit')
-            $output = & $steam '+@ShutdownOnFailedCommand' 1 '+@NoPromptForPassword' 1 @commands
-            $exitCode = $LASTEXITCODE
-            $output | Write-Host
-            if ($exitCode -ne 0 -or ($output -match 'ERROR!') -or -not ($output -match 'Success[.!]')) {
-              throw "SteamCMD did not confirm the Workshop upload ($exitCode)."
-            }
-          } finally {
-            Pop-Location
-          }
+          STEAM_CONFIG_VDF: ${{ secrets.STEAM_CONFIG_VDF }}
+        run: ./scripts/Invoke-WorkshopRelease.ps1 -Phase Publish

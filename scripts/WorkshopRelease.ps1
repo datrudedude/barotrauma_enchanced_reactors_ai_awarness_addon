@@ -1,0 +1,182 @@
+function Get-ReleaseVersion([string] $Text, [switch] $Tag) {
+    $prefix = ''
+    if ($Tag) { $prefix = '(?:[A-Za-z]+(?:[-_][A-Za-z]+)*[-_]?)?' }
+    if ($Text -cnotmatch ('\A' + $prefix + '(?<version>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))\z')) {
+        throw 'Expected a three-part version, with an optional letter prefix for release tags.'
+    }
+    return [Version]::Parse($Matches.version)
+}
+
+function Get-ReleaseGitHubJson([string] $Path) {
+    $headers = @{ Accept = 'application/vnd.github+json' }
+    if ($env:GH_TOKEN) { $headers.Authorization = "Bearer $env:GH_TOKEN" }
+    Invoke-RestMethod -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/$Path" -Headers $headers -TimeoutSec 20
+}
+
+function Get-WorkshopGitHubRelease {
+    $version = Get-ReleaseVersion $env:RELEASE_TAG -Tag
+    $release = Get-ReleaseGitHubJson "releases/tags/$([Uri]::EscapeDataString($env:RELEASE_TAG))"
+    if ($release.draft -or $release.prerelease -or !$release.published_at -or $release.tag_name -cne $env:RELEASE_TAG) {
+        throw 'Select a published stable GitHub Release.'
+    }
+
+    $tagRef = "refs/tags/$env:RELEASE_TAG"
+    $references = @(git -C $repoRoot ls-remote --exit-code origin $tagRef "$tagRef^{}")
+    if ($LASTEXITCODE -ne 0 -or ($references[-1] -split '\s+')[0] -cne $env:GITHUB_SHA) {
+        throw 'The release tag must point to the commit being built.'
+    }
+    return [pscustomobject]@{ Version = $version; Notes = [string]$release.body }
+}
+
+function Assert-WorkshopMainTip {
+    $main = git -C $repoRoot ls-remote --exit-code origin refs/heads/main
+    if ($LASTEXITCODE -ne 0 -or ($main -split '\s+')[0] -cne $env:GITHUB_SHA) {
+        throw 'This run is no longer at the tip of main.'
+    }
+}
+
+function Get-WorkshopPackageHash([string] $Package, [switch] $RequireAddonLayout) {
+    $root = Get-Item -LiteralPath $Package -Force
+    $items = @(Get-ChildItem -LiteralPath $root.FullName -Force -Recurse)
+    if (!$root.PSIsContainer -or ($root.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        ($items | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint })) {
+        throw 'The Workshop package must be a directory without symbolic links or junctions.'
+    }
+    [string[]] $paths = @($items | Where-Object { !$_.PSIsContainer } | ForEach-Object {
+        $_.FullName.Substring($root.FullName.Length + 1).Replace('\', '/')
+    })
+    if (!$paths.Count) { throw 'The Workshop package is empty.' }
+    if ($RequireAddonLayout) {
+        $expected = @(
+            'filelist.xml', 'PluginInfo.xml', 'Text/English.xml', 'Text/Russian.xml',
+            'Windows/Client/EnhancedReactorAI.Client.dll', 'Windows/Server/EnhancedReactorAI.Server.dll'
+        )
+        $differences = Compare-Object -ReferenceObject $expected -DifferenceObject $paths -CaseSensitive
+        if ($differences) {
+            $differences | Format-Table | Out-String | Write-Host
+            throw 'The release package contains unexpected files or is missing required files.'
+        }
+    }
+    [Array]::Sort($paths, [StringComparer]::Ordinal)
+    $entries = foreach ($path in $paths) {
+        $hash = (Get-FileHash -LiteralPath (Join-Path $root.FullName $path)).Hash.ToLowerInvariant()
+        "$hash  $path"
+    }
+    Get-ReleaseTextHash (($entries -join "`n") + "`n")
+}
+
+function Get-ReleaseTextHash([string] $Text) {
+    $algorithm = [Security.Cryptography.SHA256]::Create()
+    try {
+        [BitConverter]::ToString($algorithm.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text))).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $algorithm.Dispose()
+    }
+}
+
+function Get-WorkshopSourceFingerprint([string] $Commit) {
+    $files = git -C $repoRoot -c core.quotePath=false ls-tree -r --full-tree $Commit -- mod src Directory.Build.props Directory.Build.targets Directory.Packages.props NuGet.Config global.json
+    if ($LASTEXITCODE -ne 0 -or !$files) { throw 'Could not read the addon source tree.' }
+    $inputs = foreach ($file in $files) {
+        $path = ($file -split "`t", 2)[1]
+        if ($path -in 'mod/filelist.xml', 'src/Directory.Build.targets') {
+            $content = git -C $repoRoot show "${Commit}:$path"
+            if ($LASTEXITCODE -ne 0) { throw "Could not read $path from the source tree." }
+            $xml = [xml]($content -join "`n")
+            if ($path -eq 'mod/filelist.xml') {
+                $xml.DocumentElement.RemoveAttribute('modversion')
+                $xml.DocumentElement.RemoveAttribute('steamworkshopid')
+            } else {
+                foreach ($node in $xml.SelectNodes('/Project/PropertyGroup/Version')) {
+                    [void]$node.ParentNode.RemoveChild($node)
+                }
+            }
+            "$(Get-ReleaseTextHash $xml.OuterXml)  $path"
+        } else {
+            # Git's blob ID includes binary inputs and is independent of checkout line endings.
+            $file
+        }
+    }
+    Get-ReleaseTextHash (($inputs -join "`n") + "`n")
+}
+
+function Get-WorkshopManifest([string] $Package) {
+    [xml](Get-Content -LiteralPath (Join-Path $Package 'filelist.xml') -Raw -Encoding UTF8)
+}
+
+function Assert-WorkshopPackageVersion([xml] $Manifest, [string] $Package, [UInt64] $ItemId, [Version] $Version) {
+    if ($Manifest.DocumentElement.GetAttribute('steamworkshopid') -cne "$ItemId" -or
+        (Get-ReleaseVersion $Manifest.DocumentElement.GetAttribute('modversion')) -ne $Version) {
+        throw 'The package Workshop ID or mod version differs from the requested release.'
+    }
+    $assemblyVersion = [Version]::new($Version.Major, $Version.Minor, $Version.Build, 0)
+    foreach ($target in 'Client', 'Server') {
+        $assembly = Join-Path $Package "Windows/$target/EnhancedReactorAI.$target.dll"
+        if ([Reflection.AssemblyName]::GetAssemblyName($assembly).Version -ne $assemblyVersion) {
+            throw "$target DLL version differs from the release tag."
+        }
+    }
+}
+
+function Get-PublishedWorkshopPackage([string] $SteamDirectory, [UInt64] $ItemId, [string] $Revision) {
+    $package = Receive-SteamWorkshopItem $SteamDirectory $ItemId
+    if ((Get-InstalledWorkshopRevision $SteamDirectory $ItemId) -cne $Revision -or
+        (Get-SteamWorkshopRevision $ItemId) -cne $Revision) {
+        throw 'The downloaded Workshop package does not match the current Steam revision.'
+    }
+    $manifest = Get-WorkshopManifest $package
+    $version = Get-ReleaseVersion $manifest.DocumentElement.GetAttribute('modversion')
+    $hash = Get-WorkshopPackageHash $package
+    $fingerprint = $null
+    foreach ($comment in $manifest.SelectNodes('/ContentPackage/comment()')) {
+        if ($comment.Value -cmatch '^ workshop-content-sha256:v1:([0-9a-f]{64}) $') {
+            if ($fingerprint) { throw 'The published package contains multiple source fingerprints.' }
+            $fingerprint = $Matches[1]
+        }
+    }
+    # Bootstrap from the verified 0.3.10 Workshop package and its GitHub Actions artifact.
+    if (!$fingerprint -and $ItemId -eq 3850605209 -and $hash -ceq 'e715d0f9ef09c0ecf4a10bc50646045cdec5f5a09bff669c0cf2107ec643b486') {
+        $fingerprint = Get-WorkshopSourceFingerprint '7e109e2b0068970ac2c55c9f3f1e0572323cdacb'
+    }
+    return [pscustomobject]@{ Version = $version; Hash = $hash; Fingerprint = $fingerprint }
+}
+
+function Assert-NewWorkshopPackage([Version] $Version, [string] $Hash, $Published) {
+    if ($Version -le $Published.Version) {
+        throw "Release $Version must be newer than the published Workshop version $($Published.Version)."
+    }
+    if ($Hash -ceq $Published.Hash) { throw 'The package is identical to the published Workshop package.' }
+}
+
+function Assert-WorkshopApproval([string] $Fingerprint, $Published, [string] $Approval) {
+    if ($Fingerprint -ceq $Published.Fingerprint -and $Approval -cne 'success') {
+        throw 'An update with only a version change requires approval.'
+    }
+}
+
+function ConvertTo-WorkshopVdfValue([string] $Value) {
+    if ($Value -match '[\x00-\x08\x0B\x0C\x0E-\x1F]') { throw 'Workshop metadata contains an unsupported control character.' }
+    $Value.Replace("`r`n", "`n").Replace("`r", "`n").Replace('\', '\\').Replace('"', '\"')
+}
+
+function Get-WorkshopChangeNote([string] $Notes, [Version] $Version) {
+    if ([string]::IsNullOrWhiteSpace($Notes)) { $Notes = "Version $Version" }
+    ConvertTo-WorkshopVdfValue $Notes
+}
+
+function Wait-WorkshopPackage([string] $SteamDirectory, [UInt64] $ItemId, [string] $PreviousRevision,
+    [Version] $Version, [string] $Hash, [int] $Attempts = 8, [int] $DelaySeconds = 15) {
+    for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
+        if ($attempt -gt 1) { Start-Sleep -Seconds $DelaySeconds }
+        try {
+            $revision = Get-SteamWorkshopRevision $ItemId
+            if ($revision -ne $PreviousRevision) {
+                $published = Get-PublishedWorkshopPackage $SteamDirectory $ItemId $revision
+                if ($published.Version -eq $Version -and $published.Hash -ceq $Hash) { return $revision }
+            }
+        } catch {
+            Write-Host "Workshop confirmation attempt $attempt could not verify the downloaded package."
+        }
+    }
+    throw 'Steam publication could not be confirmed. Check the live Workshop package before retrying.'
+}

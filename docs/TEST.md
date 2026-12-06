@@ -14,6 +14,8 @@ Use `-ServerOnly` with Barotrauma Dedicated Server to build only the server DLL 
 
 For pull requests targeting `main` and after each merge into `main`, GitHub Actions runs `actionlint`, builds the server DLL with C# analyzers, and runs all server scenarios. CI can restore the dedicated server and Enhanced Reactors from cache or download them anonymously. These checks need no Steam credentials from contributors.
 
+CI also runs [Workshop release checks](../tests/WorkshopRelease.Tests.ps1). They cover release tags, version ordering, source and package fingerprints, change note serialization, and confirmation against the published package. The checks use local fixtures and require no GitHub or Steam access.
+
 ## How the simulation works
 
 [Program.cs](../tests/OutpostScenarios/Program.cs) starts a dedicated server, approves and loads the staged C# package, and creates a campaign using the `Dugong` and the seed `reactor-ai-test`. [OutpostScenarios.cs](../tests/OutpostScenarios/OutpostScenarios.cs) verifies that the addon registered its update hook and spawns the characters and items the tests need. Scenarios advance the game in 1/60-second steps and wait for observable results within a time limit. Some checks control the order of operations through the update hook or inspect the NPC's current objective directly.
