@@ -169,7 +169,7 @@ internal sealed class OutpostResponse
         RestoreMerchantOrders(staff);
     }
 
-    internal void Reset()
+    internal void Reset(bool keepStock = false)
     {
         foreach (var task in tasks.Values) { task.Objective.Abandon = true; }
         foreach (var cleanup in cleanups.Values) { cleanupAssignments.Release(cleanup); }
@@ -183,6 +183,7 @@ internal sealed class OutpostResponse
         casualties.Clear();
         firefighterPreference.Reset(FireScope.Outpost);
         RestoreMerchantOrders(Array.Empty<Character>());
+        if (keepStock) { return; }
         outpost = null;
         stockAttempted = false;
     }

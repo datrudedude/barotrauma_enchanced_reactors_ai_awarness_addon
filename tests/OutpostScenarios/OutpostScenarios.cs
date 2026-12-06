@@ -143,6 +143,9 @@ internal sealed partial class OutpostScenarios
 
     private void GeneratedOutpostSupplies()
     {
+        Check(HasConnectedDecks(outpost), "The seeded outpost needs connected rooms on multiple decks for the manual tests.");
+        Check(HasConnectedDecks(Submarine.MainSub), "The Dugong needs connected rooms on multiple decks for the manual tests.");
+
         // Let the game's initial loot spawn, then remove the emergency supplies before
         // the production plugin takes its stock of the generated outpost.
         Advance(1);
@@ -173,6 +176,15 @@ internal sealed partial class OutpostScenarios
             Check(OnStation(id).SequenceEqual(supplied[id]), $"Repeated updates changed the stock of {id}.");
         }
     }
+
+    private static bool HasConnectedDecks(Submarine sub) =>
+        Hull.HullList.Where(hull => hull.Submarine == sub && hull.WaterPercentage < 50).Any(hull =>
+        {
+            var connected = hull.GetConnectedHulls(includingThis: true, ignoreClosedGaps: true)
+                .Where(other => other.Submarine == sub && other.WaterPercentage < 50).ToArray();
+            return connected.Length >= 3 && connected.Any(other =>
+                other.WorldRect.Y <= hull.WorldRect.Y - hull.WorldRect.Height + 16);
+        });
 
     private Item[] OnStation(Identifier id) =>
         Item.ItemList.Where(item => item.Prefab.Identifier == id &&

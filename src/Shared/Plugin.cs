@@ -12,6 +12,9 @@ public sealed class Plugin : IBarotraumaPlugin
     private readonly ThreatAvoidance avoidance = new();
     private readonly FirefighterPreference firefighting = new();
     private readonly CleanupAssignments cleanup = new();
+#if CLIENT && DEBUG
+    private ManualScenarios? manualScenarios;
+#endif
 
     public Plugin()
     {
@@ -37,7 +40,13 @@ public sealed class Plugin : IBarotraumaPlugin
             .RegisterHook<PluginOnPostUpdateDelegate>(Update);
 #endif
         PluginServiceProvider.GetService<ISimpleHookService>()
-            .RegisterHook<PluginRoundEndedDelegate>(_ => Reset());
+            .RegisterHook<PluginRoundEndedDelegate>(_ =>
+            {
+#if CLIENT && DEBUG
+                manualScenarios?.RoundEnded();
+#endif
+                Reset();
+            });
     }
 
     public void OnContentLoaded()
@@ -47,22 +56,35 @@ public sealed class Plugin : IBarotraumaPlugin
 #else
         const string target = "Client";
 #endif
-        PluginServiceProvider.GetService<IDebugConsole>()
-            .NewMessage($"[Enhanced Reactor AI] {target}: content loaded.");
+        var console = PluginServiceProvider.GetService<IDebugConsole>();
+        console.NewMessage($"[Enhanced Reactor AI] {target}: content loaded.");
+#if CLIENT && DEBUG
+        manualScenarios ??= new ManualScenarios(console, () => Reset(keepOutpostStock: true));
+#endif
     }
 
-    public void Dispose() => Reset();
+    public void Dispose()
+    {
+#if CLIENT && DEBUG
+        manualScenarios?.Dispose();
+        manualScenarios = null;
+#endif
+        Reset();
+    }
 
     private void Update(float deltaTime)
     {
+#if CLIENT && DEBUG
+        manualScenarios?.Update();
+#endif
         response.Update(deltaTime);
         submarineResponse.Update(deltaTime);
         radiationResponse.Update(deltaTime);
     }
 
-    private void Reset()
+    private void Reset(bool keepOutpostStock = false)
     {
-        response.Reset();
+        response.Reset(keepOutpostStock);
         submarineResponse.Reset();
         radiationResponse.Reset();
         avoidance.Reset();

@@ -24,6 +24,24 @@ Set `ENHANCED_REACTOR_RADIATION_BENCHMARK=1` and run the same script to time the
 
 Each scenario resets reputation before it starts. Cleanup removes temporary characters, items, and fires and gives the game time to update. All scenarios in a run share one round. The fixed seed establishes the starting level, and individual scenarios control additional conditions. For example, priority tests use active spent rods and disable some incidental damage so exposure or fire does not interrupt the behavior under test.
 
+## Manual tests in Barotrauma
+
+Close Barotrauma and run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Build-Mod.ps1 -Configuration Debug -Install`. Enable Enhanced Reactors and the local addon, then open the console with **F3** in the main menu. These commands are available in the Debug client for single-player sessions.
+
+| Command | What to try |
+| --- | --- |
+| `erai_test list` | List the commands. |
+| `erai_test load submarine` | Open the Dugong sandbox. Walk between compartments and decks. |
+| `erai_test load outpost` | Start a disposable campaign and open the seeded outpost. Choose a dry compartment on the station. |
+| `erai_test start rod-floor [gear\|none]` | Watch the civilian retreat and the engineer recover the spent rod. `gear` adds a charged suit, tongs and a crate. `none` uses the gear already on the level. |
+| `erai_test start rod-carry` | Free both hands. The scene equips a charged hazmat suit and puts an exposed rod in the tongs. Walk past guards or through several submarine compartments. |
+| `erai_test start geiger <item\|character\|area>` | Use a charged counter near radioactive waste, a contaminated NPC or a fixed radiation zone. Listen for the warning. |
+| `erai_test add-source <item\|character\|area>` | Add a source in the current compartment. Place sources in different rooms or on different decks to test independent reports. |
+| `erai_test sources` and `erai_test stop-source <id\|all>` | Get source IDs and stop one or all. Stay near a stopped source with the counter active and verify the all-clear once readings go quiet. |
+| `erai_test reset` and `erai_test clear` | Both end the current scene, remove its equipment, reset threat responses and reputation, and fully heal the player and NPC participants, including radiation burns. Reset also returns the player to the scene's starting room. Use `start` again to repeat a scene. |
+
+Use the main menu to switch test locations. If a native character has despawned or the original compartment has become unsafe, reload the test round. Restore the Release build with `scripts/Build-Mod.ps1 -Install` when returning to regular play.
+
 ## Coverage
 
 `OutpostScenarios.Run` lists all **40 scenarios** by name. Set `ENHANCED_REACTOR_SCENARIO_FILTER` to run matching scenarios during local debugging. The table summarizes what the suite checks.
