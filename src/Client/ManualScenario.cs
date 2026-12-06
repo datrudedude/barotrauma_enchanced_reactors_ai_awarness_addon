@@ -11,7 +11,9 @@ namespace EnhancedReactorAI;
 internal sealed class ManualScenario
 {
     internal enum SourceKind { Item, Character, Area }
-    internal sealed record Settings(string Name, bool Gear = true, SourceKind Source = SourceKind.Item);
+    internal sealed record Settings(string Name, bool Gear = true, SourceKind Source = SourceKind.Item, bool SpawnNpcs = true);
+    internal const string StartUsage = "start rod-floor [gear|none] [spawn-npcs|no-npcs] | " +
+        "start rod-carry [spawn-npcs|no-npcs] | start geiger <item|character|area> [spawn-npcs|no-npcs]";
 
     private static readonly InvSlotType[] Hands = { InvSlotType.LeftHand, InvSlotType.RightHand };
     private static readonly Identifier Contamination = "contaminated".ToIdentifier();
@@ -42,14 +44,25 @@ internal sealed class ManualScenario
         initialCuffs = player.Inventory.AllItems.Where(item => item.Prefab.Identifier == Handcuffs).ToHashSet();
     }
 
-    internal static Settings Parse(string[] args) => args switch
+    internal static Settings Parse(string[] args)
     {
-        ["rod-floor"] or ["rod-floor", "gear"] => new("rod-floor"),
-        ["rod-floor", "none"] => new("rod-floor", Gear: false),
-        ["rod-carry"] => new("rod-carry"),
-        ["geiger", var kind] => new("geiger", Source: ParseSource(kind)),
-        _ => throw new ArgumentException("Use start rod-floor [gear|none], start rod-carry, or start geiger <item|character|area>.")
-    };
+        bool? spawnNpcs = args.LastOrDefault() switch
+        {
+            "spawn-npcs" => true,
+            "no-npcs" => false,
+            _ => null
+        };
+        if (spawnNpcs.HasValue) { args = args[..^1]; }
+        Settings settings = args switch
+        {
+            ["rod-floor"] or ["rod-floor", "gear"] => new("rod-floor"),
+            ["rod-floor", "none"] => new("rod-floor", Gear: false),
+            ["rod-carry"] => new("rod-carry", SpawnNpcs: false),
+            ["geiger", var kind] => new("geiger", Source: ParseSource(kind)),
+            _ => throw new ArgumentException($"Use {StartUsage}.")
+        };
+        return spawnNpcs.HasValue ? settings with { SpawnNpcs = spawnNpcs.Value } : settings;
+    }
 
     internal static SourceKind ParseSource(string value) => value switch
     {
@@ -69,8 +82,11 @@ internal sealed class ManualScenario
                     throw new InvalidOperationException("Choose a wider room for rod-floor gear so the crate and rod can start apart.");
                 }
                 FloorRod = SpawnRod(Room, "emptyfuelrod", Options.Gear ? 185 : 0);
-                SpawnNpc(Room, "engineer", "ERA Engineer", -85);
-                SpawnNpc(Room, "assistant", "ERA Civilian", 70);
+                if (Options.SpawnNpcs)
+                {
+                    SpawnNpc(Room, "engineer", "ERA Engineer", -85);
+                    SpawnNpc(Room, "assistant", "ERA Civilian", 70);
+                }
                 if (Options.Gear)
                 {
                     SpawnSuit(Room, -185);
@@ -84,6 +100,14 @@ internal sealed class ManualScenario
                 break;
             case "rod-carry":
                 EquipRod();
+                if (Options.SpawnNpcs)
+                {
+                    SpawnNpc(Room, "assistant", "ERA Witness", -45);
+                    if (Room.Submarine.Info.IsOutpost)
+                    {
+                        SpawnNpc(Room, "securityofficer", "ERA Guard", 70);
+                    }
+                }
                 break;
             case "geiger":
                 var counter = SpawnItem(Room, "geigercounter", 0);
@@ -91,7 +115,7 @@ internal sealed class ManualScenario
                 var panel = counter.GetComponentByName("CustomInterface".ToIdentifier()) ??
                     throw new InvalidOperationException("The Geiger counter switch is unavailable.");
                 panel.SerializableProperties["elementstates".ToIdentifier()].SetValue(panel, "True");
-                SpawnNpc(Room, "assistant", "ERA Witness", -45);
+                if (Options.SpawnNpcs) { SpawnNpc(Room, "assistant", "ERA Witness", -45); }
                 AddSource(Options.Source, Room);
                 break;
         }

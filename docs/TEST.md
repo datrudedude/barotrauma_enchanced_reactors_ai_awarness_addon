@@ -33,12 +33,14 @@ Close Barotrauma and run `powershell -NoProfile -ExecutionPolicy Bypass -File sc
 | `erai_test list` | List the commands. |
 | `erai_test load submarine` | Open the Dugong sandbox. Walk between compartments and decks. |
 | `erai_test load outpost` | Start a disposable campaign and open the seeded outpost. Choose a dry compartment on the station. |
-| `erai_test start rod-floor [gear\|none]` | Check the rod ID and initial position in F3, then watch the civilian retreat and the engineer recover it. `gear` requires a wide room and places the charged suit, tongs and crate away from the rod. `none` uses the gear already on the level. |
-| `erai_test start rod-carry` | Free both hands. The scene equips a charged hazmat suit and puts an exposed rod in the tongs. Walk past guards or through several submarine compartments. |
-| `erai_test start geiger <item\|character\|area>` | Use a charged counter near radioactive waste, a contaminated NPC or a fixed radiation zone. Listen for the warning. |
+| `erai_test start rod-floor [gear\|none] [spawn-npcs\|no-npcs]` | Check the rod ID and initial position in F3. By default the scene adds a test engineer and civilian. `gear` requires a wide room and places the charged suit, tongs and crate away from the rod. `none` uses the gear already on the level. |
+| `erai_test start rod-carry [spawn-npcs\|no-npcs]` | Free both hands. The scene equips a charged hazmat suit and puts an exposed rod in the tongs. By default it uses existing NPCs. `spawn-npcs` adds a witness and, on an outpost, a guard. |
+| `erai_test start geiger <item\|character\|area> [spawn-npcs\|no-npcs]` | Use a charged counter near radioactive waste, a contaminated NPC or a fixed radiation zone. By default the scene adds a witness. The contaminated source in `geiger character` also spawns with `no-npcs`. |
 | `erai_test add-source <item\|character\|area>` | Add a source in the current compartment. Place sources in different rooms or on different decks to test independent reports. |
 | `erai_test sources` and `erai_test stop-source <id\|all>` | Get source IDs and stop one or all. Stay near a stopped source with the counter active and verify the all-clear once readings go quiet. |
 | `erai_test reset` and `erai_test clear` | Both end the current scene, remove its equipment, reset threat responses and reputation, and fully heal the player and NPC participants, including radiation burns. Reset also returns the player to the scene's starting room. Use `start` again to repeat a scene. |
+
+Use `erai_test start rod-floor none no-npcs` aboard Dugong to test the existing engineer with the supplies already on board. After `reset`, run `erai_test start rod-floor none spawn-npcs` to compare with the scenario engineer.
 
 Use the main menu to switch test locations. If a native character has despawned or the original compartment has become unsafe, reload the test round. Restore the Release build with `scripts/Build-Mod.ps1 -Install` when returning to regular play.
 

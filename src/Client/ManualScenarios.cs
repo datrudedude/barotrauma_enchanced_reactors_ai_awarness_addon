@@ -90,7 +90,7 @@ internal sealed class ManualScenarios : IDisposable
             {
                 case [] or ["list"]:
                     console.NewMessage($"{Command} load <submarine|outpost>");
-                    console.NewMessage($"{Command} start rod-floor [gear|none] | start rod-carry | start geiger <item|character|area>");
+                    console.NewMessage($"{Command} {ManualScenario.StartUsage}");
                     console.NewMessage($"{Command} add-source <item|character|area> | sources | stop-source <id|all>");
                     console.NewMessage($"{Command} reset | clear");
                     break;
@@ -219,7 +219,7 @@ internal sealed class ManualScenarios : IDisposable
             string instructions = options.Name switch
             {
                 "rod-floor" => $"Rod #{next.FloorRod!.ID} started loose on the floor at {next.FloorRod.WorldPosition}. " +
-                    "Watch the engineer and civilian respond when the simulation advances.",
+                    (options.SpawnNpcs ? "Watch the test engineer and civilian respond." : "Watch the existing crew or residents respond."),
                 "rod-carry" => "Walk past NPCs and through nearby compartments with the exposed rod.",
                 _ => $"{next.DescribeSources().Single()}. Use the counter near this source, then move away or stop it."
             };
