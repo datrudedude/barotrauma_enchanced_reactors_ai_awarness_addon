@@ -30,6 +30,8 @@ For a rod carried by a character, the hazard uses that character's `CurrentHull`
 
 `OutpostResponse.TrackCarrier` records the carrier and time when a resident spots the hazard in their hands. A change of carrier requires a new sighting. The association lasts up to 12 seconds after the last sighting, including after the rod is dropped. Incident confirmation depends on time and proximity. A nearby unstable fulgurium rod can trigger a faster response. `Incident.Charged` ensures each carrier gets the base penalty once per incident.
 
+The observer picks a localized warning line at random when the incident first needs a warning. Every line uses the same speech identifier so Barotrauma suppresses closely repeated warnings across variants.
+
 [RadiationCasualties](../src/Shared/RadiationCasualties.cs) measures increases in radiation sickness and contamination between consecutive observations with the same attributed cause. [RadiationInterference](../src/Shared/RadiationInterference.cs) excludes new dose increases when another known source could overlap within its conservative range. Enhanced Reactors determines the actual dose. A later source does not erase an attributed dose, and treatment reduces the saved contribution. The threshold is 10 units of either effect. The code checks the cause of death before applying the additional penalty.
 
 A confirmed incident and each attributable death cost 5 points each. `ApplyPenalty` respects the vanilla reputation loss limit for harm to NPCs and skips reputation penalties at the player's outpost.

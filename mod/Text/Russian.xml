@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <infotexts language="Russian" translatedname="Русский">
   <enhancedreactorai.warning>Активный топливный стержень! Уберите его в защитный ящик или покиньте станцию!</enhancedreactorai.warning>
+  <enhancedreactorai.warning.crate>Этот стержень фонит! Уберите его в защитный ящик!</enhancedreactorai.warning.crate>
+  <enhancedreactorai.warning.leave>Радиация! Унесите стержень со станции!</enhancedreactorai.warning.leave>
 </infotexts>

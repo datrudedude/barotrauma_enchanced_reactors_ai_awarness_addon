@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <infotexts language="English" translatedname="English">
   <enhancedreactorai.warning>Active fuel rod! Secure it in a shielded crate or leave the station!</enhancedreactorai.warning>
+  <enhancedreactorai.warning.crate>That rod is radioactive! Put it in a shielded crate!</enhancedreactorai.warning.crate>
+  <enhancedreactorai.warning.leave>Radiation! Get that rod off the station!</enhancedreactorai.warning.leave>
 </infotexts>
