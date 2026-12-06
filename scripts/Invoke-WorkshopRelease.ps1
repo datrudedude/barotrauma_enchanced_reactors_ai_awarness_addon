@@ -27,6 +27,7 @@ if ($env:RELEASE_TAG -or $env:PUBLISH -eq 'true') {
 if ($Phase -eq 'Resolve') {
     if ($env:RELEASE_TAG) {
         $release = Get-WorkshopGitHubRelease
+        $null = Get-WorkshopChangeNote $release.Notes $release.Version
         $manifest = Get-WorkshopManifest (Join-Path $repoRoot 'mod')
         if ((Get-ReleaseVersion $manifest.DocumentElement.GetAttribute('modversion')) -ne $release.Version) {
             throw 'The mod manifest version differs from the release tag.'
@@ -94,19 +95,6 @@ Assert-WorkshopApproval $fingerprint $published $env:VERSION_ONLY_APPROVAL
 $steamDirectory = Join-Path $env:RUNNER_TEMP 'steamcmd-workshop-upload'
 Initialize-SteamCmd $steamDirectory
 $steam = Join-Path $steamDirectory 'steamcmd.exe'
-$note = Get-WorkshopChangeNote $release.Notes $release.Version
-$contentFolder = ConvertTo-WorkshopVdfValue ($package.Replace('\', '/'))
-$config = Join-Path $env:RUNNER_TEMP 'workshop.vdf'
-@"
-"workshopitem"
-{
-    "appid" "602960"
-    "publishedfileid" "$itemId"
-    "contentfolder" "$contentFolder"
-    "changenote" "$note"
-}
-"@ | ForEach-Object { [IO.File]::WriteAllText($config, $_, [Text.UTF8Encoding]::new($false)) }
-
 Push-Location -LiteralPath $steamDirectory
 try {
     & $steam '+quit' | Write-Host
@@ -117,6 +105,21 @@ try {
 $env:STEAM_CONFIG_VDF = $steamConfigVdf
 Set-SteamCmdLogin $steamDirectory
 $steamConfigVdf = $null
+
+$release = Get-WorkshopGitHubRelease
+$note = Get-WorkshopChangeNote $release.Notes $release.Version
+$contentFolder = ConvertTo-WorkshopVdfValue ($package.Replace('\', '/'))
+$config = Join-Path $env:RUNNER_TEMP 'workshop.vdf'
+$vdf = @"
+"workshopitem"
+{
+    "appid" "602960"
+    "publishedfileid" "$itemId"
+    "contentfolder" "$contentFolder"
+    "changenote" "$note"
+}
+"@
+[IO.File]::WriteAllText($config, $vdf, [Text.UTF8Encoding]::new($false))
 
 Assert-WorkshopMainTip
 if ((Get-SteamWorkshopRevision $itemId) -cne $revision) {
