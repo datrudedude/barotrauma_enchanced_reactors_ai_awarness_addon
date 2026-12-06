@@ -14,6 +14,7 @@ An exposed active fuel rod is a hazard, including a spent rod that still emits r
 - After reaching safety, NPCs can keep wandering along safe routes. If the idle route crosses a compartment with a known source, they take a safe detour or wait away from the ladder or stairs. Orders and emergency work still take priority.
 - Brief movements of a portable source across a hatch or ladder do not reverse the retreat. A sustained move changes the danger compartment. Fire, flooding, low oxygen, lethal pressure, and visible hostiles invalidate a refuge, and emergency work takes priority over withdrawal.
 - NPCs who learn they are the source of contamination wait where they are when idle and safe. Work, orders, firefighting, and nearby hazards take priority. An all-clear resumes normal idling.
+- When a counter briefly loses and regains contact with a known contaminated character, NPCs keep treating that character as the source. A contaminated NPC can still retreat from a separate radiation source.
 - Three seconds of confirmed silence near the source or measurement point clears that alert. A weak signal still interrupts the silence check. Silence at a moved source's old location only clears that point. An all-clear leaves other alerts in the same compartment intact. A new medium reading from a cleared source raises a fresh alert immediately.
 
 ## Outposts

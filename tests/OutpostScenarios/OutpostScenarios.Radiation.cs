@@ -273,6 +273,88 @@ internal sealed partial class OutpostScenarios
         }
     }
 
+    private void RepeatedGeigerApproach()
+    {
+        ResetRadiationResponse();
+        var source = SpawnCharacter("assistant", -95);
+        var carrier = SpawnCharacter("assistant", -45, player: true);
+        var witness = SpawnCharacter("assistant", -65);
+        witness.GodMode = true;
+        HoldPosition(witness);
+        HoldPosition(source);
+        var manager = ((HumanAIController)source.AIController).ObjectiveManager;
+        var counter = CarryCounter(carrier);
+        Contaminate(source, 40);
+        Until(() => Knows(source, source) && Knows(witness, source), 4,
+            "The first approach did not identify the contaminated character.");
+        manager.ClearForcedOrder();
+        Until(() => HasResponse("ContaminatedWait"), 3, "The identified source did not wait.");
+        var knownOwnSource = KnowledgeOf(source, source);
+        float sourceX = source.WorldPosition.X;
+        float floorY = RoomCenter(room).Y;
+        carrier.TeleportTo(new Vector2(sourceX + 290, floorY));
+        Advance(2.25f);
+        Check(Knows(witness, source), "Walking outside counter range erased knowledge of the source.");
+
+        // Sample a valid ER sound after the carrier has already stepped past the precise emission radius.
+        carrier.TeleportTo(new Vector2(source.WorldPosition.X + 235, floorY));
+        Advance(0.3f);
+        Check(IsDetecting(counter) && carrier.CurrentHull == room && source.CurrentHull == room &&
+            Vector2.Distance(carrier.WorldPosition, source.WorldPosition) > 200 &&
+            Vector2.Distance(carrier.WorldPosition, source.WorldPosition) < 260, "The repeat pulse was not sampled at the range boundary.");
+        var effect = AfflictionPrefab.Prefabs["radiationsoundmedium".ToIdentifier()].Effects
+            .SelectMany(entry => entry.StatusEffects).Single(entry => entry.Duration == 0.6f);
+        var history = ((IDictionary)Field(RadiationResponse, "counterHistory")!)[counter]!;
+        double previousConfirmation = (double)Field(history, "ConfirmedAt")!;
+        int announcements = RadiationCount("Announcements");
+        StatusEffect.DurationList.Add(new DurationListElement(effect, carrier, new[] { carrier }, effect.Duration, null));
+        Until(() => (double)Field(history, "ConfirmedAt")! > previousConfirmation, 0.75f,
+            "The pulse at the range boundary was not associated with the previous emitter.");
+        Check(RadiationCount("Announcements") == announcements && ReferenceEquals(KnowledgeOf(source, source), knownOwnSource) &&
+            !HasResponse("Geiger") && !HasResponse("GeigerIdle"),
+            $"The second reading generated a new alert or made the source flee itself. " +
+            $"Alerts added: {RadiationCount("Announcements") - announcements}. Waiting: {HasResponse("ContaminatedWait")}. " +
+            $"Sources: {DescribeRadiationTracks()}.");
+
+        carrier.TeleportTo(new Vector2(source.WorldPosition.X + 40, floorY));
+        var independent = SpawnItem("irradiator".ToIdentifier(), -65);
+        Until(() => Knows(source, independent) && HasResponse("Geiger"), 5,
+            "The infected NPC did not avoid the independent source after recognizing its own.");
+
+        bool HasResponse(string mode) => Field(Field(ModUpdate.Target, "avoidance"), "tasks") is IDictionary tasks &&
+            Property(tasks[source], "Mode")?.ToString() == mode;
+    }
+
+    private void IdentifiedGeigerSourceReplacesProvisionalSite()
+    {
+        ResetRadiationResponse();
+        var carrier = SpawnCharacter("assistant", 80, player: true);
+        var source = SpawnCharacter("assistant", 110);
+        var witness = SpawnCharacter("assistant", 45);
+        HoldPosition(source);
+        HoldPosition(witness);
+        var counter = CarryCounter(carrier);
+        SetCounter(counter, false);
+        var response = RadiationResponse!;
+        var measure = response.GetType().GetMethod("Measure", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var level = Enum.Parse(ModAssembly.GetType("EnhancedReactorAI.RadiationLevel", throwOnError: true)!, "Medium");
+        var histories = (IDictionary)Field(response, "counterHistory")!;
+
+        Measure();
+        var provisional = Field(histories[counter], "Provisional");
+        Check(provisional != null && Property(Property(provisional, "Key"), "Entity") == null,
+            "The unmatched pulse did not create a provisional site.");
+        var key = Property(provisional, "Key")!;
+        Contaminate(source, 40);
+        Measure();
+        Check(!((IDictionary)Field(response, "threats")!).Contains(key) && Knows(witness, source) && Knows(source, source),
+            $"Confirming the emitter left the provisional site in shared knowledge. " +
+            $"Confirmed emitter: {Field(histories[counter], "Emitter")}. Source strength: " +
+            $"{source.CharacterHealth.GetAfflictionStrengthByIdentifier(Contamination)}. Tracks: {DescribeRadiationTracks()}.");
+
+        void Measure() => measure.Invoke(response, new[] { counter, (object)carrier, outpost, level, Timing.TotalTimeUnpaused });
+    }
+
     private void MixedThreatRefuge(bool onOutpost)
     {
         Hull start = onOutpost ? room : GetSubmarineRoom();
@@ -468,6 +550,9 @@ internal sealed partial class OutpostScenarios
         postUpdate.Single(hook => hook.Method.DeclaringType?.Assembly.GetName().Name == "EnhancedReactorAI.Server");
     private Assembly ModAssembly => ModUpdate.Method.DeclaringType!.Assembly;
     private object? RadiationResponse => Field(ModUpdate.Target, "radiationResponse");
+
+    private void ResetRadiationResponse() => RadiationResponse!.GetType().GetMethod("Reset", BindingFlags.Instance | BindingFlags.NonPublic)!
+        .Invoke(RadiationResponse, null);
 
     private static object? Field(object? instance, string name) => instance?.GetType().GetField(name,
         BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(instance);

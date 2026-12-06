@@ -46,7 +46,7 @@ For a reset or movement issue, capture the full console message and stack. The D
 
 ## Coverage
 
-`OutpostScenarios.Run` lists all **47 scenarios** by name. Set `ENHANCED_REACTOR_SCENARIO_FILTER` to run matching scenarios during local debugging. The table summarizes what the suite checks.
+`OutpostScenarios.Run` lists all **49 scenarios** by name. Set `ENHANCED_REACTOR_SCENARIO_FILTER` to run matching scenarios during local debugging. The table summarizes what the suite checks.
 
 | Group | Behavior under test |
 | --- | --- |
@@ -54,6 +54,7 @@ For a reset or movement issue, capture the full console message and stack. The D
 | Shared threats | Two reactions each receive the same rod detection, movement, and resolution events. Observation without a confirmed violation leaves reputation intact. At an outpost and on a submarine, an NPC retreating from a rod picks a single objective whose destination avoids a known Geiger hazard. |
 | Navigation and waiting | A crew member who makes no progress switches refuges. Removing that NPC discards the movement assignment safely. Brief movements of a portable source leave the planned danger compartment in place, while sustained crossings update it. A refuge becomes invalid when flooded, burning, or occupied by a visible hostile. A contaminated resident follows an order when one arrives and resumes ordinary movement after an all-clear. |
 | Returning from a refuge | The test applies an idle route with safe endpoints and a known emitter between them. The witness takes a detour, a safe route and an uninformed NPC's route stay intact, and an order or all-clear releases the detour. |
+| Repeated Geiger readings | A fresh pulse just after returning to the emission boundary keeps the contaminated character's identity without making them flee themselves. An independent emitter still prompts avoidance. A separate check confirms that identifying the character replaces a provisional location alert from the same counter. |
 | Borrowed protection | An active rod and the five-second safe interval keep an equipped suit in place. The NPC then returns it to the original reachable cabinet or drops it if storage is unavailable. The addon leaves independently equipped suits alone. |
 | Outpost supplies | The scenario clears existing supplies from a generated outpost. The plugin adds one suit, one set of tongs, and one crate. The suit has oxygen, the items end up in suitable locations, and further updates leave the stock unchanged. |
 | Shielding and cleanup | A closed crate triggers neither a penalty nor an arrest. An unattended, radioactive spent rod is cleaned up with full gear, with tongs only, or without either item. Cleanup continues by hand if the reserved tongs become full or release the rod during transport. A full crate remains untouched, and the deconstructor processes the rod. |
@@ -66,7 +67,7 @@ For a reset or movement issue, capture the full console message and stack. The D
 
 ## Reading the results
 
-- A successful full run prints `PASS` for each scenario and ends with `Outpost scenarios: 47/47 passed.` A failure returns a nonzero exit code so the CI check fails.
+- A successful full run prints `PASS` for each scenario and ends with `Outpost scenarios: 49/49 passed.` A failure returns a nonzero exit code so the CI check fails.
 - If the run fails before the first `PASS`, check the resolved paths, the game version, the dependency manifest, and the `Enabled packages` line. When package loading fails, the runner reports available manifest errors and plugin messages.
 - If a scenario fails, start with the `FAIL` line. The following output includes NPC compartments, coordinates, current objectives, condition, and inventory, as well as item owners and shielding. Compare this information with the setup in the scenario. Run it again if the game simulation may have affected the setup.
 - Add checks to the group whose behavior changes. When changing scenario setup, keep the assertion about the observable result. Update the table when coverage changes.

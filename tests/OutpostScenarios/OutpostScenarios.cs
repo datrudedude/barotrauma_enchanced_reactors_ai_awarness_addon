@@ -94,6 +94,8 @@ internal sealed partial class OutpostScenarios
             ("submarine rod retreat avoids a known Geiger hazard", () => MixedThreatRefuge(onOutpost: false)),
             ("stalled submarine retreat switches to another refuge", StalledRodRetreat),
             ("a reported contaminated NPC waits and yields to assigned work", ContaminatedNpcWaits),
+            ("an identified Geiger source replaces a provisional site", IdentifiedGeigerSourceReplacesProvisionalSite),
+            ("a repeated Geiger approach does not make the emitter flee itself", RepeatedGeigerApproach),
             ("borrowed protection is returned after a safe interval", ReturnsBorrowedSuit),
             ("radiation refuge rejects flooding, fire and visible hostiles", RefugeRejectsNewHazards),
             ("idle paths avoid known radiation between safe endpoints", IdlePathAvoidsKnownRadiation)

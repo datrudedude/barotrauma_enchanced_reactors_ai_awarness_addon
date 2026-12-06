@@ -15,12 +15,17 @@ internal sealed class IndirectRadiationResponse
     private const float ObservationRange = 650;
     private const float VerificationRange = 125;
     private const double SilenceDuration = 3;
+    private const double RememberedEmitterSeconds = 10;
+    private const double PulseTailSeconds = 0.9;
+    private const double ProvisionalSignalSeconds = 1.5;
+    private const float PulseConfirmationRange = RadiationSources.ContaminatedCharacterRange + 60;
     private readonly ThreatEvents events;
     private readonly RadiationThreats sources;
     private readonly ThreatAvoidance avoidance;
     private readonly Dictionary<ThreatKey, Threat> threats = new();
     private readonly Dictionary<Character, Listener> listeners = new();
     private readonly Dictionary<Item, double> nextMeasurement = new();
+    private readonly Dictionary<Item, CounterHistory> counterHistory = new();
     private RadiationSources.Source[] candidates = Array.Empty<RadiationSources.Source>();
     private GeigerReadings? readings;
     private float untilUpdate;
@@ -52,10 +57,25 @@ internal sealed class IndirectRadiationResponse
 
         Samples++;
         readings.Sample();
-        if (readings.Carriers.Count == 0 && threats.Count == 0 && listeners.Count == 0) { return; }
         double now = Timing.TotalTimeUnpaused;
+        foreach (var (counter, history) in counterHistory.ToArray())
+        {
+            if (counter.Removed || counter.ParentInventory?.Owner != history.Carrier ||
+                now - history.ConfirmedAt > RememberedEmitterSeconds && now - history.ProvisionalAt > ProvisionalSignalSeconds)
+            {
+                counterHistory.Remove(counter);
+            }
+        }
+        if (readings.Carriers.Count == 0 && threats.Count == 0 && listeners.Count == 0) { return; }
         foreach (var (counter, carrier) in readings.Carriers)
         {
+            if (counterHistory.TryGetValue(counter, out var history) && history.Emitter is { } emitter &&
+                RadiationSources.IsContaminatedEmitter(emitter) &&
+                NearbyEmitter(emitter, carrier, RadiationSources.ContaminatedCharacterRange) && CurrentPlace(emitter) is { } near)
+            {
+                history.LastNearAt = now;
+                history.LastNearPlace = near;
+            }
             if (readings.LevelAt(carrier) < RadiationLevel.Medium)
             {
                 nextMeasurement.Remove(counter);
@@ -65,7 +85,7 @@ internal sealed class IndirectRadiationResponse
             if (freshLevel < RadiationLevel.Medium || now < nextMeasurement.GetValueOrDefault(counter) ||
                 Scope(carrier.CurrentHull) is not { } scope) { continue; }
             nextMeasurement[counter] = now + 1;
-            Measure(carrier, scope, freshLevel, now);
+            Measure(counter, carrier, scope, freshLevel, now);
         }
 
         foreach (var counter in nextMeasurement.Keys.Where(counter => !readings.Carriers.ContainsKey(counter)).ToArray())
@@ -106,6 +126,7 @@ internal sealed class IndirectRadiationResponse
         listeners.Clear();
         threats.Clear();
         nextMeasurement.Clear();
+        counterHistory.Clear();
         candidates = Array.Empty<RadiationSources.Source>();
         nextSourceScan = 0;
         untilUpdate = 0;
@@ -119,7 +140,7 @@ internal sealed class IndirectRadiationResponse
         avoidance.Stop(npc, AvoidanceMode.ContaminatedWait);
     }
 
-    private void Measure(Character carrier, Submarine scope, RadiationLevel level, double now)
+    private void Measure(Item counter, Character carrier, Submarine scope, RadiationLevel level, double now)
     {
         var witnesses = Character.CharacterList.Where(npc => CanListen(npc, scope) && Scope(npc.CurrentHull) == scope &&
             Vector2.DistanceSquared(npc.WorldPosition, carrier.WorldPosition) <= HearingRange * HearingRange).ToArray();
@@ -132,20 +153,63 @@ internal sealed class IndirectRadiationResponse
         }
 
         bool explicitRod = false;
-        bool found = false;
+        var matched = new Dictionary<Entity, (ThreatPlace Place, float Range)>();
         foreach (var candidate in candidates)
         {
-            if (candidate.Entity.Removed) { continue; }
-            var (room, position) = RadiationSources.Locate(candidate.Entity);
-            if (room == null || Scope(room) != scope ||
-                Vector2.DistanceSquared(position, carrier.WorldPosition) > candidate.Range * candidate.Range ||
-                (room != carrier.CurrentHull && !carrier.CanSeeTarget(candidate.Entity))) { continue; }
+            if (Match(candidate.Entity, candidate.Range) is not { } place) { continue; }
             if (candidate.IsRod) { explicitRod = true; continue; }
-            Observe(new ThreatKey(RadiationThreatKind.GeigerDetected, candidate.Entity), ThreatPlace.At(room, position), scope, witnesses, level,
-                candidate.Range, now);
-            found = true;
+            matched[candidate.Entity] = (place, candidate.Range);
         }
-        if (!found && !explicitRod && carrier.CurrentHull is { } hull)
+        if (!counterHistory.TryGetValue(counter, out var history))
+        {
+            counterHistory[counter] = history = new CounterHistory(carrier);
+        }
+        if (matched.Count == 0 && !explicitRod)
+        {
+            // Resolve a new pulse from the character's live position before creating an anonymous site.
+            foreach (var character in Character.CharacterList)
+            {
+                if (RadiationSources.IsContaminatedEmitter(character) &&
+                    Match(character, RadiationSources.ContaminatedCharacterRange) is { } exact)
+                {
+                    matched[character] = (exact, RadiationSources.ContaminatedCharacterRange);
+                }
+            }
+        }
+        if (matched.Count == 0 && !explicitRod && now - history.ConfirmedAt <= RememberedEmitterSeconds &&
+            history.Emitter is { } previous && RadiationSources.IsContaminatedEmitter(previous) &&
+            CurrentPlace(previous) is { } remembered && Scope(remembered.Room) == scope &&
+            (NearbyEmitter(previous, carrier, PulseConfirmationRange) ||
+             now - history.LastNearAt <= PulseTailSeconds && history.LastNearPlace is { } lastNear && SameArea(lastNear, remembered)))
+        {
+            // The ER sound can start just after the counter carrier steps past the emission radius.
+            matched[previous] = (remembered, RadiationSources.ContaminatedCharacterRange);
+        }
+        if (explicitRod || matched.Count > 0 && (matched.Count != 1 ||
+                matched.Keys.Single() is not Character living || !RadiationSources.IsContaminatedEmitter(living)))
+        {
+            history.Emitter = null;
+            history.ConfirmedAt = double.NegativeInfinity;
+            history.LastNearAt = double.NegativeInfinity;
+        }
+        foreach (var (entity, match) in matched)
+        {
+            var threat = Observe(new ThreatKey(RadiationThreatKind.GeigerDetected, entity), match.Place, scope, witnesses,
+                level, match.Range, now);
+            if (matched.Count == 1 && !explicitRod && entity is Character character && RadiationSources.IsContaminatedEmitter(character))
+            {
+                if (history.Emitter != character) { history.LastNearAt = double.NegativeInfinity; }
+                history.Emitter = character;
+                history.ConfirmedAt = now;
+                if (NearbyEmitter(character, carrier, RadiationSources.ContaminatedCharacterRange))
+                {
+                    history.LastNearAt = now;
+                    history.LastNearPlace = match.Place;
+                }
+                ResolveProvisional(counter, history, threat, now);
+            }
+        }
+        if (matched.Count == 0 && !explicitRod && carrier.CurrentHull is { } hull)
         {
             var place = ThreatPlace.At(hull, carrier.WorldPosition);
             // ER can still play the tail of a reading after the emitter stops. Keep the local
@@ -154,22 +218,80 @@ internal sealed class IndirectRadiationResponse
                 SameArea(threat.Place, place) && !threat.ClearedLocations.Any(old => SameArea(old, place)));
             if (nearby != null)
             {
-                Observe(nearby.Key, nearby.Place, scope, witnesses, level, nearby.Current.Range, now);
+                ObserveUnknown(nearby.Key, nearby.Place, nearby.Current.Range);
                 return;
             }
             var cell = new Point((int)MathF.Floor(place.Offset.X / 150), (int)MathF.Floor(place.Offset.Y / 150));
-            Observe(new ThreatKey(RadiationThreatKind.GeigerDetected, null, hull, cell), place, scope, witnesses, level, 325, now);
+            ObserveUnknown(new ThreatKey(RadiationThreatKind.GeigerDetected, null, hull, cell), place, 325);
+        }
+
+        ThreatPlace? Match(Entity entity, float range)
+        {
+            if (entity.Removed || entity is Character { IsDead: false } living && !RadiationSources.IsContaminatedEmitter(living))
+            {
+                return null;
+            }
+            var (room, position) = RadiationSources.Locate(entity);
+            return room != null && Scope(room) == scope &&
+                Vector2.DistanceSquared(position, carrier.WorldPosition) <= range * range &&
+                (room == carrier.CurrentHull || carrier.CanSeeTarget(entity))
+                ? ThreatPlace.At(room, position) : null;
+        }
+
+        void ObserveUnknown(ThreatKey key, ThreatPlace location, float range)
+        {
+            var observed = Observe(key, location, scope, witnesses, level, range, now);
+            if (key.Entity != null) { return; }
+            if (observed.ProvisionalCounter == null && !observed.SharedProvisional) { observed.ProvisionalCounter = counter; }
+            if (observed.ProvisionalCounter != counter) { observed.SharedProvisional = true; }
+            history.Provisional = observed;
+            history.ProvisionalAt = now;
         }
     }
 
-    private void Observe(ThreatKey key, ThreatPlace place, Submarine scope, Character[] witnesses, RadiationLevel level, float range, double now)
+    private static bool NearbyEmitter(Character source, Character carrier, float range)
+    {
+        if (source.CurrentHull is not { } sourceRoom || carrier.CurrentHull is not { } carrierRoom ||
+            Vector2.DistanceSquared(source.WorldPosition, carrier.WorldPosition) > range * range)
+        {
+            return false;
+        }
+        return sourceRoom == carrierRoom || carrier.CanSeeTarget(source) ||
+            Gap.GapList.Any(gap => gap.IsRoomToRoom && gap.Open > 0 &&
+                gap.linkedTo.Contains(sourceRoom) && gap.linkedTo.Contains(carrierRoom));
+    }
+
+    private void ResolveProvisional(Item counter, CounterHistory history, Threat identified, double now)
+    {
+        if (history.Provisional is not { } point || now - point.CreatedAt > ProvisionalSignalSeconds ||
+            point.ProvisionalCounter != counter || point.SharedProvisional || point.Scope != identified.Scope ||
+            point.Place.Room != identified.Place.Room ||
+            Vector2.DistanceSquared(point.Place.Offset, identified.Place.Offset) >
+                PulseConfirmationRange * PulseConfirmationRange ||
+            !ReferenceEquals(threats.GetValueOrDefault(point.Key), point))
+        {
+            return;
+        }
+        threats.Remove(point.Key);
+        history.Provisional = null;
+        foreach (var listener in listeners.Values)
+        {
+            if (listener.Known.TryGetValue(point.Key, out var known) && known.Threat == point)
+            {
+                listener.Known.Remove(point.Key);
+                listener.Known.TryAdd(identified.Key, new Knowledge(identified));
+            }
+        }
+    }
+
+    private Threat Observe(ThreatKey key, ThreatPlace place, Submarine scope, Character[] witnesses, RadiationLevel level, float range, double now)
     {
         var observation = new RadiationThreat(key, place, range, level);
         ThreatObservation? change;
         bool detectedAgain = false;
         if (!threats.TryGetValue(key, out var threat) || threat.Cleared)
         {
-            threat = new Threat(observation, scope);
+            threat = new Threat(observation, scope, now);
             threats[key] = threat;
             change = new ThreatDetected(observation);
         }
@@ -188,11 +310,12 @@ internal sealed class IndirectRadiationResponse
 
         var speaker = SelectReporter(witnesses, scope);
         if (speaker == null || (threat.ReportedPlace is { } reported &&
-            (SameArea(reported, place) || now < threat.NextReport))) { return; }
+            (SameArea(reported, place) || now < threat.NextReport))) { return threat; }
         ThreatObservation report = threat.ReportedPlace.HasValue ? new ThreatMoved(observation) : new ThreatDetected(observation);
         threat.ReportedPlace = place;
         threat.NextReport = now + 10;
         Report(report, speaker, scope);
+        return threat;
     }
 
     private void CheckSilence(Threat threat, double now)
@@ -523,10 +646,11 @@ internal sealed class IndirectRadiationResponse
     private static bool SameArea(ThreatPlace first, ThreatPlace second) => first.Room == second.Room &&
         Vector2.DistanceSquared(first.Offset, second.Offset) <= VerificationRange * VerificationRange;
 
-    private sealed class Threat(RadiationThreat current, Submarine scope)
+    private sealed class Threat(RadiationThreat current, Submarine scope, double now)
     {
         internal ThreatKey Key => Current.Key;
         internal Submarine Scope = scope;
+        internal double CreatedAt { get; } = now;
         internal RadiationThreat Current = current;
         internal ThreatPlace Place => Current.Place!.Value;
         internal ThreatPlace? ReportedPlace;
@@ -537,8 +661,21 @@ internal sealed class IndirectRadiationResponse
         internal double QuietLastSample;
         internal bool LocationOnly;
         internal bool Cleared;
+        internal Item? ProvisionalCounter;
+        internal bool SharedProvisional;
         internal double NextClearCheck;
         internal readonly List<ThreatPlace> ClearedLocations = new();
+    }
+
+    private sealed class CounterHistory(Character carrier)
+    {
+        internal Character Carrier { get; } = carrier;
+        internal Character? Emitter;
+        internal double ConfirmedAt = double.NegativeInfinity;
+        internal double LastNearAt = double.NegativeInfinity;
+        internal ThreatPlace? LastNearPlace;
+        internal Threat? Provisional;
+        internal double ProvisionalAt = double.NegativeInfinity;
     }
 
     private sealed class Knowledge(Threat threat)

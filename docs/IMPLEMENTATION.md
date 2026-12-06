@@ -25,6 +25,8 @@ For a rod carried by a character, the hazard uses that character's `CurrentHull`
 
 Geiger reports use the game's chat rules. The speech reaction selects local speech or radio, and the knowledge reaction applies the same delivery rules to NPC memory. Direct witnesses learn independently of speech. Local observation updates the last known position for that NPC. Keep the source catalogue and reporting rules independent when adding new ways to detect a threat.
 
+Each counter remembers its last unambiguous contaminated emitter. If a fresh pulse lands just past the character's emission range, the sampler can keep the character's identity when the emitter is still nearby or the carrier was in range within the pulse window. When a unique character is confirmed shortly after an unknown reading from the same counter in the same area, that provisional site is replaced in listeners' knowledge. A second identifiable source keeps its own record.
+
 ## Threat events and reactions
 
 [ThreatEvents](../src/Shared/ThreatEvents.cs) dispatches events synchronously within the authoritative plugin update. An event can have zero or more reactions. `ThreatDetected`, `ThreatMoved`, and `ThreatResolved` carry the source snapshot. `ThreatReported` carries a report to the speech and knowledge reactions. The explicit rod sample emits observations. The Geiger response uses its existing report cooldown and silence verification for reports and all-clears. An all-clear at an old location is identified separately from clearing the source.
