@@ -12,7 +12,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Test-Mod.ps1
 
 Use `-ServerOnly` with Barotrauma Dedicated Server to build only the server DLL and run the same scenarios in `artifacts/scenarios/server-only/<game-version>/`. This mode stages a server-only mod package for the tests.
 
-GitHub Actions runs `actionlint` and builds the server DLL with C# analyzers on pushes to `feature/*` and `fix/*`. Pull requests targeting `main` also run all server scenarios. These checks download their dependencies anonymously and need no Steam credentials from contributors.
+For pull requests targeting `main`, GitHub Actions runs `actionlint`, builds the server DLL with C# analyzers, and runs all server scenarios. These checks download their dependencies anonymously and need no Steam credentials from contributors.
 
 ## How the simulation works
 

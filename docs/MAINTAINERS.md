@@ -9,7 +9,7 @@
 3. Set the environment variable `STEAM_WORKSHOP_ID` to the existing addon's Workshop ID, `3850605209`.
 4. Once a pull request has run both checks, protect `main` by requiring pull requests and the `lint-workflow` and `server-checks` status checks.
 
-Branch builds and pull request checks use anonymous Steam downloads and have no deployment environment.
+Pushes to `feature/*` and `fix/*` in this repository trigger workflow linting and a server DLL build with C# analyzers. These branch builds and the pull request checks use anonymous Steam downloads and have no deployment environment.
 
 ## Build and verify a release
 
