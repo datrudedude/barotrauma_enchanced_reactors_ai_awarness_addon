@@ -193,7 +193,7 @@ internal sealed class OutpostResponse
     private static Item[] GetStationItems(Submarine station) =>
         Item.ItemList.Where(item => !item.Removed && OutpostEquipment.IsInSubmarine(item, station)).ToArray();
 
-    private static bool IsStaff(Character npc, Submarine station, HashSet<Character> residents) =>
+    internal static bool IsStaff(Character npc, Submarine station, HashSet<Character> residents) =>
         npc.IsBot && (residents.Contains(npc) || npc.TeamID == CharacterTeamType.FriendlyNPC || IsMerchant(npc)) &&
         !npc.Removed && !npc.IsIncapacitated &&
         !npc.IsHandcuffed && npc.Inventory != null && npc.CurrentHull?.Submarine == station &&
@@ -444,15 +444,20 @@ internal sealed class OutpostResponse
     {
         foreach (var pair in cleanups.ToArray())
         {
-            if (!staff.Contains(pair.Key) || firefighterPreference.HasFireWork(pair.Key) ||
+            bool unavailable = !ResponseEligibility.CanWork(pair.Key) || pair.Key.BothHandsDisabled;
+            if (!staff.Contains(pair.Key) || unavailable || firefighterPreference.HasFireWork(pair.Key) ||
                 ExposedRod.GetRoom(pair.Value.Rod)?.FireSources.Count > 0 ||
                 CleanupMovementFailed(pair.Key, pair.Value, now) ||
-                !pair.Value.Continue(now, target => Move(pair.Key, target, now, keepGear: pair.Value.UsesOcean),
+                !cleanupAssignments.Continue(pair.Value, now, target => Move(pair.Key, target, now, keepGear: pair.Value.UsesOcean),
                     () => StopTask(pair.Key)))
             {
                 cleanupAssignments.Release(pair.Value);
                 StopTask(pair.Key);
                 cleanups.Remove(pair.Key);
+                if ((unavailable || pair.Value.Failed) && incidents.TryGetValue(pair.Value.Rod, out var retry))
+                {
+                    retry.RetryAt = now;
+                }
             }
         }
         foreach (Item rod in rods)
@@ -466,7 +471,7 @@ internal sealed class OutpostResponse
             {
                 continue;
             }
-            var candidates = staff.Where(npc => !cleanups.ContainsKey(npc) && !npc.BothHandsDisabled &&
+            var candidates = staff.Where(npc => ResponseEligibility.CanWork(npc) && !cleanups.ContainsKey(npc) && !npc.BothHandsDisabled &&
                     !firefighterPreference.HasFireWork(npc) &&
                     npc.AIController is HumanAIController ai &&
                     !ai.ObjectiveManager.Objectives.Any(goal => goal is AIObjectiveCombat &&

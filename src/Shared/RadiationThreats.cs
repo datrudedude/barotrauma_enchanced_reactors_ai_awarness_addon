@@ -44,6 +44,9 @@ internal sealed record ExposedRod(Item Rod, Hull? Room, Character? Carrier, Radi
 
     internal static bool IsActive(Item rod) => !rod.Removed && rod.HasTag(FuelRod) && rod.HasTag(ActiveRod);
 
+    internal static bool HasFuel(Item rod) => rod.HasTag(FuelRod) && rod.Condition > 0 &&
+        rod.Prefab.Identifier != "emptyfuelrod".ToIdentifier();
+
     internal static bool IsShielding(Item container) =>
         container.HasTag(Shielding) || container.HasTag(PressureShielding) ||
         StatusEffect.DurationList.Any(effect => effect.Timer > 0 && effect.Parent.HasTag(Shielding) &&

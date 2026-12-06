@@ -22,6 +22,7 @@ internal sealed class EngineerCleanup
     private bool crateReady;
     private bool tongsRejected;
     private bool pickedUpWithTongs;
+    private bool started;
 
     private EngineerCleanup(Character engineer, Item rod, Submarine submarine,
         Item? destination, OutpostOceanDisposal? ocean, Item? suit, Item? tongs, double now)
@@ -30,6 +31,7 @@ internal sealed class EngineerCleanup
         Rod = rod;
         this.submarine = submarine;
         this.destination = destination;
+        Reactor = destination?.GetComponent<Reactor>() != null ? destination : null;
         this.ocean = ocean;
         this.suit = suit;
         this.tongs = tongs;
@@ -41,20 +43,25 @@ internal sealed class EngineerCleanup
     internal Item Rod { get; }
     internal Character Responder => engineer;
     internal bool Failed { get; private set; }
+    internal bool Completed { get; private set; }
+    internal Item? Reactor { get; }
+    internal bool ReactorFailed { get; private set; }
     internal ProtectionGear? Protection { get; set; }
     internal bool UsesOcean => ocean != null;
     internal bool ReservesSuit(Item item) => suit == item;
-    internal void MarkFailed() => Failed = true;
+    internal void MarkFailed() { if (Reactor != null) { ReactorFailed = true; } else { Failed = true; } }
 
     internal static bool IsTechnician(Character npc) => npc.HasJob("engineer") || npc.HasJob("mechanic");
 
     internal static EngineerCleanup? TryCreate(Character engineer, Item rod, Submarine submarine,
-        Item[] items, IEnumerable<EngineerCleanup> existing, double now, bool allowOcean = false)
+        Item[] items, IEnumerable<EngineerCleanup> existing, double now, bool allowOcean = false,
+        bool reactorOnly = false)
     {
         var reserved = existing.SelectMany(job => new[] { job.destination, job.suit, job.tongs }).ToHashSet();
         Item[] available = items.Where(item => !reserved.Contains(item) &&
             OutpostEquipment.IsAvailableTo(item, engineer)).ToArray();
-        var destination = available.Where(item => CanReceive(item, rod, engineer))
+        var destination = available.Where(item => (item.GetComponent<Reactor>() != null) == reactorOnly &&
+                CanReceive(item, rod, engineer))
             .OrderBy(item => item.Prefab.Identifier != OutpostEquipment.Crate)
             .ThenBy(item => Vector2.DistanceSquared(item.WorldPosition, rod.WorldPosition) +
                 Vector2.DistanceSquared(engineer.WorldPosition, item.WorldPosition) * 0.25f)
@@ -81,17 +88,26 @@ internal sealed class EngineerCleanup
         return new EngineerCleanup(engineer, rod, submarine, destination, ocean, suit, tongs, now);
     }
 
-    internal bool Continue(double now, Action<ISpatialEntity> move, Action stop)
+    internal bool Continue(double now, Action<ISpatialEntity> move, Action stop, Action onStart)
     {
-        if (now >= deadline || Rod.Removed ||
+        if (Rod.Removed ||
             !OutpostEquipment.IsInSubmarine(Rod, submarine) ||
             !ExposedRod.IsExposed(Rod) ||
             Rod.GetRootInventoryOwner() is Character owner && owner != engineer &&
-                !owner.IsIncapacitated && !owner.IsHandcuffed ||
-            (destination != null && (destination.Removed || !OutpostEquipment.IsInSubmarine(destination, submarine) ||
-                !CanReceive(destination, Rod, engineer))) || ocean != null && !ocean.CanUse(engineer))
+                !owner.IsIncapacitated && !owner.IsHandcuffed)
         {
             return false;
+        }
+        if (now >= deadline || destination != null && (destination.Removed || !OutpostEquipment.IsInSubmarine(destination, submarine) ||
+                !CanReceive(destination, Rod, engineer)) || ocean != null && !ocean.CanUse(engineer))
+        {
+            MarkFailed();
+            return false;
+        }
+        if (!started)
+        {
+            started = true;
+            onStart();
         }
         if (!suppliesReady)
         {
@@ -121,16 +137,18 @@ internal sealed class EngineerCleanup
                 }
                 if (!TakeRod()) { return false; }
             }
-            return ocean.Continue(engineer, Rod, move, stop);
+            bool continuing = ocean.Continue(engineer, Rod, move, stop, out bool released);
+            Completed = released;
+            return continuing;
         }
         if (destination == null) { return false; }
-        if (deconstructor == null && !crateReady)
+        if (deconstructor == null && Reactor == null && !crateReady)
         {
             if (!StageCrate(destination, move)) { return true; }
             crateReady = true;
         }
 
-        if (deconstructor == null && engineer.CanInteractWith(destination) &&
+        if (deconstructor == null && Reactor == null && engineer.CanInteractWith(destination) &&
             destination.GetComponent<ItemContainer>() is { Locked: true })
         {
             stop();
@@ -162,11 +180,18 @@ internal sealed class EngineerCleanup
             if (deconstructor.InputContainer?.Inventory.TryPutItem(Rod, engineer) == true)
             {
                 deconstructor.SetActive(true, engineer, createNetworkEvent: true);
+                Completed = true;
             }
+            else { MarkFailed(); }
             return false;
         }
         var container = destination.GetComponent<ItemContainer>();
-        if (container is { Locked: false }) { container.Inventory.TryPutItem(Rod, engineer); }
+        if (container is { Locked: false } && container.Inventory.TryPutItem(Rod, engineer) &&
+            Rod.ParentInventory == container.Inventory)
+        {
+            Completed = true;
+        }
+        else { MarkFailed(); }
         return false;
     }
 
@@ -276,6 +301,14 @@ internal sealed class EngineerCleanup
     private static bool CanReceive(Item destination, Item rod, Character engineer)
     {
         if (!OutpostEquipment.IsAvailableTo(destination, engineer)) { return false; }
+        if (destination.GetComponent<Reactor>() != null)
+        {
+            return ExposedRod.HasFuel(rod) && !RadiationSources.ReactorCanLeak(destination, rod) &&
+                destination.CurrentHull is { FireSources.Count: 0 } room &&
+                engineer.AIController is HumanAIController ai && !ai.UnreachableHulls.Contains(room) &&
+                destination.GetComponent<ItemContainer>() is { Locked: false } container &&
+                !container.Inventory.AllItems.Any(ExposedRod.HasFuel) && container.Inventory.CanBePut(rod);
+        }
         if (destination.Prefab.Identifier == OutpostEquipment.Crate)
         {
             return destination.GetComponent<ItemContainer>() is { } crate &&

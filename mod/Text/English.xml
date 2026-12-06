@@ -3,6 +3,10 @@
   <enhancedreactorai.warning>Active fuel rod! Secure it in a shielded crate or leave the station!</enhancedreactorai.warning>
   <enhancedreactorai.warning.crate>That rod is radioactive! Put it in a shielded crate!</enhancedreactorai.warning.crate>
   <enhancedreactorai.warning.leave>Radiation! Get that rod off the station!</enhancedreactorai.warning.leave>
+  <enhancedreactorai.rod.floor>Exposed fuel rod on the floor in [room]!</enhancedreactorai.rod.floor>
+  <enhancedreactorai.rod.carried>[carrier] is carrying an exposed fuel rod in [room]!</enhancedreactorai.rod.carried>
+  <enhancedreactorai.rod.cleanup.start>I'm securing the exposed fuel rod in [room].</enhancedreactorai.rod.cleanup.start>
+  <enhancedreactorai.rod.cleanup.finish>Fuel rod secured.</enhancedreactorai.rod.cleanup.finish>
   <enhancedreactorai.radiation.warning.source>Radiation from [source] in [room]!</enhancedreactorai.radiation.warning.source>
   <enhancedreactorai.radiation.warning.location>Radiation detected in [room]!</enhancedreactorai.radiation.warning.location>
   <enhancedreactorai.radiation.clear.source>No radiation detected near [source] in [room].</enhancedreactorai.radiation.clear.source>
