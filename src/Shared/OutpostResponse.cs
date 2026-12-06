@@ -17,6 +17,12 @@ internal sealed class OutpostResponse
     private const float PursuitSeconds = 35f;
     private const float AttributionAfterDrop = 12f;
     private static readonly Identifier Warning = "enhancedreactorai.warning".ToIdentifier();
+    private static readonly Identifier[] WarningLines =
+    {
+        Warning,
+        "enhancedreactorai.warning.crate".ToIdentifier(),
+        "enhancedreactorai.warning.leave".ToIdentifier()
+    };
     private static readonly Identifier FuelRod = "fuelroditem".ToIdentifier();
     private static readonly Identifier ActiveRod = "activefuelrod".ToIdentifier();
     private static readonly Identifier Shielding = "containradiation".ToIdentifier();
@@ -283,7 +289,8 @@ internal sealed class OutpostResponse
                 incident.LastWitnessed = now;
                 if (incident.WarnedAt == null)
                 {
-                    observer.Speak(TextManager.Get(Warning).Value, identifier: Warning, minDurationBetweenSimilar: 5);
+                    var line = WarningLines[Random.Shared.Next(WarningLines.Length)];
+                    observer.Speak(TextManager.Get(line).Value, identifier: Warning, minDurationBetweenSimilar: 5);
                     incident.WarnedAt = now;
                 }
             }

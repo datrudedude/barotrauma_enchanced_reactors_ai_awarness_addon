@@ -9,7 +9,7 @@ An exposed active fuel rod is a hazard, including a spent rod that still emits r
 ## Outposts
 
 - Civilians look for a safe compartment and use suitable protection when available. Merchants can leave their posts and return once the hazard is resolved.
-- A resident who sees a member of the player's team holding an exposed rod warns them. If the hazard persists, security attempts a vanilla arrest even if there is no suit nearby. Dropping the rod after a warning does not immediately clear responsibility.
+- A resident who sees a member of the player's team holding an exposed rod uses one of several warning lines. If the hazard persists, security attempts a vanilla arrest even if there is no suit nearby. Dropping the rod after a warning does not immediately clear responsibility.
 - A confirmed incident costs 5 reputation points. Each local NPC death attributable to exposure from the player's rod costs another 5 points, subject to the vanilla limit. An unattended rod with no identified culprit still prompts a response and carries no reputation penalty on its own.
 - Attributing a death requires a significant dose from the rod. If a faulty reactor or another known source could account for an increase in exposure, that increase is excluded. A new source does not erase a dose already attributed to the rod. Treatment reduces the remaining attributed dose.
 - Outposts can replenish standard hazmat suits, tongs, and shielded crates. This gives NPCs a chance to deal with a rod when the outpost layout lacks the equipment. Placement depends on the storage available at the outpost.
