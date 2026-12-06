@@ -78,11 +78,11 @@ internal sealed class EngineerCleanup
     internal bool Continue(double now, Action<ISpatialEntity> move, Action stop)
     {
         if (now >= deadline || Rod.Removed ||
-            !OutpostResponse.IsOnStation(Rod, submarine) ||
-            !OutpostResponse.IsExposedRod(Rod) ||
+            !OutpostEquipment.IsInSubmarine(Rod, submarine) ||
+            !ExposedRod.IsExposed(Rod) ||
             Rod.GetRootInventoryOwner() is Character owner && owner != engineer &&
                 !owner.IsIncapacitated && !owner.IsHandcuffed ||
-            (destination != null && (destination.Removed || !OutpostResponse.IsOnStation(destination, submarine) ||
+            (destination != null && (destination.Removed || !OutpostEquipment.IsInSubmarine(destination, submarine) ||
                 !CanReceive(destination, Rod, engineer))) || ocean != null && !ocean.CanUse(engineer))
         {
             return false;

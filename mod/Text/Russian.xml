@@ -3,4 +3,8 @@
   <enhancedreactorai.warning>Активный топливный стержень! Уберите его в защитный ящик или покиньте станцию!</enhancedreactorai.warning>
   <enhancedreactorai.warning.crate>Этот стержень фонит! Уберите его в защитный ящик!</enhancedreactorai.warning.crate>
   <enhancedreactorai.warning.leave>Радиация! Унесите стержень со станции!</enhancedreactorai.warning.leave>
+  <enhancedreactorai.radiation.warning.source>Радиация в отсеке «[room]»! Источник — [source].</enhancedreactorai.radiation.warning.source>
+  <enhancedreactorai.radiation.warning.location>Обнаружено излучение в отсеке «[room]»!</enhancedreactorai.radiation.warning.location>
+  <enhancedreactorai.radiation.clear.source>Излучение рядом с источником «[source]» в отсеке «[room]» больше не обнаруживается.</enhancedreactorai.radiation.clear.source>
+  <enhancedreactorai.radiation.clear.location>В точке замера в отсеке «[room]» излучение больше не обнаруживается.</enhancedreactorai.radiation.clear.location>
 </infotexts>

@@ -46,7 +46,7 @@ internal sealed class RadiationInterference
 
     private static float GetRange(Item item)
     {
-        if (OutpostResponse.IsExposedRod(item))
+        if (ExposedRod.IsExposed(item))
         {
             return item.Prefab.Identifier.Value switch
             {
@@ -56,7 +56,7 @@ internal sealed class RadiationInterference
             };
         }
         if (item.ConditionPercentage < 75 && item.OwnInventory is { } inventory &&
-            item.GetComponent<Reactor>() != null && inventory.AllItems.Any(OutpostResponse.IsActiveFuelRod))
+            item.GetComponent<Reactor>() != null && inventory.AllItems.Any(ExposedRod.IsActive))
         {
             return item.Condition <= 0 ? 3000 : 1000;
         }

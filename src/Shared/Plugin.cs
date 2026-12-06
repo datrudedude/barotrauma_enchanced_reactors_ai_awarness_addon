@@ -5,8 +5,24 @@ namespace EnhancedReactorAI;
 
 public sealed class Plugin : IBarotraumaPlugin
 {
-    private readonly OutpostResponse response = new();
-    private readonly SubmarineRodResponse submarineResponse = new();
+    private readonly RadiationThreats threats;
+    private readonly OutpostResponse response;
+    private readonly SubmarineRodResponse submarineResponse;
+    private readonly IndirectRadiationResponse radiationResponse;
+    private readonly ThreatAvoidance avoidance = new();
+    private readonly FirefighterPreference firefighting = new();
+    private readonly CleanupAssignments cleanup = new();
+
+    public Plugin()
+    {
+        var events = new ThreatEvents();
+        events.Raised += ThreatReputation.React;
+        threats = new RadiationThreats(events);
+        radiationResponse = new IndirectRadiationResponse(events, threats, avoidance);
+        avoidance.IsKnownDanger = radiationResponse.IsKnownDanger;
+        response = new OutpostResponse(events, threats, avoidance, firefighting, cleanup);
+        submarineResponse = new SubmarineRodResponse(threats, avoidance, firefighting, cleanup);
+    }
 
     public void Init()
     {
@@ -41,11 +57,16 @@ public sealed class Plugin : IBarotraumaPlugin
     {
         response.Update(deltaTime);
         submarineResponse.Update(deltaTime);
+        radiationResponse.Update(deltaTime);
     }
 
     private void Reset()
     {
         response.Reset();
         submarineResponse.Reset();
+        radiationResponse.Reset();
+        avoidance.Reset();
+        firefighting.Reset();
+        threats.Reset();
     }
 }

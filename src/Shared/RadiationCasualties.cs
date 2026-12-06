@@ -24,7 +24,7 @@ internal sealed class RadiationCasualties
         }
     }
 
-    internal void Update(double now, Func<Character, Item, bool> hasOtherSource, Action<Culpability> onDeath)
+    internal void Update(double now, Func<Character, Item, bool> hasOtherSource, Action<Character, Culpability> onDeath)
     {
         foreach (var (victim, contact) in contacts)
         {
@@ -52,7 +52,7 @@ internal sealed class RadiationCasualties
                 // Health can change after the previous sample but before the next AI update.
                 var previous = exposure.PreviousContact;
                 if (now - exposure.LastContactAt > 1 || previous != null &&
-                    (!OutpostResponse.IsExposedRod(previous.Rod) || !OutpostResponse.NearRod(victim, previous.Rod) ||
+                    (!ExposedRod.IsExposed(previous.Rod) || !ExposedRod.IsNear(victim, previous.Rod) ||
                      hasOtherSource(victim, previous.Rod)))
                 {
                     previous = null;
@@ -61,7 +61,7 @@ internal sealed class RadiationCasualties
                 if (exposure.AcknowledgedDose.MeetsThreshold && exposure.Cause is { } cause &&
                     IsRadiationDeath(victim, cause.Carrier))
                 {
-                    onDeath(cause);
+                    onDeath(victim, cause);
                 }
                 exposures.Remove(victim);
             }
@@ -106,7 +106,7 @@ internal sealed class RadiationCasualties
         (affliction.Identifier == RadiationId || affliction.Identifier == ContaminationId) &&
         (death.Killer == null || death.Killer == carrier);
 
-    internal sealed record Culpability(Character Carrier, Item Rod, OutpostResponse.Incident Incident);
+    internal sealed record Culpability(Character Carrier, Item Rod, ThreatIncident Incident);
     private sealed record Contact(float Proximity, Culpability? Cause);
 
     private readonly record struct RadiationDose(float Radiation, float Contamination)

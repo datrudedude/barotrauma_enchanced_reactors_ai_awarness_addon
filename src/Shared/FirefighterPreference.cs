@@ -7,17 +7,20 @@ using Microsoft.Xna.Framework;
 
 namespace EnhancedReactorAI;
 
+internal enum FireScope { Outpost, Submarine }
+
 internal sealed class FirefighterPreference
 {
     private const double SuitSearchSeconds = 6;
     private readonly Dictionary<Hull, Assignment> dispatched = new();
-    private readonly HashSet<(AIObjectiveExtinguishFires Objective, Hull Room)> deferred = new();
+    private readonly Dictionary<(AIObjectiveExtinguishFires Objective, Hull Room), FireScope> deferred = new();
 
-    internal void Update(HashSet<Hull> burningRooms, IEnumerable<Character> eligible)
+    internal void Update(FireScope scope, HashSet<Hull> burningRooms, IEnumerable<Character> eligible)
     {
         var responders = burningRooms.Count == 0 ? Array.Empty<Character>() : eligible.ToArray();
         foreach (var (room, assignment) in dispatched.ToArray())
         {
+            if (assignment.Scope != scope) { continue; }
             if (!burningRooms.Contains(room))
             {
                 Stop(assignment.Objective);
@@ -55,7 +58,7 @@ internal sealed class FirefighterPreference
             if (selected.Npc?.AIController is not HumanAIController ai) { continue; }
             var manager = ai.ObjectiveManager;
             var objective = new PreferredFirefighting(selected.Npc, room, manager, selected.Suit);
-            dispatched.Add(room, new Assignment(selected.Npc, objective));
+            dispatched.Add(room, new Assignment(scope, selected.Npc, objective));
             manager.AddObjective(objective);
             manager.SortObjectives();
         }
@@ -63,9 +66,9 @@ internal sealed class FirefighterPreference
         // Give the designated firefighter time to put on the reserved suit before sending unprotected help.
         foreach (var (room, assignment) in dispatched)
         {
-            if (assignment.Objective.IsPreparing) { protectedRooms.Add(room); }
+            if (assignment.Scope == scope && assignment.Objective.IsPreparing) { protectedRooms.Add(room); }
         }
-        UpdateOtherResponders(protectedRooms, responders);
+        UpdateOtherResponders(scope, protectedRooms, responders);
     }
 
     internal bool HasFireWork(Character npc) =>
@@ -82,22 +85,27 @@ internal sealed class FirefighterPreference
 
     private Item? FindSuit(Character npc, Hull fireRoom, Item[] suits) =>
         OutpostEquipment.FindSuits(suits, npc).FirstOrDefault(suit =>
-            OutpostResponse.IsOnStation(suit, fireRoom.Submarine) &&
+            OutpostEquipment.IsInSubmarine(suit, fireRoom.Submarine) &&
             !IsSuitReserved(suit) &&
             (suit.GetRootInventoryOwner() == npc ||
                 (suit.RootContainer ?? suit).CurrentHull is { } room && room.FireSources.Count == 0 &&
                 Vector2.DistanceSquared(npc.WorldPosition, suit.WorldPosition) <= 700 * 700 &&
                 npc.AIController is HumanAIController ai && !ai.UnreachableHulls.Contains(room)));
 
-    internal void Reset()
+    internal void Reset(FireScope? scope = null)
     {
-        foreach (var assignment in dispatched.Values) { Stop(assignment.Objective); }
-        dispatched.Clear();
-        foreach (var (objective, room) in deferred)
+        foreach (var (room, assignment) in dispatched.ToArray())
         {
-            if (!room.Removed) { objective.AddTarget(room); }
+            if (scope != null && assignment.Scope != scope) { continue; }
+            Stop(assignment.Objective);
+            dispatched.Remove(room);
         }
-        deferred.Clear();
+        foreach (var (target, owner) in deferred.ToArray())
+        {
+            if (scope != null && scope != owner) { continue; }
+            if (!target.Room.Removed) { target.Objective.AddTarget(target.Room); }
+            deferred.Remove(target);
+        }
     }
 
     private static void Stop(AIObjective objective)
@@ -105,7 +113,7 @@ internal sealed class FirefighterPreference
         if (!objective.Abandon && !objective.IsCompleted) { objective.Abandon = true; }
     }
 
-    private void UpdateOtherResponders(HashSet<Hull> protectedRooms, Character[] responders)
+    private void UpdateOtherResponders(FireScope scope, HashSet<Hull> protectedRooms, Character[] responders)
     {
         var blocked = new HashSet<(AIObjectiveExtinguishFires Objective, Hull Room)>();
         if (protectedRooms.Count != 0)
@@ -132,14 +140,15 @@ internal sealed class FirefighterPreference
                     }
                     if (reported || targeted)
                     {
-                        deferred.Add(target);
+                        deferred[target] = scope;
                         manager.SortObjectives();
                     }
                 }
             }
         }
 
-        foreach (var target in deferred.Where(target => !blocked.Contains(target)).ToArray())
+        foreach (var target in deferred.Where(pair => pair.Value == scope && !blocked.Contains(pair.Key))
+            .Select(pair => pair.Key).ToArray())
         {
             if (!target.Room.Removed) { target.Objective.AddTarget(target.Room); }
             deferred.Remove(target);
@@ -170,7 +179,7 @@ internal sealed class FirefighterPreference
         npc.AIController is HumanAIController ai && !ai.UnreachableHulls.Contains(room) &&
         AIObjectiveExtinguishFires.IsValidTarget(room, npc);
 
-    private sealed record Assignment(Character Responder, PreferredFirefighting Objective);
+    private sealed record Assignment(FireScope Scope, Character Responder, PreferredFirefighting Objective);
 
     private sealed class PreferredFirefighting(Character responder, Hull room, AIObjectiveManager manager, Item? suit)
         : AIObjectiveExtinguishFire(responder, room, manager)
