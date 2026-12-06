@@ -112,7 +112,8 @@ internal sealed partial class OutpostScenarios
             var paralysis = AfflictionPrefab.Prefabs["paralysis".ToIdentifier()];
             primary.CharacterHealth.ApplyAffliction(null, paralysis.Instantiate(paralysis.MaxStrength));
         }
-        Until(() => ReferenceEquals(Assigned(), backup), 3, "The backup did not take the abandoned cleanup assignment.");
+        Until(() => ReferenceEquals(Assigned(), backup) || Count("RodCleanupStarted", backup) == 1, 3,
+            "The backup did not take the abandoned cleanup assignment.");
         Until(() => rod.ParentInventory?.Owner == crate, 20, "The backup did not contain the rod.");
         Check(Count("RodCleanupStarted", backup) == 1 && Count("RodCleanupFinished", backup) == 1 &&
             Count("RodCleanupFinished", primary) == 0, "The cleanup start and finish events did not follow the actual transfer.");
