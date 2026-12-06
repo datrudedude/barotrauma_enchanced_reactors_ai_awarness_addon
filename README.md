@@ -52,8 +52,6 @@ All kinds of pull requests are welcome. I'm glad to review bug fixes, gameplay c
 
 Tell me what changed, why, and how you checked it. For gameplay changes, describe what you saw in the server scenarios or in-game testing. If you couldn't run a check, mention that in the PR.
 
-Use `feature/*` or `fix/*` for branch builds. PRs targeting `main` run workflow linting and the server scenarios.
-
 ## AI-assisted contributions
 
 This project started as a heavily vibe-coded mod, so I'm okay to review AI-written code. However, I will only consider contributions from people who understand the code they submit, what it does, why it is needed, and why it was implemented that way
