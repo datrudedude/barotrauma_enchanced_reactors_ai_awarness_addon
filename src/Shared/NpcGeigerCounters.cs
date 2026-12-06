@@ -10,8 +10,10 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Rad
 {
     private const double SearchInterval = 5;
     private const double SearchTimeout = 12;
+    private static readonly InvSlotType[] DisplayHands = { InvSlotType.RightHand, InvSlotType.LeftHand };
     private readonly GeigerSuspicion suspicion = new();
     private readonly Dictionary<Character, CounterUse> users = new();
+    private readonly Dictionary<Character, int> displayed = new();
     private readonly Dictionary<Character, Pickup> pickups = new();
     private readonly Dictionary<Character, double> retryPickupAt = new();
     private double nextUpdate;
@@ -19,6 +21,13 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Rad
 
     internal void Update()
     {
+        // Release the hands for work on the next AI update, independently of the scan timer.
+        foreach (var (npc, _) in displayed)
+        {
+            var state = users[npc];
+            if (!IsHeld(npc, state.Counter)) { displayed.Remove(npc); }
+            else if (!state.OwnsSwitch || !GeigerCounter.IsCharged(state.Counter) || !CanDisplay(npc)) { StowCounter(npc, state); }
+        }
         double now = Timing.TotalTimeUnpaused;
         if (now < nextUpdate || !radiation.SupportsCounters) { return; }
         nextUpdate = now + 1;
@@ -33,6 +42,7 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Rad
         {
             if (eligible.Contains(npc) && CounterInInventory(npc) == state.Counter) { continue; }
             ReleaseSwitch(npc, state);
+            StowCounter(npc, state);
             users.Remove(npc);
         }
         foreach (var (npc, pickup) in pickups.ToArray())
@@ -66,6 +76,8 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Rad
                     users.Add(npc, state = new CounterUse(counter, now + Random.Shared.NextDouble() * 45));
                 }
                 Scan(npc, npc.CurrentHull!, state, now);
+                if (state.OwnsSwitch && CanDisplay(npc)) { DisplayCounter(npc, state.Counter); }
+                else { StowCounter(npc, state); }
                 continue;
             }
             if (now < nextSearch || now < retryPickupAt.GetValueOrDefault(npc) || pickups.ContainsKey(npc) || !CanSearch(npc) ||
@@ -97,7 +109,11 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Rad
 
     internal void Reset()
     {
-        foreach (var (npc, use) in users) { ReleaseSwitch(npc, use); }
+        foreach (var (npc, use) in users)
+        {
+            ReleaseSwitch(npc, use);
+            StowCounter(npc, use);
+        }
         users.Clear();
         foreach (var npc in pickups.Keys.ToArray()) { StopPickup(npc); }
         retryPickupAt.Clear();
@@ -130,6 +146,64 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Rad
     {
         if (pickups.Remove(npc, out var pickup)) { pickup.Goal.Abandon = true; }
     }
+
+    private bool CanDisplay(Character npc)
+    {
+        if (!npc.IsBot || !ResponseEligibility.CanWork(npc) || npc.BothHandsDisabled ||
+            npc.AIController is not HumanAIController ai || ai.ObjectiveManager.CurrentOrder != null ||
+            ai.ObjectiveManager.CurrentObjective is { Abandon: false, IsCompleted: false } current &&
+                current is not AIObjectiveIdle { Behavior: not AIObjectiveIdle.BehaviorType.StayInHull }) { return false; }
+        return !cleanup.IsResponding(npc) && !ThreatAvoidance.HasEmergencyWork(npc);
+    }
+
+    private void DisplayCounter(Character npc, Item counter)
+    {
+        if (IsHeld(npc, counter)) { return; }
+        var inventory = npc.Inventory;
+        int origin = Enumerable.Range(0, inventory.Capacity).FirstOrDefault(index =>
+            inventory.SlotTypes[index] == InvSlotType.Any && inventory.GetItemAt(index) == counter, -1);
+        if (origin < 0) { return; }
+        foreach (var hand in DisplayHands)
+        {
+            int slot = inventory.FindLimbSlot(hand);
+            if (slot < 0 || inventory.GetItemAt(slot) != null) { continue; }
+            // The indexed inventory operation can keep an item's original slot while equipping it.
+            inventory.RemoveItem(counter);
+            if (inventory.TryPutItem(counter, slot, allowSwapping: false, allowCombine: false, user: npc) &&
+                inventory.GetItemInLimbSlot(hand) == counter)
+            {
+                displayed[npc] = origin;
+                return;
+            }
+            if (!inventory.TryPutItem(counter, origin, allowSwapping: false, allowCombine: false, user: npc))
+            {
+                GeigerCounter.SetSwitch(counter, false);
+                counter.Drop(npc);
+                return;
+            }
+        }
+    }
+
+    private void StowCounter(Character npc, CounterUse use)
+    {
+        var counter = use.Counter;
+        if (!displayed.Remove(npc, out int origin) || !IsHeld(npc, counter)) { return; }
+        var inventory = npc.Inventory;
+        if (origin < inventory.Capacity && inventory.SlotTypes[origin] == InvSlotType.Any && TryStow(origin)) { return; }
+        int slot = GeigerCounter.FreeSlot(inventory, counter.Prefab);
+        if (slot >= 0 && slot != origin && TryStow(slot)) { return; }
+
+        ReleaseSwitch(npc, use);
+        use.OwnsSwitch = false;
+        counter.Drop(npc);
+
+        bool TryStow(int slotIndex) => inventory.GetItemAt(slotIndex) == null && inventory.TryPutItem(counter, slotIndex,
+            allowSwapping: false, allowCombine: false, user: npc) && !IsHeld(npc, counter);
+    }
+
+    private static bool IsHeld(Character npc, Item counter) => !counter.Removed && npc.Inventory is { } inventory &&
+        counter.ParentInventory == inventory && (inventory.GetItemInLimbSlot(InvSlotType.RightHand) == counter ||
+            inventory.GetItemInLimbSlot(InvSlotType.LeftHand) == counter);
 
     private void Scan(Character npc, Hull room, CounterUse use, double now)
     {
@@ -184,8 +258,13 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Rad
 
     private static double Pause(bool cautious) => cautious ? Random.Shared.Next(20, 36) : Random.Shared.Next(45, 76);
 
-    private static Item? CounterInInventory(Character npc) =>
-        npc.Inventory.AllItems.FirstOrDefault(item => item.ParentInventory == npc.Inventory && GeigerCounter.IsCharged(item));
+    private Item? CounterInInventory(Character npc)
+    {
+        var tracked = users.GetValueOrDefault(npc)?.Counter;
+        return tracked != null && IsCarried(tracked) ? tracked : npc.Inventory.AllItems.FirstOrDefault(IsCarried);
+
+        bool IsCarried(Item item) => item.ParentInventory == npc.Inventory && GeigerCounter.IsCharged(item);
+    }
 
     private static void ReleaseSwitch(Character npc, CounterUse use)
     {

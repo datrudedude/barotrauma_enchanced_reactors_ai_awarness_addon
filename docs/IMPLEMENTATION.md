@@ -31,6 +31,8 @@ Each counter remembers its last unambiguous contaminated emitter. If a fresh pul
 
 `GeigerCounter` controls ER's native toggle and replicates the `CustomInterface` state through the game's component event on a multiplayer server. The scheduler owns only switches it turned on. It releases the switch when the NPC loses the counter or becomes ineligible and preserves player-controlled switches. Enhanced Reactors handles the charge in the supported version. Pickup searches run at five-second intervals, reserve one item per seeker, and use native pathfinding at idle priority. The outpost stock pass shares cabinet slot reservations with the emergency kit and runs after native inventory filling.
 
+The NPC counter scheduler tracks the original inventory slot when it moves a counter to an empty hand for an idle scan. It checks only displayed counters each AI update so a new order can stow the item before the next scheduled scan update. Stowing tries the original slot and another free ordinary slot, then switches the counter off and drops it if space runs out. Pickup checks ordinary slots both at reservation and at collection.
+
 ## Threat events and reactions
 
 [ThreatEvents](../src/Shared/ThreatEvents.cs) dispatches events synchronously within the authoritative plugin update. An event can have zero or more reactions. `ThreatDetected`, `ThreatMoved`, and `ThreatResolved` carry the source snapshot. `ThreatReported` carries a report to the speech and knowledge reactions. The explicit rod sample emits observations. The Geiger response uses its existing report cooldown and silence verification for reports and all-clears. An all-clear at an old location is identified separately from clearing the source.

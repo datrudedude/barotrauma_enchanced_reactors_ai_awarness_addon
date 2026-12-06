@@ -44,7 +44,7 @@ Use `erai_test start rod-floor none no-npcs` aboard Dugong to test the existing 
 
 Use `rod-carry` on Dugong and `rod-floor` at both locations to verify chat reports. A witness should report a floor rod once, and a successful pickup and disposal should produce the responder's start and finish reports. Check submarine reception with and without a matching headset.
 
-For automatic counters, give a bot a switched-off counter in an ordinary inventory slot and use `geiger character no-npcs` to place a contaminated test source. Keep the player's counter switched off while checking detection by the bot. After a report, use `stop-source all` and keep the bot close enough to measure until the all-clear. In multiplayer, check the replicated switch state and sound on a connected client.
+For automatic counters, give a bot a switched-off counter in an ordinary inventory slot and use `geiger character no-npcs` to place a contaminated test source. Keep the player's counter switched off while checking detection by the bot. Watch for the idle bot to hold the device, then give it a work order while it is scanning and check that the hand is freed. After a report, use `stop-source all` and keep the bot close enough to measure until the all-clear. In multiplayer, check the replicated switch state and sound on a connected client.
 
 Use the main menu to switch test locations. If a native character has despawned or the original compartment has become unsafe, reload the test round. Restore the Release build with `scripts/Build-Mod.ps1 -Install` when returning to regular play.
 
@@ -52,12 +52,13 @@ For a reset or movement issue, capture the full console message and stack. The D
 
 ## Coverage
 
-`OutpostScenarios.Run` lists all **65 scenarios** by name. Set `ENHANCED_REACTOR_SCENARIO_FILTER` to run matching scenarios during local debugging. The table summarizes what the suite checks.
+`OutpostScenarios.Run` lists all **67 scenarios** by name. Set `ENHANCED_REACTOR_SCENARIO_FILTER` to run matching scenarios during local debugging. The table summarizes what the suite checks.
 
 | Group | Behavior under test |
 | --- | --- |
 | Geiger alerts | Real ER effects verify held and inventoried counters, silence on the floor and in a nested bag, depletion, and one isolated signal. Separate scenarios cover station-wide warnings, independent all-clears, and re-alerting from the same source. On the submarine they cover local speech, matching and mismatched radio channels, source movement, and work and fire priorities. |
 | NPC counter use | Check outpost stock with available and full cabinets and personal slots, partially charged submarine pickup, exclusive reservations, and precedence for orders. Check shortened cooldowns, immediate scans after personal nausea or visible vomiting, cleanup of a dropped switch, and automatic detection and clearance using actual ER effects without draining a bot's counter. |
+| NPC counter presentation | An idle NPC shows the scan in one free hand, leaves occupied hands alone, and stows the counter at the end of the scan or on a new order. A full inventory makes it switch off and drop the counter. Pickup requires an ordinary slot and releases the reservation if that slot is filled. |
 | Shared threats | Two reactions each receive the same rod detection, movement, and resolution events. Observation without a confirmed violation leaves reputation intact. At an outpost and on a submarine, an NPC retreating from a rod picks a single objective whose destination avoids a known Geiger hazard. |
 | Navigation and waiting | A crew member who makes no progress switches refuges. Removing that NPC discards the movement assignment safely. Brief movements of a portable source leave the planned danger compartment in place, while sustained crossings update it. A refuge becomes invalid when flooded, burning, or occupied by a visible hostile. A contaminated resident follows an order when one arrives and resumes ordinary movement after an all-clear. |
 | Returning from a refuge | The test applies an idle route with safe endpoints and a known emitter between them. The witness takes a detour, a safe route and an uninformed NPC's route stay intact, and an order or all-clear releases the detour. |
@@ -76,7 +77,7 @@ For a reset or movement issue, capture the full console message and stack. The D
 
 ## Reading the results
 
-- A successful full run prints `PASS` for each scenario and ends with `Outpost scenarios: 65/65 passed.` A failure returns a nonzero exit code so the CI check fails.
+- A successful full run prints `PASS` for each scenario and ends with `Outpost scenarios: 67/67 passed.` A failure returns a nonzero exit code so the CI check fails.
 - If the run fails before the first `PASS`, check the resolved paths, the game version, the dependency manifest, and the `Enabled packages` line. When package loading fails, the runner reports available manifest errors and plugin messages.
 - If a scenario fails, start with the `FAIL` line. The following output includes NPC compartments, coordinates, current objectives, condition, and inventory, as well as item owners and shielding. Compare this information with the setup in the scenario. Run it again if the game simulation may have affected the setup.
 - Add checks to the group whose behavior changes. When changing scenario setup, keep the assertion about the observable result. Update the table when coverage changes.

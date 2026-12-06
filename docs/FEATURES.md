@@ -24,6 +24,7 @@ NPCs report loose rods on the floor at outposts and aboard submarines. Submarine
 - Outposts give a charged counter to engineers and guards with free inventory space and top up accessible cabinets to two charged counters where space permits. On submarines and outposts, engineers, medics and guards can collect a charged counter from the floor or a shared cabinet. Pickup yields to orders and emergency work.
 - NPCs periodically scan for radiation. Reactor rooms, rod crates and visible hazmat clothing make scans longer and more frequent. Personal nausea, visible vomiting or a badly damaged reactor can trigger an immediate scan. These cues prompt a measurement. Reports still require an Enhanced Reactors reading.
 - An NPC keeps the counter on near a visible exposed rod or a known source or last known location. It keeps measuring briefly after leaving or hearing an all-clear. NPCs can verify known locations along their normal route. They continue to avoid radiation and do not receive a separate order to investigate.
+- Idle NPCs show an automatic scan by holding the counter in a free hand. At the end of the scan or when work arrives, they stow it or switch it off and drop it if their inventory is full. Collecting a counter from the floor or a cabinet requires ordinary inventory space.
 
 ## Outposts
 

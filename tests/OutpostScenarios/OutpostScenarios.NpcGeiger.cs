@@ -152,6 +152,104 @@ internal sealed partial class OutpostScenarios
             "Automation took over a counter that was already switched on.");
     }
 
+    private void GeigerPickupNeedsInventorySlot()
+    {
+        Hull compartment = GetSubmarineRoom();
+        var npc = SpawnCharacter("engineer", -45, compartment: compartment);
+        HoldPosition(npc);
+        Item? filler = null;
+        int freed = -1;
+        for (int i = 0; i < npc.Inventory.Capacity; i++)
+        {
+            if (npc.Inventory.SlotTypes[i] != InvSlotType.Any) { continue; }
+            filler = SpawnItem("wrench".ToIdentifier(), -45, compartment);
+            Check(npc.Inventory.TryPutItem(filler, i, false, false, npc), "Could not fill an ordinary slot.");
+            freed = i;
+        }
+        Check(filler != null && Hands.All(hand => npc.Inventory.GetItemInLimbSlot(hand) == null),
+            "The fixture did not leave the two hand slots free.");
+        var counter = SpawnItem(GeigerId, -45, compartment);
+        var spare = SpawnItem("wrench".ToIdentifier(), -45, compartment);
+        var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
+        manager.ClearForcedOrder();
+        Until(() => manager.CurrentObjective is AIObjectiveIdle, 3, "The pickup fixture did not become idle.");
+        RunNpcCounters(searchNow: true);
+        Check(!Pickups().Contains(npc) && counter.ParentInventory == null, "Free hands started a pickup with no inventory space.");
+        filler!.Drop(npc);
+        RunNpcCounters(searchNow: true);
+        Check(Pickups().Contains(npc), "A free ordinary slot did not allow a pickup.");
+        var reserved = (Item)Property(Pickups()[npc], "Item")!;
+        Check(npc.Inventory.TryPutItem(spare, freed, false, false, npc), "Could not occupy the slot during pickup.");
+        RunNpcCounters();
+        Check(!Pickups().Contains(npc) && reserved.ParentInventory?.Owner != npc &&
+            Hands.All(hand => npc.Inventory.GetItemInLimbSlot(hand) == null), "The pickup did not give up after losing its inventory slot.");
+    }
+
+    private void GeigerPresentation()
+    {
+        var npc = SpawnCharacter("assistant", 0);
+        HoldPosition(npc);
+        var counter = CarryCounter(npc, active: false);
+        var wrench = SpawnItem("wrench".ToIdentifier(), 0);
+        var screwdriver = SpawnItem("screwdriver".ToIdentifier(), 0);
+        var filler = SpawnItem("wrench".ToIdentifier(), 0);
+        var inventory = npc.Inventory;
+        Check(inventory.TryPutItem(wrench, npc, new[] { InvSlotType.RightHand }) &&
+            inventory.TryPutItem(screwdriver, npc, new[] { InvSlotType.LeftHand }), "Could not equip both hands.");
+        var state = RegisterCounter(npc);
+        var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
+        var origin = Enumerable.Range(0, inventory.Capacity).Single(index => inventory.GetItemAt(index) == counter);
+        ResumeIdling();
+        SetCounterField(state, "NextScan", Timing.TotalTimeUnpaused);
+        RunNpcCounters();
+        Check(IsCounterOn(counter) && inventory.GetItemAt(origin) == counter &&
+            inventory.GetItemInLimbSlot(InvSlotType.LeftHand) == screwdriver, "The scan swapped out an occupied hand.");
+
+        screwdriver.Drop(npc);
+        origin = Enumerable.Range(0, inventory.Capacity).Single(index => inventory.GetItemAt(index) == counter);
+        RunNpcCounters();
+        Check(InLeftHand() && inventory.GetItemInLimbSlot(InvSlotType.RightHand) == wrench, "The scan did not use the only free hand.");
+        int trackedOrigin = (int)((IDictionary)Field(NpcCounters, "displayed")!)[npc]!;
+        Check(trackedOrigin == origin && inventory.GetItemAt(origin) == null, "Displaying the counter did not free its ordinary slot.");
+        SetCounterField(state, "ScanUntil", 0d);
+        SetCounterField(state, "KeepOnUntil", 0d);
+        RunNpcCounters();
+        Check(!InLeftHand() && !IsCounterOn(counter) && inventory.GetItemAt(origin) == counter,
+            "The completed scan did not return the counter to ordinary inventory.");
+
+        SetCounterField(state, "NextScan", Timing.TotalTimeUnpaused);
+        RunNpcCounters();
+        origin = (int)((IDictionary)Field(NpcCounters, "displayed")!)[npc]!;
+        Check(InLeftHand() && inventory.TryPutItem(filler, origin, false, false, npc), "Could not occupy the counter's old slot.");
+        HoldPosition(npc);
+        RunPluginUpdate();
+        Check(!InLeftHand() && IsCounterOn(counter) && counter.ParentInventory == inventory && inventory.GetItemAt(origin) == filler,
+            "A new order did not stow the still-active counter in a different slot.");
+
+        ResumeIdling();
+        SetCounterField(state, "ScanUntil", Timing.TotalTimeUnpaused + 20);
+        RunNpcCounters();
+        Check(InLeftHand(), "The idle NPC did not display the counter again.");
+        for (int i = 0; i < inventory.Capacity; i++)
+        {
+            if (inventory.SlotTypes[i] != InvSlotType.Any || inventory.GetItemAt(i) != null) { continue; }
+            var item = SpawnItem("wrench".ToIdentifier(), 0);
+            Check(inventory.TryPutItem(item, i, false, false, npc), "Could not fill the remaining ordinary slot.");
+        }
+        HoldPosition(npc);
+        RunPluginUpdate();
+        Check(counter.ParentInventory == null && !IsCounterOn(counter) && inventory.GetItemInLimbSlot(InvSlotType.RightHand) == wrench,
+            "The NPC did not drop and switch off the counter with no room to stow it.");
+
+        bool InLeftHand() => inventory.GetItemInLimbSlot(InvSlotType.LeftHand) == counter;
+        void ResumeIdling()
+        {
+            manager.ClearForcedOrder();
+            Until(() => manager.CurrentObjective is AIObjectiveIdle { Behavior: not AIObjectiveIdle.BehaviorType.StayInHull }, 3,
+                "The fixture NPC did not resume wandering.");
+        }
+    }
+
     private void AutonomousGeiger()
     {
         ResetRadiationResponse();
