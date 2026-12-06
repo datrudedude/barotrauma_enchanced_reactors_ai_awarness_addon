@@ -98,7 +98,8 @@ if ($ResolveCacheKeys) {
         $revision = Get-WorkshopRevision
         if ($revision) { "workshop_revision=$revision" >> $env:GITHUB_OUTPUT }
     }
-    return
+    # The lookup can fall back to a download even if SteamCMD reports a failed metadata request.
+    exit 0
 }
 
 $gameDir = $clientDir
