@@ -90,25 +90,33 @@ internal sealed partial class OutpostScenarios
     private void CleanupHandoff(bool onOutpost) => CaptureRodEvents(events =>
     {
         Hull compartment = onOutpost ? room : GetSubmarineRoom();
-        var primary = SpawnCharacter("engineer", -70, compartment: compartment);
-        var backup = SpawnCharacter("assistant", 20, compartment: compartment);
+        float edge = Math.Min(185, compartment.WorldRect.Width / 2f - 35);
+        var primary = SpawnCharacter("engineer", -edge, compartment: compartment);
+        var backup = SpawnCharacter("assistant", edge - 55, compartment: compartment);
         SuspendNativeEvacuation(primary);
         SuspendNativeEvacuation(backup);
-        var crate = SpawnItem(CrateId, 65, compartment);
-        var rod = SpawnItem(SpentRodId, 65, compartment);
+        var crate = SpawnItem(CrateId, edge - 30, compartment);
+        var rod = SpawnItem(SpentRodId, edge, compartment);
         rod.AddTag(Active);
         Until(() => ReferenceEquals(Assigned(), primary), 2, "The engineer did not get the initial cleanup assignment.");
         Until(() => Count("RodCleanupStarted", primary) == 1, 5, "The first responder did not announce cleanup.");
+        Check(rod.ParentInventory == null, "The first responder already reached the rod before the handoff.");
         if (onOutpost)
         {
             primary.Oxygen = -30;
-            Until(() => primary.IsUnconscious && !primary.IsDead, 1, "The first cleanup responder did not lose consciousness.");
         }
         else
         {
             var paralysis = AfflictionPrefab.Prefabs["paralysis".ToIdentifier()];
             primary.CharacterHealth.ApplyAffliction(null, paralysis.Instantiate(paralysis.MaxStrength));
         }
+        Until(() =>
+        {
+            // Keep travel out of the transition. The simulation can take several updates to apply the impairment.
+            primary.TeleportTo(RoomCenter(compartment) - new Vector2(edge, 0));
+            return onOutpost ? primary.IsUnconscious && !primary.IsDead : primary.CharacterHealth.IsParalyzed;
+        }, 1, "The first cleanup responder did not become incapacitated.");
+        backup.TeleportTo(RoomCenter(compartment) + new Vector2(edge - 55, 0));
         Until(() => ReferenceEquals(Assigned(), backup) || Count("RodCleanupStarted", backup) == 1, 3,
             "The backup did not take the abandoned cleanup assignment.");
         Until(() => rod.ParentInventory?.Owner == crate, 20, "The backup did not contain the rod.");
