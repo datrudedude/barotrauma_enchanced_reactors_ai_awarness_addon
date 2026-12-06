@@ -6,6 +6,8 @@ This addon addresses a gap in NPC behavior. NPCs can be exposed to radiation and
 
 An exposed active fuel rod is a hazard, including a spent rod that still emits radiation. Tongs help with handling, but nearby NPCs still react. NPCs treat rods inside a reactor or a closed shielded container as contained. When someone carries an exposed rod, the hazard moves with them, including during cleanup by an engineer.
 
+NPCs report loose rods on the floor at outposts and aboard submarines. Submarine crew also report someone carrying an exposed rod by hand or with tongs. They use a radio when equipped to do so and speak locally otherwise. The assigned worker announces the start and successful completion of cleanup.
+
 ## Geiger counter alerts
 
 - NPCs can hear the Enhanced Reactors counter in someone's hands or directly in their inventory, including a player's counter. A silent, switched-off, depleted, dropped, or nested counter does not raise an alert in the supported ER version. New alerts start at the medium reading. Nearby NPCs identify the item, character, or area producing the reading. An unidentified reading marks the measurement point.
@@ -28,7 +30,7 @@ An exposed active fuel rod is a hazard, including a spent rod that still emits r
 ## Submarines
 
 - Friendly NPCs of any role try to leave compartments with exposed active rods. Avoidance has low priority so NPCs can still fight fires and handle urgent work.
-- Cleaning up a rod on the floor has high priority and can interrupt routine work. The same preferences for personnel and gear apply as at outposts. NPCs use a shielded crate or a deconstructor.
+- Cleaning up a rod on the floor has high priority and can interrupt routine work. Crew first try to load a rod with usable fuel into an accessible reactor that has a free slot and would contain its radiation. Spent rods already inside stay in place. A spent rod from the floor goes to a shielded crate or deconstructor, as does a fueled rod when no suitable reactor is available.
 - Idle NPCs generally avoid choosing the reactor room as a place to wander or wait. They can still pass through, enter on assignment, or remain there when a scenario requires it. This keeps the room clearer for reactor maintenance.
 
 ## Cleanup and firefighting
@@ -39,9 +41,9 @@ If the tongs reject a rod or lose it in transit, the NPC tries picking the rod u
 
 NPCs remove protection the addon equipped after the hazard is resolved and they have been safe for five seconds. They return it to an accessible cabinet in the current compartment or set it down for someone else to use. Clothing they equipped on their own stays under vanilla control.
 
-NPCs look for a shielded crate with room first, then an available deconstructor. At an outpost, the last resort is to release the rod through the outer hatch of a suitable airlock. The NPC chooses the disposal method before picking up the rod. For airlock disposal, they try to get a reinforced hazmat suit and can switch from a standard suit before carrying the rod. They can still release it from inside the airlock without a suit. If no disposal method is available, the rod stays in the game and NPCs continue treating it as a hazard.
+When a rod cannot go into a reactor, NPCs look for a shielded crate with room, then an available deconstructor. At an outpost, the last resort is to release the rod through the outer hatch of a suitable airlock. The NPC chooses the disposal method before picking up the rod. For airlock disposal, they try to get a reinforced hazmat suit and can switch from a standard suit before carrying the rod. They can still release it from inside the airlock without a suit. If no disposal method is available, the rod stays in the game and NPCs continue treating it as a hazard.
 
-When a compartment with a rod catches fire, firefighting takes precedence over cleanup. An engineer who already has protection or can get a suit gets first priority. That lets the engineer keep the protection for cleanup after the fire. Another suitable NPC can take the firefighting task. Unprotected NPCs hold back from automatically joining while the assigned firefighter is putting on a suit or a protected NPC is actively fighting the fire. Vanilla firefighting resumes if suitable protection cannot be obtained or the protected firefighter stops. Explicit firefighting orders remain in effect.
+When a compartment with a rod catches fire, firefighting takes precedence over cleanup. An engineer who already has protection or can get a suit gets first priority. That lets the engineer keep the protection for cleanup after the fire. Dead, incapacitated, arrested, or immobilized NPCs give up cleanup and firefighting assignments so another eligible NPC can take over. Unprotected NPCs hold back from automatically joining while the assigned firefighter is putting on a suit or a protected NPC is actively fighting the fire. Vanilla firefighting resumes when no protected responder can take over. Explicit firefighting orders remain in effect.
 
 ## Deferred ideas
 

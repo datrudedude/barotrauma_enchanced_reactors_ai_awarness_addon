@@ -69,12 +69,12 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
     private void AssignCleanups(ExposedRod[] hazards, ILookup<Hull?, ExposedRod> byRoom, double now)
     {
         bool HasOtherCarrier(Character npc, Hull? room) =>
-            byRoom[room].Any(source => source.Carrier != null && source.Carrier != npc);
+            byRoom[room].Any(source => ExposedRod.GetCarrier(source.Rod) is { } carrier && carrier != npc);
 
         foreach (var (npc, task) in cleanups.ToArray())
         {
             Item rod = task.Job.Rod;
-            if (task.Abandon || !CanRespond(npc) || npc.HasLostAllHands ||
+            if (task.Abandon || !CanRespond(npc) || !ResponseEligibility.CanWork(npc) || npc.BothHandsDisabled ||
                 npc.CurrentHull?.Submarine != task.Submarine ||
                 (rod.ParentInventory != null && rod.GetRootInventoryOwner() != npc) ||
                 HasOtherCarrier(npc, npc.CurrentHull) ||
@@ -83,7 +83,11 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
             {
                 task.Cancel();
                 cleanups.Remove(npc);
-                retryAt[rod] = now + 3;
+                if (task.Job.Failed || task.Job.ReactorFailed || !ResponseEligibility.CanWork(npc) || npc.BothHandsDisabled)
+                {
+                    retryAt.Remove(rod);
+                }
+                else { retryAt[rod] = now + 3; }
             }
         }
         foreach (Item rod in retryAt.Keys.Where(rod => rod.Removed || retryAt[rod] <= now).ToArray())
@@ -100,7 +104,7 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
                 continue;
             }
             var candidates = Character.CharacterList.Where(npc => npc.CurrentHull?.Submarine == sub &&
-                    CanRespond(npc) && npc.AIController is HumanAIController ai && !npc.BothHandsDisabled &&
+                    CanRespond(npc) && ResponseEligibility.CanWork(npc) && npc.AIController is HumanAIController ai && !npc.BothHandsDisabled &&
                     !cleanups.ContainsKey(npc) &&
                     !HasOtherCarrier(npc, npc.CurrentHull) && !HasOtherCarrier(npc, hazard.Room))
                 .OrderBy(npc => FirefighterPreference.HasFireWork(((HumanAIController)npc.AIController).ObjectiveManager))
@@ -134,7 +138,7 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
         untilUpdate = 0;
     }
 
-    private static bool IsPlayerSubmarine(Submarine sub) =>
+    internal static bool IsPlayerSubmarine(Submarine sub) =>
         !sub.Info.IsOutpost && Submarine.MainSubs.Any(main => main != null && (main == sub || main.IsConnectedTo(sub)));
 
     private static void DiscourageIdlingInReactorRooms()
@@ -163,7 +167,7 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
         }
     }
 
-    private static bool CanRespond(Character npc) =>
+    internal static bool CanRespond(Character npc) =>
         npc.IsBot && !npc.Removed && !npc.IsIncapacitated && !npc.IsHandcuffed &&
         npc.CurrentHull?.Submarine is { } sub && npc.IsOnFriendlyTeam(sub.TeamID);
 
@@ -215,7 +219,7 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
                     return;
                 }
                 if (Job.Rod.ParentInventory != null && Job.Rod.GetRootInventoryOwner() != character ||
-                    !Job.Continue(now, Move, () => movement = null))
+                    !assignments.Continue(Job, now, Move, () => movement = null))
                 {
                     Cancel();
                     return;

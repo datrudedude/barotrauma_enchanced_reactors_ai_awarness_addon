@@ -98,7 +98,19 @@ internal sealed partial class OutpostScenarios
             ("a repeated Geiger approach does not make the emitter flee itself", RepeatedGeigerApproach),
             ("borrowed protection is returned after a safe interval", ReturnsBorrowedSuit),
             ("radiation refuge rejects flooding, fire and visible hostiles", RefugeRejectsNewHazards),
-            ("idle paths avoid known radiation between safe endpoints", IdlePathAvoidsKnownRadiation)
+            ("idle paths avoid known radiation between safe endpoints", IdlePathAvoidsKnownRadiation),
+            ("rod reports distinguish floor and carried sightings aboard the submarine", () => RodReports(onOutpost: false)),
+            ("outpost floor reports keep the player carrier warning separate", () => RodReports(onOutpost: true)),
+            ("outpost cleanup replaces an unconscious responder and reports only the successful transfer", () => CleanupHandoff(onOutpost: true)),
+            ("submarine cleanup replaces an immobile responder without a false finish report", () => CleanupHandoff(onOutpost: false)),
+            ("outpost firefighting replaces a dead specialist", () => FirefighterHandoff(onOutpost: true)),
+            ("submarine firefighting replaces an arrested specialist", () => FirefighterHandoff(onOutpost: false)),
+            ("reactor cleanup prefers a safe empty reactor", () => ReactorCleanup("empty")),
+            ("reactor cleanup retains spent fuel already in the reactor", () => ReactorCleanup("spent inside")),
+            ("reactor cleanup falls back if the reactor contains fuel", () => ReactorCleanup("fuel inside")),
+            ("reactor cleanup switches destinations when the reactor fills during the job", () => ReactorCleanup("fills during cleanup")),
+            ("reactor cleanup falls back for a spent floor rod", () => ReactorCleanup("spent outside")),
+            ("reactor cleanup falls back if loading the reactor would cause a leak", () => ReactorCleanup("damaged"))
         };
         string? filter = Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER");
         if (!string.IsNullOrEmpty(filter))
@@ -285,7 +297,7 @@ internal sealed partial class OutpostScenarios
         const BindingFlags privateInstance = BindingFlags.NonPublic | BindingFlags.Instance;
         double now = Timing.TotalTimeUnpaused;
         var job = type.GetMethod("TryCreate", privateStatic)!.Invoke(null,
-            new object[] { worker, rod, outpost, new[] { tongs, crate }, Array.CreateInstance(type, 0), now, false });
+            new object[] { worker, rod, outpost, new[] { tongs, crate }, Array.CreateInstance(type, 0), now, false, false });
         Check(job != null, "Could not reserve the test tongs and destination.");
         var advance = type.GetMethod("Continue", privateInstance)!;
         // Isolate pickup and transport from crate placement to control the loss of the grip.
@@ -313,7 +325,7 @@ internal sealed partial class OutpostScenarios
         Check(rod.ParentInventory?.Owner == crate, "The worker did not finish disposal after losing the grip.");
 
         void StepCleanup() => advance.Invoke(job,
-            new object[] { now, (Action<ISpatialEntity>)(_ => { }), (Action)(() => { }) });
+            new object[] { now, (Action<ISpatialEntity>)(_ => { }), (Action)(() => { }), (Action)(() => { }) });
     }
 
     private void WitnessedCarrier()

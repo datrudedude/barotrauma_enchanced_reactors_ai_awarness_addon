@@ -13,11 +13,16 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
 {
     private const double SuitSearchSeconds = 6;
     private readonly Dictionary<Hull, Assignment> dispatched = new();
+    private readonly Dictionary<Hull, (FireScope Scope, HashSet<Character> Responders)> failed = new();
     private readonly Dictionary<(AIObjectiveExtinguishFires Objective, Hull Room), FireScope> deferred = new();
 
     internal void Update(FireScope scope, HashSet<Hull> burningRooms, IEnumerable<Character> eligible)
     {
         var responders = burningRooms.Count == 0 ? Array.Empty<Character>() : eligible.ToArray();
+        foreach (var (room, attempts) in failed.ToArray())
+        {
+            if (attempts.Scope == scope && !burningRooms.Contains(room)) { failed.Remove(room); }
+        }
         foreach (var (room, assignment) in dispatched.ToArray())
         {
             if (assignment.Scope != scope) { continue; }
@@ -26,11 +31,21 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
                 Stop(assignment.Objective);
                 dispatched.Remove(room);
             }
-            else if (!responders.Contains(assignment.Responder) || !CanRespond(assignment.Responder, room) ||
+            else if (!responders.Contains(assignment.Responder) || !CanRespond(assignment.Responder, room))
+            {
+                Stop(assignment.Objective);
+                dispatched.Remove(room);
+            }
+            else if (assignment.Objective.Abandon || assignment.Objective.IsCompleted || assignment.Objective.IsStalled() ||
                 !OutpostEquipment.HasSuit(assignment.Responder) && !assignment.Objective.CanPrepare)
             {
-                // One attempt per fire. If the specialist drops out, the normal objectives are still available.
                 Stop(assignment.Objective);
+                dispatched.Remove(room);
+                if (!failed.TryGetValue(room, out var attempts))
+                {
+                    failed.Add(room, attempts = (scope, new HashSet<Character>()));
+                }
+                attempts.Responders.Add(assignment.Responder);
             }
         }
 
@@ -44,6 +59,7 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
             if (protectedRooms.Contains(room) || dispatched.ContainsKey(room)) { continue; }
             availableSuits ??= Item.ItemList.Where(OutpostEquipment.IsUsableSuit).ToArray();
             var selected = responders.Where(npc => CanRespond(npc, room) &&
+                    failed.GetValueOrDefault(room).Responders?.Contains(npc) != true &&
                     !dispatched.Values.Any(current => current.Responder == npc &&
                         !current.Objective.Abandon && !current.Objective.IsCompleted))
                 .Select(npc => (Npc: npc, Equipped: OutpostEquipment.HasSuit(npc)))
@@ -94,6 +110,10 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
 
     internal void Reset(FireScope? scope = null)
     {
+        foreach (var (room, attempts) in failed.ToArray())
+        {
+            if (scope == null || attempts.Scope == scope) { failed.Remove(room); }
+        }
         foreach (var (room, assignment) in dispatched.ToArray())
         {
             if (scope != null && assignment.Scope != scope) { continue; }
@@ -174,7 +194,7 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
     }
 
     private static bool CanRespond(Character npc, Hull room) =>
-        npc.CurrentHull?.Submarine == room.Submarine &&
+        ResponseEligibility.CanWork(npc) && npc.CurrentHull?.Submarine == room.Submarine &&
         npc.HasBothHands &&
         npc.AIController is HumanAIController ai && !ai.UnreachableHulls.Contains(room) &&
         AIObjectiveExtinguishFires.IsValidTarget(room, npc);
@@ -187,6 +207,8 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
     {
         private readonly double preparationDeadline = Timing.TotalTimeUnpaused + SuitSearchSeconds;
         private AIObjectiveGoTo? getSuit;
+        private AIObjectiveGoTo? lastTravel;
+        private MovementProgress progress = new();
         internal Hull Room { get; } = room;
         internal Item? Suit { get; } = suit;
         internal bool CanPrepare => Suit is { Removed: false } && Timing.TotalTimeUnpaused < preparationDeadline &&
@@ -194,6 +216,19 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
         internal bool IsPreparing => !Abandon && !IsCompleted && CanPrepare &&
             !OutpostEquipment.HasSuit(character) && objectiveManager.CurrentObjective == this;
         public override Identifier Identifier { get; set; } = "enhancedreactorai.preferredfirefighter".ToIdentifier();
+
+        internal bool IsStalled()
+        {
+            var travel = getSuit ?? CurrentSubObjective as AIObjectiveGoTo;
+            if (lastTravel != travel)
+            {
+                lastTravel = travel;
+                progress = new MovementProgress();
+            }
+            if (travel is not { IsCompleted: false }) { return false; }
+            bool active = objectiveManager.CurrentObjective == this;
+            return progress.IsStalled(character, travel.Target, active, Timing.TotalTimeUnpaused) || active && travel.Abandon;
+        }
 
         protected override float GetPriority()
         {

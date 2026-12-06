@@ -66,8 +66,9 @@ internal sealed class OutpostOceanDisposal(Gap exit, Hull airlock, WayPoint appr
         return sign == 0 ? null : position + (gap.IsHorizontal ? Vector2.UnitX : Vector2.UnitY) * sign * ReleaseOffset;
     }
 
-    internal bool Continue(Character npc, Item rod, Action<ISpatialEntity> move, Action stop)
+    internal bool Continue(Character npc, Item rod, Action<ISpatialEntity> move, Action stop, out bool released)
     {
+        released = false;
         if (npc.CurrentHull != Airlock || Vector2.DistanceSquared(npc.WorldPosition, exit.WorldPosition) >
             ThrowDistance * ThrowDistance)
         {
@@ -102,6 +103,7 @@ internal sealed class OutpostOceanDisposal(Gap exit, Hull airlock, WayPoint appr
             findNewHull: false);
         rod.UpdateTransform();
         if (rod.body is { } body) { body.LinearVelocity = Vector2.Normalize(release - exit.WorldPosition) * 1.5f; }
+        released = true;
         return false;
     }
 

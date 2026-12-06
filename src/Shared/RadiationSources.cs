@@ -49,10 +49,9 @@ internal static class RadiationSources
                     item.GetRootInventoryOwner() is Character corpse ? corpse : item;
                 yield return new Source(emitter, range);
             }
-            else if (item.ConditionPercentage < 75 && !item.HasTag(ExtraShielding) && item.GetComponent<Reactor>() != null &&
+            else if (item.ConditionPercentage < 75 && item.GetComponent<Reactor>() != null &&
                 item.OwnInventory is { } inventory && inventory.AllItems.Any(rod =>
-                    ExposedRod.IsActive(rod) && (item.ConditionPercentage < 50 ||
-                        rod.Prefab.Identifier.Value is "fulguriumfuelrod_er" or "fulguriumfuelrodvolatile_er")))
+                    ExposedRod.IsActive(rod) && ReactorCanLeak(item, rod)))
             {
                 yield return new Source(item, 1000);
             }
@@ -65,6 +64,10 @@ internal static class RadiationSources
             }
         }
     }
+
+    internal static bool ReactorCanLeak(Item reactor, Item rod) => reactor.ConditionPercentage < 75 &&
+        !reactor.HasTag(ExtraShielding) && (reactor.ConditionPercentage < 50 ||
+            rod.Prefab.Identifier.Value is "fulguriumfuelrod_er" or "fulguriumfuelrodvolatile_er");
 
     internal static bool IsContaminatedEmitter(Character character) => !character.Removed && !character.IsDead &&
         character.CharacterHealth.GetAfflictionStrengthByIdentifier(Contaminated) >= 30;

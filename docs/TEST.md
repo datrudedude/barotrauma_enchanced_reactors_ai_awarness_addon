@@ -42,13 +42,15 @@ Close Barotrauma and run `powershell -NoProfile -ExecutionPolicy Bypass -File sc
 
 Use `erai_test start rod-floor none no-npcs` aboard Dugong to test the existing engineer with the supplies already on board. After `reset`, run `erai_test start rod-floor none spawn-npcs` to compare with the scenario engineer.
 
+Use `rod-carry` on Dugong and `rod-floor` at both locations to verify chat reports. A witness should report a floor rod once, and a successful pickup and disposal should produce the responder's start and finish reports. Check submarine reception with and without a matching headset.
+
 Use the main menu to switch test locations. If a native character has despawned or the original compartment has become unsafe, reload the test round. Restore the Release build with `scripts/Build-Mod.ps1 -Install` when returning to regular play.
 
 For a reset or movement issue, capture the full console message and stack. The Debug client labels addon update failures and includes the step that failed during a scene reset. Record which scene was active, the compartment, and whether another mod also reproduces the message during normal play.
 
 ## Coverage
 
-`OutpostScenarios.Run` lists all **49 scenarios** by name. Set `ENHANCED_REACTOR_SCENARIO_FILTER` to run matching scenarios during local debugging. The table summarizes what the suite checks.
+`OutpostScenarios.Run` lists all **61 scenarios** by name. Set `ENHANCED_REACTOR_SCENARIO_FILTER` to run matching scenarios during local debugging. The table summarizes what the suite checks.
 
 | Group | Behavior under test |
 | --- | --- |
@@ -60,6 +62,8 @@ For a reset or movement issue, capture the full console message and stack. The D
 | Borrowed protection | An active rod and the five-second safe interval keep an equipped suit in place. The NPC then returns it to the original reachable cabinet or drops it if storage is unavailable. The addon leaves independently equipped suits alone. |
 | Outpost supplies | The scenario clears existing supplies from a generated outpost. The plugin adds one suit, one set of tongs, and one crate. The suit has oxygen, the items end up in suitable locations, and further updates leave the stock unchanged. |
 | Shielding and cleanup | A closed crate triggers neither a penalty nor an arrest. An unattended, radioactive spent rod is cleaned up with full gear, with tongs only, or without either item. Cleanup continues by hand if the reserved tongs become full or release the rod during transport. A full crate remains untouched, and the deconstructor processes the rod. |
+| Reactor cleanup | The scenarios check the destination reserved before pickup. A safe reactor with a compatible free slot takes priority and existing spent rods keep their slots. Existing usable fuel, damage that would cause a leak, or a spent rod on the floor selects the crate. If the reactor becomes occupied after selection, the old job releases it and the replacement job reserves the crate. |
+| Rod reports and handoffs | Floor and carried sightings are deduplicated and the outpost warning remains separate. A replacement takes over cleanup after loss of consciousness or paralysis, and only the successful worker reports completion. Preferred firefighting passes to a backup after death or arrest and releases the assignment if nobody can take over. |
 | Witnesses and reputation | Carrying a rod in sight of residents and then dropping it leads to a single incident penalty and an arrest objective. The scenarios also check deaths from rod exposure, deaths from other damage, deaths without an identified carrier, the vanilla reputation cap, and reactor leaks that start before or after an attributable dose. |
 | Submarines and priorities | Crew members and mechanics react to rods carried by hand or with tongs, as well as rods in an open crate. An NPC can move to a neighboring compartment, and shielding ends avoidance. Floor cleanup interrupts routine work, uses available gear, and allows previous work to resume. Firefighting takes priority over both avoidance and cleanup. |
 | Reactor room | Idle NPCs avoid selecting the reactor room as a place to stay. Explicit objectives and scripted `StayInHull` behavior remain available. |
@@ -69,7 +73,7 @@ For a reset or movement issue, capture the full console message and stack. The D
 
 ## Reading the results
 
-- A successful full run prints `PASS` for each scenario and ends with `Outpost scenarios: 49/49 passed.` A failure returns a nonzero exit code so the CI check fails.
+- A successful full run prints `PASS` for each scenario and ends with `Outpost scenarios: 61/61 passed.` A failure returns a nonzero exit code so the CI check fails.
 - If the run fails before the first `PASS`, check the resolved paths, the game version, the dependency manifest, and the `Enabled packages` line. When package loading fails, the runner reports available manifest errors and plugin messages.
 - If a scenario fails, start with the `FAIL` line. The following output includes NPC compartments, coordinates, current objectives, condition, and inventory, as well as item owners and shielding. Compare this information with the setup in the scenario. Run it again if the game simulation may have affected the setup.
 - Add checks to the group whose behavior changes. When changing scenario setup, keep the assertion about the observable result. Update the table when coverage changes.
