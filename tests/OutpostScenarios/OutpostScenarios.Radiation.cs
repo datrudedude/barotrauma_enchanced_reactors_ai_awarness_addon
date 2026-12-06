@@ -512,11 +512,11 @@ internal sealed partial class OutpostScenarios
         }
     }
 
-    private Item CarryCounter(Character character)
+    private Item CarryCounter(Character character, bool active = true)
     {
         var counter = SpawnItem(GeigerId, 0, character.CurrentHull);
         Check(character.Inventory.TryPutItem(counter, character, new[] { InvSlotType.Any }), "Could not equip a counter.");
-        SetCounter(counter, true);
+        SetCounter(counter, active);
         return counter;
     }
 

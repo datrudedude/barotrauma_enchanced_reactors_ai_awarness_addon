@@ -25,6 +25,7 @@ internal sealed class IndirectRadiationResponse
     private readonly Dictionary<ThreatKey, Threat> threats = new();
     private readonly Dictionary<Character, Listener> listeners = new();
     private readonly Dictionary<Item, double> nextMeasurement = new();
+    private readonly Dictionary<Item, double> lastAudible = new();
     private readonly Dictionary<Item, CounterHistory> counterHistory = new();
     private RadiationSources.Source[] candidates = Array.Empty<RadiationSources.Source>();
     private GeigerReadings? readings;
@@ -36,6 +37,19 @@ internal sealed class IndirectRadiationResponse
     internal int RefugeSearches { get; private set; }
     internal int Announcements { get; private set; }
     internal int AllClears { get; private set; }
+    internal bool SupportsCounters => readings?.Available == true;
+
+    internal bool IsCounterActive(Character npc, Item counter) => readings?.Carriers.GetValueOrDefault(counter) == npc;
+
+    internal bool WasCounterQuiet(Character npc, Item counter, double since) => IsCounterActive(npc, counter) &&
+        lastAudible.GetValueOrDefault(counter, double.NegativeInfinity) < since;
+
+    internal bool HasKnownSourceNearby(Character npc, Hull room) => listeners.TryGetValue(npc, out var listener) &&
+        listener.Scope == Scope(room) && listener.Known.Values.Any(known => !known.ClearedLocation &&
+            known.LastSeen.Level >= RadiationLevel.Medium && (known.Place.Room == room ||
+                known.Threat.Key.Entity is { Removed: false } entity && CurrentPlace(entity) is { } actual &&
+                Scope(actual.Room) == listener.Scope && Vector2.DistanceSquared(npc.WorldPosition, actual.WorldPosition) <= 250 * 250 &&
+                CanObserve(npc, entity)));
 
     internal IndirectRadiationResponse(ThreatEvents events, RadiationThreats sources, ThreatAvoidance avoidance)
     {
@@ -69,6 +83,8 @@ internal sealed class IndirectRadiationResponse
         if (readings.Carriers.Count == 0 && threats.Count == 0 && listeners.Count == 0) { return; }
         foreach (var (counter, carrier) in readings.Carriers)
         {
+            var level = readings.LevelAt(carrier);
+            if (level > RadiationLevel.Quiet) { lastAudible[counter] = now; }
             if (counterHistory.TryGetValue(counter, out var history) && history.Emitter is { } emitter &&
                 RadiationSources.IsContaminatedEmitter(emitter) &&
                 NearbyEmitter(emitter, carrier, RadiationSources.ContaminatedCharacterRange) && CurrentPlace(emitter) is { } near)
@@ -76,7 +92,7 @@ internal sealed class IndirectRadiationResponse
                 history.LastNearAt = now;
                 history.LastNearPlace = near;
             }
-            if (readings.LevelAt(carrier) < RadiationLevel.Medium)
+            if (level < RadiationLevel.Medium)
             {
                 nextMeasurement.Remove(counter);
                 continue;
@@ -91,6 +107,10 @@ internal sealed class IndirectRadiationResponse
         foreach (var counter in nextMeasurement.Keys.Where(counter => !readings.Carriers.ContainsKey(counter)).ToArray())
         {
             nextMeasurement.Remove(counter);
+        }
+        foreach (var counter in lastAudible.Keys.Where(counter => !readings.Carriers.ContainsKey(counter)).ToArray())
+        {
+            lastAudible.Remove(counter);
         }
         foreach (var threat in threats.Values.ToArray()) { CheckSilence(threat, now); }
         foreach (var (npc, listener) in listeners.ToArray())
@@ -126,6 +146,7 @@ internal sealed class IndirectRadiationResponse
         listeners.Clear();
         threats.Clear();
         nextMeasurement.Clear();
+        lastAudible.Clear();
         counterHistory.Clear();
         candidates = Array.Empty<RadiationSources.Source>();
         nextSourceScan = 0;
