@@ -1,4 +1,4 @@
-# Enhanced Reactors — AI Awareness Addon
+# Enhanced Reactors — NPC Awareness Addon
 
 A C# addon for Barotrauma that makes NPCs respond to radiation hazards from Enhanced Reactors.
 
