@@ -1,8 +1,20 @@
+function Get-SteamCmdPath([string] $SteamDirectory) {
+    $name = if ($IsLinux) { 'steamcmd.sh' } else { 'steamcmd.exe' }
+    Join-Path $SteamDirectory $name
+}
+
 function Initialize-SteamCmd([string] $SteamDirectory) {
-    $executable = Join-Path $SteamDirectory 'steamcmd.exe'
+    $executable = Get-SteamCmdPath $SteamDirectory
     if (Test-Path -LiteralPath $executable -PathType Leaf) { return }
 
     New-Item -ItemType Directory -Path $SteamDirectory -Force | Out-Null
+    if ($IsLinux) {
+        $archive = Join-Path $SteamDirectory 'steamcmd.tar.gz'
+        Invoke-WebRequest 'https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz' -OutFile $archive -TimeoutSec 60
+        tar -xzf $archive -C $SteamDirectory
+        if ($LASTEXITCODE -ne 0) { throw 'Could not extract SteamCMD.' }
+        return
+    }
     $zip = Join-Path $SteamDirectory 'steamcmd.zip'
     Invoke-WebRequest 'https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip' -OutFile $zip -TimeoutSec 60
     Expand-Archive -LiteralPath $zip -DestinationPath $SteamDirectory -Force
@@ -36,7 +48,7 @@ function Get-SteamWorkshopRevision([UInt64] $ItemId) {
 }
 
 function Get-InstalledWorkshopRevision([string] $SteamDirectory, [UInt64] $ItemId) {
-    $path = Join-Path $SteamDirectory 'steamapps/workshop/appworkshop_602960.acf'
+    $path = Join-Path (Get-SteamWorkshopInstallDir $SteamDirectory) 'steamapps/workshop/appworkshop_602960.acf'
     if (Test-Path -LiteralPath $path -PathType Leaf) {
         $manifest = Get-Content -LiteralPath $path -Raw
         $installed = [regex]::Match($manifest, '"WorkshopItemsInstalled"\s*\{((?:[^{}]|\{[^{}]*\})*)\}')
@@ -45,16 +57,28 @@ function Get-InstalledWorkshopRevision([string] $SteamDirectory, [UInt64] $ItemI
     }
 }
 
+function Get-SteamWorkshopInstallDir([string] $SteamDirectory) {
+    if ($IsLinux) { return (Join-Path $SteamDirectory 'workshop-download') }
+    return $SteamDirectory
+}
+
 function Receive-SteamWorkshopItem([string] $SteamDirectory, [UInt64] $ItemId) {
     Initialize-SteamCmd $SteamDirectory
-    $steam = Join-Path $SteamDirectory 'steamcmd.exe'
+    $steam = Get-SteamCmdPath $SteamDirectory
+    $installDir = Get-SteamWorkshopInstallDir $SteamDirectory
+    $installArguments = @()
+    if ($IsLinux) {
+        # Without an install directory Linux SteamCMD uses ~/Steam instead.
+        New-Item -ItemType Directory -Path $installDir -Force | Out-Null
+        $installArguments = @('+force_install_dir', $installDir)
+    }
     Push-Location -LiteralPath $SteamDirectory
     try {
-        $output = & $steam '+@ShutdownOnFailedCommand' 1 '+@NoPromptForPassword' 1 '+login' anonymous '+workshop_download_item' 602960 $ItemId '+quit'
+        $output = & $steam '+@ShutdownOnFailedCommand' 1 '+@NoPromptForPassword' 1 @installArguments '+login' anonymous '+workshop_download_item' 602960 $ItemId '+quit'
         $exitCode = $LASTEXITCODE
         $output | Write-Host
         # A fresh SteamCMD can report 7 after updating itself and completing the download.
-        $confirmed = $output -match ('^Success\. Downloaded item ' + $ItemId + ' to ')
+        $confirmed = ($output -replace '\x1b\[[0-9;]*m') -match ('^Success\. Downloaded item ' + $ItemId + ' to ')
         if (!$confirmed -or ($exitCode -ne 0 -and $exitCode -ne 7)) {
             throw "SteamCMD did not download Workshop item $ItemId (exit code $exitCode)."
         }
@@ -62,7 +86,7 @@ function Receive-SteamWorkshopItem([string] $SteamDirectory, [UInt64] $ItemId) {
         Pop-Location
     }
 
-    $package = Join-Path $SteamDirectory "steamapps/workshop/content/602960/$ItemId"
+    $package = Join-Path $installDir "steamapps/workshop/content/602960/$ItemId"
     if (!(Test-Path -LiteralPath (Join-Path $package 'filelist.xml') -PathType Leaf)) {
         throw "Workshop item $ItemId did not contain filelist.xml."
     }

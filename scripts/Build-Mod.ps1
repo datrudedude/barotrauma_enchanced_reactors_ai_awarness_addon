@@ -3,50 +3,68 @@ param(
     [ValidateSet('Debug', 'Release')]
     [string] $Configuration = 'Release',
     [switch] $Install,
-    [string] $LocalModsDir
+    [string] $LocalModsDir,
+    [string] $GameDir,
+    [string] $LinuxGameDir
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'Get-ModPath.ps1')
+if (-not $GameDir) {
+    $GameDir = Get-ModPath -EnvironmentVariable BAROTRAUMA_DIR -PropertyName BarotraumaDir
+}
+if (-not $GameDir) { throw 'Set BarotraumaDir in Directory.Build.local.props, set BAROTRAUMA_DIR or pass -GameDir.' }
+$builds = [ordered]@{ Windows = (Resolve-Path -LiteralPath $GameDir).ProviderPath }
+if ($LinuxGameDir) {
+    $builds['Linux'] = (Resolve-Path -LiteralPath $LinuxGameDir).ProviderPath
+}
+
 $packageName = 'EnhancedReactorAIMod'
-$artifactDir = Join-Path $repoRoot "artifacts\$Configuration"
+$artifactDir = Join-Path $repoRoot "artifacts/$Configuration"
 $packageDir = Join-Path $artifactDir $packageName
 
 if ($Install) {
-    . (Join-Path $PSScriptRoot 'Get-ModPath.ps1')
     if (-not $LocalModsDir) {
         $LocalModsDir = Get-ModPath -EnvironmentVariable LOCAL_MODS_DIR -PropertyName LocalModsDir
     }
     if (-not $LocalModsDir) {
-        $gameDir = Get-ModPath -EnvironmentVariable BAROTRAUMA_DIR -PropertyName BarotraumaDir
-        if (-not $gameDir) { throw 'Set BarotraumaDir in Directory.Build.local.props or set BAROTRAUMA_DIR.' }
-        $LocalModsDir = Join-Path $gameDir 'LocalMods'
+        $LocalModsDir = Join-Path $GameDir 'LocalMods'
     }
     if (-not (Test-Path -LiteralPath $LocalModsDir -PathType Container)) {
         throw "LocalMods directory not found: $LocalModsDir. Pass -LocalModsDir with the correct path."
     }
 }
 
-dotnet build (Join-Path $repoRoot 'EnhancedReactorAI.sln') --configuration $Configuration
-if ($LASTEXITCODE -ne 0) {
-    throw "dotnet build failed (exit code $LASTEXITCODE)."
+foreach ($build in $builds.GetEnumerator()) {
+    dotnet build (Join-Path $repoRoot 'EnhancedReactorAI.sln') --configuration $Configuration "-p:BarotraumaPlatform=$($build.Key)" "-p:BarotraumaDir=$($build.Value)"
+    if ($LASTEXITCODE -ne 0) {
+        throw "$($build.Key) build failed (exit code $LASTEXITCODE)."
+    }
 }
 
 # Assemble a fresh package, so removed mod content does not survive a rebuild.
 $stagingDir = Join-Path $artifactDir ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
 try {
-    Copy-Item -Path (Join-Path $repoRoot 'mod\*') -Destination $stagingDir -Recurse
-    foreach ($target in 'Client', 'Server') {
-        $assembly = "EnhancedReactorAI.$target"
-        $outputDir = Join-Path $repoRoot "src\$target\bin\$Configuration\net8.0"
-        $destination = Join-Path $stagingDir "Windows\$target"
+    Copy-Item -Path (Join-Path $repoRoot 'mod/*') -Destination $stagingDir -Recurse
+    $pluginInfoPath = Join-Path $stagingDir 'PluginInfo.xml'
+    $pluginInfo = [xml](Get-Content -LiteralPath $pluginInfoPath -Raw -Encoding UTF8)
+    foreach ($entry in $pluginInfo.SelectNodes('/PluginInfo/MainAssemblyInfo')) {
+        if ($entry.platforms -notin $builds.Keys) {
+            [void]$entry.ParentNode.RemoveChild($entry)
+            continue
+        }
+        $assembly = "EnhancedReactorAI.$($entry.targets)"
+        $outputDir = Join-Path $repoRoot "src/$($entry.targets)/bin/$($entry.platforms)/$Configuration/net8.0"
+        $destination = Join-Path $stagingDir "$($entry.platforms)/$($entry.targets)"
         New-Item -ItemType Directory -Path $destination | Out-Null
         Copy-Item -LiteralPath (Join-Path $outputDir "$assembly.dll") -Destination $destination
         if ($Configuration -eq 'Debug') {
             Copy-Item -LiteralPath (Join-Path $outputDir "$assembly.pdb") -Destination $destination
         }
     }
+    if ($builds.Count -eq 1) { $pluginInfo.Save($pluginInfoPath) }
 
     if (Test-Path -LiteralPath $packageDir) {
         $resolvedArtifactDir = (Resolve-Path -LiteralPath $artifactDir).ProviderPath

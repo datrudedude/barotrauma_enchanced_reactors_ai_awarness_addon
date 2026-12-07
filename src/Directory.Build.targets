@@ -5,15 +5,17 @@
   </PropertyGroup>
   <ItemGroup>
     <AssemblyMetadata Include="GameVersion" Value="1.15.34.1" />
-    <Compile Include="$(MSBuildThisFileDirectory)Shared\**\*.cs" Link="Shared\%(RecursiveDir)%(Filename)%(Extension)" />
-    <BarotraumaReference Include="$(BarotraumaDir)\$(BarotraumaAssembly).dll" />
-    <BarotraumaReference Include="$(BarotraumaDir)\BarotraumaCore.dll" />
-    <BarotraumaReference Include="$(BarotraumaDir)\XNATypes.dll" />
+    <Compile Include="$(MSBuildThisFileDirectory)Shared/**/*.cs" Link="Shared/%(RecursiveDir)%(Filename)%(Extension)" />
+    <BarotraumaReference Include="$(BarotraumaDir)/$(BarotraumaAssembly).dll" />
+    <BarotraumaReference Include="$(BarotraumaDir)/BarotraumaCore.dll" />
+    <BarotraumaReference Include="$(BarotraumaDir)/XNATypes.dll" />
     <Reference Include="@(BarotraumaReference)" Private="false" />
   </ItemGroup>
 
   <Target Name="ValidateBarotraumaReferences" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(BarotraumaPlatform)' != 'Windows' and '$(BarotraumaPlatform)' != 'Linux'"
+           Text="Set BarotraumaPlatform to Windows or Linux, or build on a supported host." />
     <Error Condition="!Exists('%(BarotraumaReference.Identity)')"
-           Text="Missing Barotrauma assembly: %(BarotraumaReference.Identity). Set BarotraumaDir in Directory.Build.local.props or set BAROTRAUMA_DIR to the Windows game installation." />
+           Text="Missing Barotrauma assembly: %(BarotraumaReference.Identity). Set BarotraumaDir in Directory.Build.local.props or BAROTRAUMA_DIR to the $(BarotraumaPlatform) game installation." />
   </Target>
 </Project>

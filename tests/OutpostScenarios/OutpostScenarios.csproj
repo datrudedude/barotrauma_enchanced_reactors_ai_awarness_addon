@@ -8,8 +8,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
-    <Reference Include="DedicatedServer" HintPath="$(BarotraumaDir)\DedicatedServer.dll" Private="false" />
-    <Reference Include="BarotraumaCore" HintPath="$(BarotraumaDir)\BarotraumaCore.dll" Private="false" />
-    <Reference Include="XNATypes" HintPath="$(BarotraumaDir)\XNATypes.dll" Private="false" />
+    <Reference Include="DedicatedServer" HintPath="$(BarotraumaDir)/DedicatedServer.dll" Private="false" />
+    <Reference Include="BarotraumaCore" HintPath="$(BarotraumaDir)/BarotraumaCore.dll" Private="false" />
+    <Reference Include="XNATypes" HintPath="$(BarotraumaDir)/XNATypes.dll" Private="false" />
   </ItemGroup>
 </Project>

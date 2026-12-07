@@ -2,7 +2,7 @@
 
 A C# addon for Barotrauma that makes NPCs respond to radiation hazards from Enhanced Reactors.
 
-English is the primary language for project documentation. The addon currently supports Windows only.
+English is the primary language for project documentation. Keep the Windows and Linux development workflows and package targets working.
 
 - [README.md](README.md) introduces the repository and covers setup and commands. Update it when the project workflow changes.
 - [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) explains the code structure and technical decisions. Consult it before changing the code and update it when the implementation or its constraints change.

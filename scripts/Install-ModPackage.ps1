@@ -51,7 +51,9 @@ $packageFiles = @(Get-ChildItem -LiteralPath $package -File -Recurse)
 if ($WorkshopRelease -and (Test-Path -LiteralPath $installDir -PathType Container)) {
     $allowed = @($packageFiles | ForEach-Object { $_.FullName.Substring($package.Length + 1) })
     $previewFiles = 'preview.png', 'preview.jpg', 'preview.jpeg'
-    $generatedSymbols = 'Windows\Client\EnhancedReactorAI.Client.pdb', 'Windows\Server\EnhancedReactorAI.Server.pdb'
+    $generatedSymbols = foreach ($platform in 'Windows', 'Linux') {
+        foreach ($target in 'Client', 'Server') { "$platform\$target\EnhancedReactorAI.$target.pdb" }
+    }
     $installedFiles = @(Get-ChildItem -LiteralPath $installDir -File -Recurse -Force)
     $extra = @($installedFiles | ForEach-Object { $_.FullName.Substring($installDir.Length + 1) } |
         Where-Object { $_ -notin $allowed -and $_ -notin $previewFiles -and $_ -notin $generatedSymbols })

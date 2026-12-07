@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
@@ -9,10 +10,17 @@ internal static class Program
     {
         if (args.Length != 1 || !File.Exists(".reactor-ai-test"))
         {
-            Console.Error.WriteLine("Run this executable through Test-Mod.ps1 in its isolated test directory.");
+            Console.Error.WriteLine("Run this executable through Test-Mod.ps1 or test-mod.sh in its isolated test directory.");
             return 1;
         }
         string game = Path.GetFullPath(args[0]);
+        string? gameVersion = FileVersionInfo.GetVersionInfo(Path.Combine(game, "DedicatedServer.dll")).FileVersion;
+        string expectedVersion = typeof(Program).Assembly.GetName().Version!.ToString();
+        if (gameVersion != expectedVersion)
+        {
+            Console.Error.WriteLine($"Barotrauma version {gameVersion} does not match the scenario runner ({expectedVersion}).");
+            return 1;
+        }
         AssemblyLoadContext.Default.Resolving += (_, name) =>
         {
             string path = Path.Combine(game, name.Name + ".dll");

@@ -33,9 +33,12 @@ jobs:
             tar -xz -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
 
-  server-checks:
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
-    runs-on: windows-2025
+  server-platform-checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
       run:
@@ -43,7 +46,7 @@ jobs:
     env:
       EnableNETAnalyzers: 'true'
       TreatWarningsAsErrors: 'true'
-      INCLUDE_WORKSHOP: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
+      INCLUDE_WORKSHOP: ${{ github.event_name != 'push' || github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -55,6 +58,12 @@ jobs:
           dotnet-version: |
             8.0.x
             10.0.x
+      - name: Install Linux SteamCMD dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes lib32gcc-s1
       - name: Resolve public Steam dependency revisions
         id: revisions
         run: ./scripts/Get-CiSteamDependencies.ps1 -ResolveCacheKeys -DedicatedServer -IncludeWorkshop:($env:INCLUDE_WORKSHOP -eq 'true')
@@ -82,8 +91,12 @@ jobs:
         if: env.INCLUDE_WORKSHOP != 'true'
         run: dotnet build src/Server/EnhancedReactorAI.Server.csproj --configuration Release
       - name: Build the server DLL and run scenarios
-        if: env.INCLUDE_WORKSHOP == 'true'
+        if: env.INCLUDE_WORKSHOP == 'true' && runner.os == 'Windows'
         run: ./scripts/Test-Mod.ps1 -ServerOnly
+      - name: Build the server DLL and run Linux scenarios
+        if: env.INCLUDE_WORKSHOP == 'true' && runner.os == 'Linux'
+        shell: bash
+        run: bash scripts/test-mod.sh --server-only
       - name: Cache Dedicated Server from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.server-cache.outputs.cache-hit != 'true' && steps.dependencies.outputs.server_cache_ready == 'true'
         uses: actions/cache/save@v6
@@ -97,9 +110,19 @@ jobs:
           path: ${{ runner.temp }}/enhanced-reactors
           key: ${{ steps.workshop-cache.outputs.cache-primary-key }}
 
+  server-checks:
+    needs: server-platform-checks
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require both server platforms to pass
+        env:
+          RESULT: ${{ needs.server-platform-checks.result }}
+        run: test "$RESULT" = success
+
   prepare-release:
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
-    needs: lint-workflow
+    needs: [lint-workflow, server-checks]
     runs-on: windows-2025
     timeout-minutes: 40
     environment: workshop
@@ -143,7 +166,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/enhanced-reactors
           key: enhanced-reactors-v1-${{ runner.os }}-${{ steps.revisions.outputs.workshop_revision }}
-      - name: Prepare Barotrauma and Enhanced Reactors
+      - name: Prepare Windows and Linux Barotrauma and Enhanced Reactors
         env:
           STEAM_USERNAME: ${{ secrets.STEAM_USERNAME }}
           STEAM_CONFIG_VDF: ${{ secrets.STEAM_CONFIG_VDF }}
@@ -158,6 +181,7 @@ jobs:
           New-Item -ItemType Directory -Path $staging | Out-Null
           $parameters = @{
             GameDir = $env:BAROTRAUMA_DIR
+            LinuxGameDir = $env:BAROTRAUMA_LINUX_DIR
             EnhancedReactorsDir = $env:ENHANCED_REACTORS_DIR
             LocalModsDir = $staging
           }
