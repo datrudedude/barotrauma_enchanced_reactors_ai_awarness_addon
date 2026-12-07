@@ -12,8 +12,12 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: Published GitHub Release tag (required to update Steam Workshop)
+        description: Published GitHub Release tag (required for either upload)
         type: string
+      attach_release_asset:
+        description: Attach the built ZIP to GitHub (also done when publish is enabled)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -142,6 +146,7 @@ jobs:
     env:
       WORKSHOP_ID: ${{ vars.STEAM_WORKSHOP_ID }}
       PUBLISH: ${{ inputs.publish }}
+      ATTACH_RELEASE_ASSET: ${{ inputs.attach_release_asset }}
       RELEASE_TAG: ${{ inputs.release_tag }}
     steps:
       - uses: actions/checkout@v7
@@ -210,13 +215,41 @@ jobs:
     steps:
       - run: echo 'Approved publishing a version-only change.'
 
+  attach-github-release:
+    if: inputs.publish || inputs.attach_release_asset
+    needs: prepare-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    concurrency:
+      group: github-release-asset-${{ inputs.release_tag }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.prepare-release.outputs.artifact_id }}
+          path: ${{ runner.temp }}/workshop-package
+      - name: Attach the verified Windows and Linux mod to GitHub
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          EXPECTED_PACKAGE_HASH: ${{ needs.prepare-release.outputs.package_hash }}
+          WORKSHOP_PACKAGE: ${{ runner.temp }}/workshop-package
+        run: ./scripts/Attach-GitHubRelease.ps1
+
   publish-release:
     if: >-
       !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish &&
-      needs.prepare-release.result == 'success' &&
+      needs.prepare-release.result == 'success' && needs.attach-github-release.result == 'success' &&
       ((needs.prepare-release.outputs.version_only == 'false' && needs.approve-version-only.result == 'skipped') ||
       (needs.prepare-release.outputs.version_only == 'true' && needs.approve-version-only.result == 'success'))
-    needs: [prepare-release, approve-version-only]
+    needs: [prepare-release, approve-version-only, attach-github-release]
     runs-on: windows-2025
     timeout-minutes: 15
     environment: workshop

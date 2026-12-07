@@ -16,18 +16,21 @@ if ($Phase -eq 'Publish' -and
 }
 
 [UInt64] $itemId = 0
-if ($env:RELEASE_TAG -or $env:PUBLISH -eq 'true') {
+if (!$env:RELEASE_TAG -and ($env:PUBLISH -eq 'true' -or $env:ATTACH_RELEASE_ASSET -eq 'true')) {
+    throw 'Select a GitHub Release tag when enabling either upload.'
+}
+if ($env:RELEASE_TAG) {
     if ($env:WORKSHOP_ID -notmatch '^[1-9][0-9]*$' -or
         ![UInt64]::TryParse($env:WORKSHOP_ID, [ref] $itemId) -or $itemId -eq 3045796581) {
         throw 'Set STEAM_WORKSHOP_ID to the existing addon Workshop item.'
     }
-    if (!$env:RELEASE_TAG) { throw 'Select a GitHub Release tag when enabling publication.' }
 }
+$githubOnly = $env:ATTACH_RELEASE_ASSET -eq 'true' -and $env:PUBLISH -ne 'true'
 
 if ($Phase -eq 'Resolve') {
     if ($env:RELEASE_TAG) {
         $release = Get-WorkshopGitHubRelease
-        $null = Get-WorkshopChangeNote $release.Notes $release.Version
+        if (!$githubOnly) { $null = Get-WorkshopChangeNote $release.Notes $release.Version }
         $manifest = Get-WorkshopManifest (Join-Path $repoRoot 'mod')
         if ((Get-ReleaseVersion $manifest.DocumentElement.GetAttribute('modversion')) -ne $release.Version) {
             throw 'The mod manifest version differs from the release tag.'
@@ -57,6 +60,12 @@ if ($Phase -eq 'Inspect') {
     [void]$manifest.DocumentElement.AppendChild($comment)
     $manifest.Save((Join-Path $package 'filelist.xml'))
     $hash = Get-WorkshopPackageHash $package -RequireAddonLayout
+
+    if ($githubOnly) {
+        "package_hash=$hash" >> $env:GITHUB_OUTPUT
+        Write-Host "Verified the GitHub Release package. SHA-256: $hash"
+        exit 0
+    }
 
     $revision = Get-SteamWorkshopRevision $itemId
     $published = Get-PublishedWorkshopPackage $readOnlySteam $itemId $revision

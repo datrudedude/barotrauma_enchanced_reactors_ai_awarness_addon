@@ -4,9 +4,10 @@ A C# addon for Barotrauma that makes NPCs respond to radiation hazards from Enha
 
 English is the primary language for project documentation. Keep the Windows and Linux development workflows and package targets working.
 
-- [README.md](README.md) introduces the repository and covers setup and commands. Update it when the project workflow changes.
-- [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) explains the code structure and technical decisions. Consult it before changing the code and update it when the implementation or its constraints change.
+- [README.md](README.md) introduces the addon and covers installation and contributor setup. Update it when those workflows change.
+- [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) explains how the addon is built and how it works in the game. Consult it before changing the code and update it when the addon's implementation or constraints change. Keep release and deployment internals in the maintainer guide.
 - [docs/FEATURES.md](docs/FEATURES.md) describes gameplay rules and the reasons behind them.
-- [docs/TEST.md](docs/TEST.md) describes test coverage and how to run the checks.
+- [docs/TEST.md](docs/TEST.md) describes test coverage and how contributors can reproduce checks without maintainer access. For release tooling, document how to run its local checks here, not how to publish a release.
+- [docs/MAINTAINERS.md](docs/MAINTAINERS.md) covers repository settings, release builds and verification, and publishing to GitHub and Steam Workshop. Put maintainer-only instructions and release pipeline details here. Refer to secrets by name only.
 
 Keep the relevant document current when behavior or tests change. Check documentation against the code and scenarios. Keep local paths and secrets out of Git, and verify behavior changes with the server scenarios. Update this file only when general rules or the documentation structure change.

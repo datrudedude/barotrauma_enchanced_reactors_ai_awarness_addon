@@ -25,7 +25,7 @@ function Get-WorkshopGitHubRelease {
     if ($LASTEXITCODE -ne 0 -or ($references[-1] -split '\s+')[0] -cne $env:GITHUB_SHA) {
         throw 'The release tag must point to the commit being built.'
     }
-    return [pscustomobject]@{ Version = $version; Notes = [string]$release.body }
+    return [pscustomobject]@{ Version = $version; Notes = [string]$release.body; Assets = $release.assets }
 }
 
 function Assert-WorkshopMainTip {
@@ -99,6 +99,41 @@ function Get-ReleaseTextHash([string] $Text) {
     } finally {
         $algorithm.Dispose()
     }
+}
+
+function New-AddonReleaseArchive([string] $Package, [string] $Archive) {
+    $root = (Resolve-Path -LiteralPath $Package).ProviderPath
+    [string[]] $paths = @(Get-ChildItem -LiteralPath $root -File -Recurse -Force | ForEach-Object {
+        $_.FullName.Substring($root.Length + 1).Replace('\', '/')
+    })
+    [Array]::Sort($paths, [StringComparer]::Ordinal)
+
+    $zip = [IO.Compression.ZipFile]::Open($Archive, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($path in $paths) {
+            $entry = $zip.CreateEntry("EnhancedReactorAIMod/$path", [IO.Compression.CompressionLevel]::Optimal)
+            # A rebuild of the same package must not change the archive digest just because file timestamps changed.
+            $entry.LastWriteTime = [DateTimeOffset]::new(1980, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
+            $source = [IO.File]::OpenRead((Join-Path $root $path))
+            try {
+                $destination = $entry.Open()
+                try { $source.CopyTo($destination) } finally { $destination.Dispose() }
+            } finally {
+                $source.Dispose()
+            }
+        }
+    } finally {
+        $zip.Dispose()
+    }
+}
+
+function Test-AddonReleaseAsset($Release, [string] $Name, [string] $Digest) {
+    $assets = @($Release.Assets | Where-Object { $_.name -ceq $Name })
+    if (!$assets.Count) { return $false }
+    if ($assets.Count -ne 1 -or $assets[0].state -cne 'uploaded' -or $assets[0].digest -cne $Digest) {
+        throw "GitHub Release already has an asset named $Name that does not match this archive. It will not be overwritten."
+    }
+    return $true
 }
 
 function Get-WorkshopSourceFingerprint([string] $Commit) {

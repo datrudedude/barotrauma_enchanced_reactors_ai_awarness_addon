@@ -6,6 +6,8 @@ The addon targets the native Windows and Linux client and dedicated server. Engl
 
 [Get the addon on Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3850605209) · [Required mod: Enhanced Reactors](https://steamcommunity.com/sharedfiles/filedetails/?id=3045796581)
 
+For a manual install, download `EnhancedReactorAIMod-<version>-Windows-Linux.zip` from the **Assets** section of a [GitHub Release](https://github.com/datrudedude/barotrauma_enchanced_reactors_ai_awarness_addon/releases) that provides it. The ZIP contains both platforms. Extract the `EnhancedReactorAIMod` folder into the game's `LocalMods` directory, then enable it and Enhanced Reactors in the Mods menu. Disable the Workshop copy of the addon if you have one. GitHub's automatic **Source code** archives are not installable mods.
+
 ## Build and develop locally
 
 You'll need a native [Barotrauma](https://store.steampowered.com/app/602960/Barotrauma/) installation that matches `gameversion` in [the mod manifest](mod/filelist.xml), an installed copy of Enhanced Reactors, and a .NET SDK that can target `net8.0`. Use PowerShell on Windows, or Bash and Python 3.9+ on Linux. Linux development does not require PowerShell or Proton.
