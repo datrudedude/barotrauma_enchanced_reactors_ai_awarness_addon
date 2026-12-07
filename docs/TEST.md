@@ -2,17 +2,20 @@
 
 ## Local runs and CI
 
-Install the Windows version of Barotrauma, Enhanced Reactors, and the .NET SDK as described in the [README](../README.md). Run the following command in PowerShell from the repository root.
+Install native Barotrauma, Enhanced Reactors, and the .NET SDK as described in the [README](../README.md). Run the command for your OS from the repository root:
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-Mod.ps1
-```
+| Task | Windows (PowerShell) | Linux (Bash) |
+| --- | --- | --- |
+| Test with the full game | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Test-Mod.ps1` | `bash scripts/test-mod.sh` |
+| Test with the standalone dedicated server | Add `-ServerOnly` | Add `--server-only` |
+| Override the game folder | `-GameDir <path>` | `--game-dir <path>` |
+| Override the Enhanced Reactors folder | `-EnhancedReactorsDir <path>` | `--enhanced-reactors-dir <path>` |
 
-[Test-Mod.ps1](../scripts/Test-Mod.ps1) reads paths from explicit arguments, environment variables, or local configuration. `-GameDir` points to the folder containing `DedicatedServer.dll`. `-EnhancedReactorsDir` points to the dependency folder containing `filelist.xml`. The script builds the scenario runner and both addon DLLs, copies the game resources and mod packages to `artifacts/scenarios/<game-version>/`, writes the server configuration, and runs the checks there. Test mods and saves stay in `artifacts`. Subsequent runs update the resource copy. Run tests for a given version sequentially because they share the same directory.
+[Test-Mod.ps1](../scripts/Test-Mod.ps1) and [test-mod.sh](../scripts/test-mod.sh) read paths from explicit arguments, environment variables (`BAROTRAUMA_DIR`, `ENHANCED_REACTORS_DIR`), or local configuration. The game folder must contain the native `DedicatedServer.dll` installation and the dependency folder must contain `filelist.xml`. Both scripts build the scenario runner and the addon, stage the game resources and mod packages, write the server configuration, and run the checks there. Server-only mode builds and stages only the server DLL.
 
-Use `-ServerOnly` with Barotrauma Dedicated Server to build only the server DLL and run the same scenarios in `artifacts/scenarios/server-only/<game-version>/`. This mode stages a server-only mod package for the tests.
+Test mods and saves stay under `artifacts/scenarios/`: Windows uses `<game-version>/` or `server-only/<game-version>/`; Linux uses `Linux/full/<game-version>/` or `Linux/server-only/<game-version>/`. Subsequent runs update the resource copy. Run tests targeting the same directory sequentially.
 
-For pull requests targeting `main` and after each merge into `main`, GitHub Actions runs `actionlint`, builds the server DLL with C# analyzers, and runs all server scenarios. CI can restore the dedicated server and Enhanced Reactors from cache or download them anonymously. These checks need no Steam credentials from contributors.
+For pull requests targeting `main` and pushes to `main`, GitHub Actions runs `actionlint`, builds the server DLL with C# analyzers, and runs all server scenarios on Windows and Linux. CI can restore the dedicated servers and Enhanced Reactors from cache or download them anonymously. These checks need no Steam credentials from contributors.
 
 CI also runs [Workshop release checks](../tests/WorkshopRelease.Tests.ps1). They cover release tags, version ordering, source and package fingerprints, change note serialization, and confirmation against the published package. The checks use local fixtures and require no GitHub or Steam access.
 
@@ -26,7 +29,7 @@ Each scenario resets reputation before it starts. Cleanup removes temporary char
 
 ## Manual tests in Barotrauma
 
-Close Barotrauma and run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Build-Mod.ps1 -Configuration Debug -Install`. Enable Enhanced Reactors and the local addon, then open the console with **F3** in the main menu. These commands are available in the Debug client for single-player sessions.
+Close Barotrauma and run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Build-Mod.ps1 -Configuration Debug -Install` on Windows or `bash scripts/build-mod.sh --configuration Debug --install` on Linux. Enable Enhanced Reactors and the local addon, then open the console with **F3** in the main menu. These commands are available in the Debug client for single-player sessions.
 
 | Command | What to try |
 | --- | --- |
@@ -46,7 +49,7 @@ Use `rod-carry` on Dugong and `rod-floor` at both locations to verify chat repor
 
 For automatic counters, give a bot a switched-off counter in an ordinary inventory slot and use `geiger character no-npcs` to place a contaminated test source. Keep the player's counter switched off while checking detection by the bot. Watch for the idle bot to hold the device, then give it a work order while it is scanning and check that the hand is freed. After a report, use `stop-source all` and keep the bot close enough to measure until the all-clear. In multiplayer, check the replicated switch state and sound on a connected client.
 
-Use the main menu to switch test locations. If a native character has despawned or the original compartment has become unsafe, reload the test round. Restore the Release build with `scripts/Build-Mod.ps1 -Install` when returning to regular play.
+Use the main menu to switch test locations. If a native character has despawned or the original compartment has become unsafe, reload the test round. Run the same install command without the Debug option when returning to regular play.
 
 For a reset or movement issue, capture the full console message and stack. The Debug client labels addon update failures and includes the step that failed during a scene reset. Record which scene was active, the compartment, and whether another mod also reproduces the message during normal play.
 

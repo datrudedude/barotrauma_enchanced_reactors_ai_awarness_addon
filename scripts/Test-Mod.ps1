@@ -2,7 +2,8 @@
 param(
     [string] $GameDir,
     [string] $EnhancedReactorsDir,
-    [switch] $ServerOnly
+    [switch] $ServerOnly,
+    [string] $LinuxGameDir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -24,19 +25,19 @@ if (-not $EnhancedReactorsDir -or
 }
 $EnhancedReactorsDir = (Resolve-Path -LiteralPath $EnhancedReactorsDir).ProviderPath
 
-$env:BAROTRAUMA_DIR = $GameDir
+if ($ServerOnly -and $LinuxGameDir) { throw '-LinuxGameDir requires a full package build.' }
 $project = Join-Path $repoRoot 'tests\OutpostScenarios\OutpostScenarios.csproj'
-dotnet build $project --configuration Release --verbosity quiet -p:NuGetAudit=false
+dotnet build $project --configuration Release --verbosity quiet -p:NuGetAudit=false "-p:BarotraumaDir=$GameDir"
 if ($LASTEXITCODE -ne 0) { throw 'Could not compile the scenario runner.' }
 $modPackage = Join-Path $repoRoot 'artifacts\Release\EnhancedReactorAIMod'
 if ($ServerOnly) {
     $serverProject = Join-Path $repoRoot 'src\Server\EnhancedReactorAI.Server.csproj'
-    dotnet build $serverProject --configuration Release
+    dotnet build $serverProject --configuration Release "-p:BarotraumaDir=$GameDir"
+    if ($LASTEXITCODE -ne 0) { throw 'Could not build the server DLL under test.' }
     $modPackage = Join-Path $repoRoot 'mod'
 } else {
-    powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Build-Mod.ps1')
+    & (Join-Path $PSScriptRoot 'Build-Mod.ps1') -GameDir $GameDir -LinuxGameDir $LinuxGameDir
 }
-if ($LASTEXITCODE -ne 0) { throw 'Could not build the mod under test.' }
 
 function Copy-ScenarioFiles([string] $source, [string] $destination) {
     robocopy $source $destination /E /R:0 /W:0 /NJH /NJS /NFL /NDL /NP | Out-Null
@@ -61,12 +62,12 @@ Copy-ScenarioFiles $modPackage $testPackage
 if ($ServerOnly) {
     $pluginInfoPath = Join-Path $testPackage 'PluginInfo.xml'
     $pluginInfo = [xml](Get-Content -LiteralPath $pluginInfoPath -Raw -Encoding UTF8)
-    foreach ($client in $pluginInfo.SelectNodes('/PluginInfo/MainAssemblyInfo[@targets="Client"]')) {
-        [void]$client.ParentNode.RemoveChild($client)
+    foreach ($entry in $pluginInfo.SelectNodes('/PluginInfo/MainAssemblyInfo[not(@platforms="Windows" and @targets="Server")]')) {
+        [void]$entry.ParentNode.RemoveChild($entry)
     }
     $pluginInfo.Save($pluginInfoPath)
 
-    $serverDll = Join-Path $repoRoot 'src\Server\bin\Release\net8.0\EnhancedReactorAI.Server.dll'
+    $serverDll = Join-Path $repoRoot 'src\Server\bin\Windows\Release\net8.0\EnhancedReactorAI.Server.dll'
     $serverDir = Join-Path $testPackage 'Windows\Server'
     New-Item -ItemType Directory -Path $serverDir -Force | Out-Null
     Copy-Item -LiteralPath $serverDll -Destination $serverDir -Force
@@ -88,7 +89,7 @@ $xmlSaveDir = [Security.SecurityElement]::Escape($saveDir)
 "@ | Set-Content -LiteralPath (Join-Path $testRoot 'config_player.xml') -Encoding UTF8
 'Enhanced Reactor AI test environment' | Set-Content -LiteralPath (Join-Path $testRoot '.reactor-ai-test') -Encoding ASCII
 
-$runner = Join-Path (Split-Path -Parent $project) 'bin\Release\net8.0\OutpostScenarios.dll'
+$runner = Join-Path (Split-Path -Parent $project) 'bin\Windows\Release\net8.0\OutpostScenarios.dll'
 Push-Location -LiteralPath $testRoot
 try {
     dotnet $runner $GameDir

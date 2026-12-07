@@ -11,25 +11,37 @@ $serverAppId = '1026340'
 $gameAppId = '602960'
 $workshopId = '3045796581'
 $steamDir = Join-Path $env:RUNNER_TEMP 'steamcmd'
-$steam = Join-Path $steamDir 'steamcmd.exe'
+$steam = Get-SteamCmdPath $steamDir
+$platform = if ($IsLinux) { 'linux' } else { 'windows' }
 $serverDir = Join-Path $env:RUNNER_TEMP 'barotrauma-dedicated-server'
 $clientDir = Join-Path $env:RUNNER_TEMP 'barotrauma-client'
 $workshopDir = Join-Path $env:RUNNER_TEMP 'enhanced-reactors'
 $startup = @(
     '+@ShutdownOnFailedCommand', '1', '+@NoPromptForPassword', '1',
-    '+@sSteamCmdForcePlatformType', 'windows', '+@sSteamCmdForcePlatformBitness', '64'
+    '+@sSteamCmdForcePlatformBitness', '64'
 )
 
-function Get-SteamAppInfo([string] $AppId, [string] $Login) {
+function Get-SteamAppInfo([string] $AppId, [string] $Login, [string] $Platform) {
     Push-Location -LiteralPath $steamDir
     try {
         # A separate login primes SteamCMD's metadata before app_update on a fresh install.
-        $metadata = & $steam @startup +login $Login +app_info_update 1 +app_info_print $AppId +quit
+        $metadata = & $steam @startup +@sSteamCmdForcePlatformType $Platform +login $Login +app_info_update 1 +app_info_print $AppId +quit
+        $metadata = $metadata -replace '\x1b\[[0-9;]*m'
         if (-not ($metadata -match ('\bAppID\s*:\s*' + $AppId + ','))) {
             $metadata | Write-Host
             throw "SteamCMD did not return metadata for app $AppId."
         }
         return ($metadata -join [Environment]::NewLine)
+    } finally {
+        Pop-Location
+    }
+}
+
+function Receive-SteamGame([string] $AppId, [string] $Login, [string] $Platform, [string] $Destination) {
+    Push-Location -LiteralPath $steamDir
+    try {
+        & $steam @startup +@sSteamCmdForcePlatformType $Platform +force_install_dir $Destination +login $Login +app_info_update 1 +app_update $AppId +quit
+        if ($LASTEXITCODE -ne 0) { throw "SteamCMD download failed for $Platform ($LASTEXITCODE)." }
     } finally {
         Pop-Location
     }
@@ -47,7 +59,7 @@ if ($ResolveCacheKeys) {
     if ($DedicatedServer) {
         try {
             Initialize-SteamCmd $steamDir
-            $appInfo = Get-SteamAppInfo $serverAppId 'anonymous'
+            $appInfo = Get-SteamAppInfo $serverAppId 'anonymous' $platform
             $build = [regex]::Match($appInfo, '(?m)^\s*"public"\s*\{[^{}]*?"buildid"\s*"([1-9][0-9]*)"')
             if ($build.Success) {
                 "server_build=$($build.Groups[1].Value)" >> $env:GITHUB_OUTPUT
@@ -113,26 +125,34 @@ if ($downloadGame) {
     if (-not $DedicatedServer) {
         Set-SteamCmdLogin $steamDir
         $login = $env:STEAM_USERNAME
-        $null = Get-SteamAppInfo $appId $login
+        $null = Get-SteamAppInfo $appId $login $platform
     } elseif (-not $env:EXPECTED_SERVER_BUILD) {
-        $null = Get-SteamAppInfo $appId $login
+        $null = Get-SteamAppInfo $appId $login $platform
     }
 
-    Push-Location -LiteralPath $steamDir
-    try {
-        & $steam @startup +force_install_dir $gameDir +login $login +app_info_update 1 +app_update $appId +quit
-        if ($LASTEXITCODE -ne 0) { throw "SteamCMD download failed ($LASTEXITCODE)." }
-    } finally {
-        Pop-Location
-    }
+    Receive-SteamGame $appId $login $platform $gameDir
 }
 
-$server = Get-Item -LiteralPath $serverDll
 $manifestPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'mod/filelist.xml'
 $manifest = [xml](Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8)
 $expectedVersion = $manifest.DocumentElement.GetAttribute('gameversion')
-if ($server.VersionInfo.FileVersion -ne $expectedVersion) {
-    throw "Steam installed Barotrauma $($server.VersionInfo.FileVersion), expected $expectedVersion."
+
+function Assert-GameVersion([string] $Directory, [string] $Assembly) {
+    $file = Get-Item -LiteralPath (Join-Path $Directory "$Assembly.dll")
+    if ($file.VersionInfo.FileVersion -ne $expectedVersion) {
+        throw "$($file.FullName) has version $($file.VersionInfo.FileVersion), expected $expectedVersion."
+    }
+}
+
+Assert-GameVersion $gameDir 'DedicatedServer'
+if (-not $DedicatedServer) {
+    $linuxClientDir = Join-Path $env:RUNNER_TEMP 'barotrauma-client-linux'
+    $null = Get-SteamAppInfo $appId $login 'linux'
+    Receive-SteamGame $appId $login 'linux' $linuxClientDir
+    Assert-GameVersion $gameDir 'Barotrauma'
+    Assert-GameVersion $linuxClientDir 'Barotrauma'
+    Assert-GameVersion $linuxClientDir 'DedicatedServer'
+    "BAROTRAUMA_LINUX_DIR=$linuxClientDir" >> $env:GITHUB_ENV
 }
 if ($serverCacheUsable) { Write-Host 'Using cached Barotrauma Dedicated Server.' }
 if ($DedicatedServer -and $env:EXPECTED_SERVER_BUILD -and (Get-InstalledServerBuild) -eq $env:EXPECTED_SERVER_BUILD) {

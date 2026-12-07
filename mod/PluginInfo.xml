@@ -2,4 +2,6 @@
 <PluginInfo notsyncedinmultiplayer="false">
   <MainAssemblyInfo assemblypath="%ModDir%/Windows/Client/EnhancedReactorAI.Client.dll" platforms="Windows" targets="Client" />
   <MainAssemblyInfo assemblypath="%ModDir%/Windows/Server/EnhancedReactorAI.Server.dll" platforms="Windows" targets="Server" />
+  <MainAssemblyInfo assemblypath="%ModDir%/Linux/Client/EnhancedReactorAI.Client.dll" platforms="Linux" targets="Client" />
+  <MainAssemblyInfo assemblypath="%ModDir%/Linux/Server/EnhancedReactorAI.Server.dll" platforms="Linux" targets="Server" />
 </PluginInfo>

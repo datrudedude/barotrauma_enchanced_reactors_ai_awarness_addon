@@ -1,5 +1,6 @@
 $ErrorActionPreference = 'Stop'
-. (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts/WorkshopRelease.ps1')
+$projectRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $projectRoot 'scripts/WorkshopRelease.ps1')
 
 function Assert-Equal($Actual, $Expected) {
     if ($Actual -cne $Expected) { throw "Expected '$Expected', got '$Actual'." }
@@ -89,6 +90,25 @@ try {
         throw 'Editing a packaged file must change the fingerprints.'
     }
     Assert-Rejected { Get-WorkshopPackageHash (Join-Path $repoRoot 'mod') -RequireAddonLayout } '*missing required files*'
+
+    $package = Join-Path $repoRoot 'package'
+    Copy-Item -LiteralPath (Join-Path $projectRoot 'mod') -Destination $package -Recurse
+    foreach ($platform in 'Windows', 'Linux') {
+        foreach ($target in 'Client', 'Server') {
+            $folder = Join-Path $package "$platform/$target"
+            New-Item -ItemType Directory -Path $folder -Force | Out-Null
+            'Fixture bytes' | Set-Content -LiteralPath (Join-Path $folder "EnhancedReactorAI.$target.dll")
+        }
+    }
+    $null = Get-WorkshopPackageHash $package -RequireAddonLayout
+    $pluginInfoPath = Join-Path $package 'PluginInfo.xml'
+    $pluginInfo = [xml](Get-Content -LiteralPath $pluginInfoPath -Raw)
+    $linuxClient = $pluginInfo.SelectSingleNode('/PluginInfo/MainAssemblyInfo[@platforms="Linux" and @targets="Client"]')
+    [void]$linuxClient.ParentNode.RemoveChild($linuxClient)
+    $pluginInfo.Save($pluginInfoPath)
+    Assert-Rejected { Get-WorkshopPackageHash $package -RequireAddonLayout } 'PluginInfo.xml must register*'
+    Remove-Item -LiteralPath (Join-Path $package 'Linux/Client/EnhancedReactorAI.Client.dll')
+    Assert-Rejected { Get-WorkshopPackageHash $package -RequireAddonLayout } '*missing required files*'
 } finally {
     $temp = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).ProviderPath.TrimEnd('\', '/')
     if ($fixture.Parent.FullName.TrimEnd('\', '/') -eq $temp -and $fixture.Name -like 'workshop-release-test-*' -and

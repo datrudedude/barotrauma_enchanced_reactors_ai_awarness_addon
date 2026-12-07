@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <!-- Use absolute paths. The LocalMods override is optional. -->
+    <!-- Use absolute paths for the native installation on this machine. The LocalMods override is optional. -->
     <BarotraumaDir></BarotraumaDir>
     <EnhancedReactorsDir></EnhancedReactorsDir>
     <LocalModsDir></LocalModsDir>

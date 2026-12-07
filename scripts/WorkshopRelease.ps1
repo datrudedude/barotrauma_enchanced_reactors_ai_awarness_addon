@@ -35,6 +35,24 @@ function Assert-WorkshopMainTip {
     }
 }
 
+function Get-AddonAssemblyPaths {
+    foreach ($platform in 'Windows', 'Linux') {
+        foreach ($target in 'Client', 'Server') {
+            "$platform/$target/EnhancedReactorAI.$target.dll"
+        }
+    }
+}
+
+function Assert-AddonAssemblyVersions([string] $Package, [Version] $Version) {
+    foreach ($path in Get-AddonAssemblyPaths) {
+        $assembly = Join-Path $Package $path
+        $compiledVersion = [Reflection.AssemblyName]::GetAssemblyName($assembly).Version
+        if ($compiledVersion -ne $Version) {
+            throw "$path version is $compiledVersion, expected $Version."
+        }
+    }
+}
+
 function Get-WorkshopPackageHash([string] $Package, [switch] $RequireAddonLayout) {
     $root = Get-Item -LiteralPath $Package -Force
     $items = @(Get-ChildItem -LiteralPath $root.FullName -Force -Recurse)
@@ -47,14 +65,23 @@ function Get-WorkshopPackageHash([string] $Package, [switch] $RequireAddonLayout
     })
     if (!$paths.Count) { throw 'The Workshop package is empty.' }
     if ($RequireAddonLayout) {
-        $expected = @(
-            'filelist.xml', 'PluginInfo.xml', 'Text/English.xml', 'Text/Russian.xml',
-            'Windows/Client/EnhancedReactorAI.Client.dll', 'Windows/Server/EnhancedReactorAI.Server.dll'
-        )
+        $assemblies = @(Get-AddonAssemblyPaths)
+        $expected = @('filelist.xml', 'PluginInfo.xml', 'Text/English.xml', 'Text/Russian.xml') + $assemblies
         $differences = Compare-Object -ReferenceObject $expected -DifferenceObject $paths -CaseSensitive
         if ($differences) {
             $differences | Format-Table | Out-String | Write-Host
             throw 'The release package contains unexpected files or is missing required files.'
+        }
+        $pluginInfo = [xml](Get-Content -LiteralPath (Join-Path $root.FullName 'PluginInfo.xml') -Raw -Encoding UTF8)
+        $registered = @($pluginInfo.SelectNodes('/PluginInfo/MainAssemblyInfo') | ForEach-Object {
+            $entry = $_
+            "$($entry.platforms)/$($entry.targets)/EnhancedReactorAI.$($entry.targets).dll"
+            if ($entry.assemblypath -cne "%ModDir%/$($entry.platforms)/$($entry.targets)/EnhancedReactorAI.$($entry.targets).dll") {
+                throw "PluginInfo.xml has an unexpected assembly path: $($entry.assemblypath)"
+            }
+        })
+        if (Compare-Object -ReferenceObject $assemblies -DifferenceObject $registered -CaseSensitive) {
+            throw 'PluginInfo.xml must register the Windows and Linux client and server DLLs.'
         }
     }
     [Array]::Sort($paths, [StringComparer]::Ordinal)
@@ -110,12 +137,7 @@ function Assert-WorkshopPackageVersion([xml] $Manifest, [string] $Package, [UInt
         throw 'The package Workshop ID or mod version differs from the requested release.'
     }
     $assemblyVersion = [Version]::new($Version.Major, $Version.Minor, $Version.Build, 0)
-    foreach ($target in 'Client', 'Server') {
-        $assembly = Join-Path $Package "Windows/$target/EnhancedReactorAI.$target.dll"
-        if ([Reflection.AssemblyName]::GetAssemblyName($assembly).Version -ne $assemblyVersion) {
-            throw "$target DLL version differs from the release tag."
-        }
-    }
+    Assert-AddonAssemblyVersions $Package $assemblyVersion
 }
 
 function Get-PublishedWorkshopPackage([string] $SteamDirectory, [UInt64] $ItemId, [string] $Revision) {

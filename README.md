@@ -2,47 +2,39 @@
 
 A C# addon for Barotrauma that makes NPCs respond to radiation from Enhanced Reactors. Crew and outpost residents move away from the hazard, NPCs try to contain or dispose of loose rods, and outpost security can warn and arrest a witnessed carrier.
 
-**Windows only for now** for both the client and dedicated server. English is the primary language for project documentation.
+The addon targets the native Windows and Linux client and dedicated server. English is the primary language for project documentation.
 
 [Get the addon on Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3850605209) · [Required mod: Enhanced Reactors](https://steamcommunity.com/sharedfiles/filedetails/?id=3045796581)
 
 ## Build and develop locally
 
-You'll need the Windows version of [Barotrauma](https://store.steampowered.com/app/602960/Barotrauma/) that matches `gameversion` in [the mod manifest](mod/filelist.xml), an installed copy of Enhanced Reactors, PowerShell, and a .NET SDK that can target `net8.0`.
+You'll need a native [Barotrauma](https://store.steampowered.com/app/602960/Barotrauma/) installation that matches `gameversion` in [the mod manifest](mod/filelist.xml), an installed copy of Enhanced Reactors, and a .NET SDK that can target `net8.0`. Use PowerShell on Windows, or Bash and Python 3.9+ on Linux. Linux development does not require PowerShell or Proton.
 
-From the repository root, copy the configuration template.
+From the repository root, copy the configuration template:
 
-```powershell
-Copy-Item Directory.Build.local.props.example Directory.Build.local.props
-```
+| Windows (PowerShell) | Linux (Bash) |
+| --- | --- |
+| `Copy-Item Directory.Build.local.props.example Directory.Build.local.props` | `cp Directory.Build.local.props.example Directory.Build.local.props` |
 
 Fill in the paths in `Directory.Build.local.props`. Git ignores this file.
 
-- `BarotraumaDir` points to the game folder containing `Barotrauma.dll` and `DedicatedServer.dll`.
+- `BarotraumaDir` points to the native game folder containing `Barotrauma.dll` and `DedicatedServer.dll`. In Steam, use **Manage → Browse local files** to find it.
 - `EnhancedReactorsDir` points to the installed Enhanced Reactors folder containing its `filelist.xml`. The server scenarios use this copy.
 - `LocalModsDir` is optional. By default, the installer uses `LocalMods` inside the game folder.
 
-Build the addon from the repository root.
+Run these commands from the repository root:
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Mod.ps1
-```
+| Task | Windows (PowerShell) | Linux (Bash) |
+| --- | --- | --- |
+| Build the package | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Build-Mod.ps1` | `bash scripts/build-mod.sh` |
+| Build and install into `LocalMods` | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Build-Mod.ps1 -Install` | `bash scripts/build-mod.sh --install` |
+| Run the server scenarios | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Test-Mod.ps1` | `bash scripts/test-mod.sh` |
 
-The package is written to `artifacts\Release\EnhancedReactorAIMod`. Add `-Configuration Debug` for debug symbols, or open [EnhancedReactorAI.sln](EnhancedReactorAI.sln) in your IDE.
+The package is written to `artifacts/Release/EnhancedReactorAIMod`. By default it contains the client and server for the host OS. For mixed Windows/Linux multiplayer testing, use the same dual-platform package on both systems: pass the other native game installation with `-LinuxGameDir` on Windows or `--windows-game-dir` on Linux. For debug symbols and manual test commands, use `-Configuration Debug` on Windows or `--configuration Debug` on Linux. You can also open [EnhancedReactorAI.sln](EnhancedReactorAI.sln) in your IDE.
 
-For in-game testing, close Barotrauma and build with `-Install` to copy the package into `LocalMods`.
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Mod.ps1 -Install
-```
+Close Barotrauma before installing a local build.
 
 In the Mods menu, enable Enhanced Reactors and the local addon, then approve the C# code when prompted. If you also subscribe to the Workshop version of the addon, disable that copy while testing. Press **F3** to check for `[Enhanced Reactor AI] Client: content loaded.`
-
-Run the server scenarios from the repository root.
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-Mod.ps1
-```
 
 Most gameplay code lives in [`src/Shared/`](src/Shared), and package content lives in [`mod/`](mod). See the [implementation notes](docs/IMPLEMENTATION.md) for code entry points and the [test guide](docs/TEST.md) for coverage and troubleshooting.
 

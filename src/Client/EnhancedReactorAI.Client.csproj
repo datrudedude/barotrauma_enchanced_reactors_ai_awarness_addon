@@ -4,8 +4,8 @@
     <DefineConstants>$(DefineConstants);CLIENT</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
-    <BarotraumaReference Include="$(BarotraumaDir)\MonoGame.Framework.Windows.NetStandard.dll" />
-    <BarotraumaReference Include="$(BarotraumaDir)\System.Collections.Immutable.dll" />
-    <BarotraumaReference Include="$(BarotraumaDir)\System.Reflection.Metadata.dll" />
+    <BarotraumaReference Include="$(BarotraumaDir)/MonoGame.Framework.$(BarotraumaPlatform).NetStandard.dll" />
+    <BarotraumaReference Include="$(BarotraumaDir)/System.Collections.Immutable.dll" />
+    <BarotraumaReference Include="$(BarotraumaDir)/System.Reflection.Metadata.dll" />
   </ItemGroup>
 </Project>

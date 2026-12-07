@@ -3,6 +3,11 @@
     <TargetFramework>net8.0</TargetFramework>
     <Nullable>enable</Nullable>
     <BarotraumaDir Condition="'$(BarotraumaDir)' == ''">$(BAROTRAUMA_DIR)</BarotraumaDir>
+    <BarotraumaPlatform Condition="'$(BarotraumaPlatform)' == '' and $([MSBuild]::IsOSPlatform('Linux'))">Linux</BarotraumaPlatform>
+    <BarotraumaPlatform Condition="'$(BarotraumaPlatform)' == '' and $([MSBuild]::IsOSPlatform('Windows'))">Windows</BarotraumaPlatform>
+    <BaseOutputPath>bin/$(BarotraumaPlatform)/</BaseOutputPath>
+    <BaseIntermediateOutputPath>obj/$(BarotraumaPlatform)/</BaseIntermediateOutputPath>
+    <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**</DefaultItemExcludes>
   </PropertyGroup>
   <Import Project="Directory.Build.local.props"
           Condition="'$(BarotraumaDir)' == '' and '$(GITHUB_ACTIONS)' != 'true' and Exists('Directory.Build.local.props')" />
