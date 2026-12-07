@@ -46,7 +46,8 @@ internal sealed partial class OutpostScenarios
                 Check(reactor.OwnInventory.TryPutItem(oldRod!, user: null), "Could not fill a reserved reactor.");
                 var stepJob = assignments.GetType().GetMethod("Continue", BindingFlags.Instance | BindingFlags.NonPublic)!;
                 Check(stepJob.Invoke(assignments, new object[] { job!, Timing.TotalTimeUnpaused,
-                        (Action<ISpatialEntity>)(_ => { }), (Action)(() => { }) }) is false && Property(job, "ReactorFailed") is true,
+                        (Action<ISpatialEntity>)(_ => { }), (Action)(() => { }) }) is false &&
+                    Property(job, "FailedDestination") == reactor,
                     "The reserved job did not reject the now-occupied reactor.");
                 var objective = CleanupObjective(engineer)!;
                 objective.GetType().GetMethod("Cancel", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(objective, null);
@@ -119,7 +120,8 @@ internal sealed partial class OutpostScenarios
         backup.TeleportTo(RoomCenter(compartment) + new Vector2(edge - 55, 0));
         Until(() => ReferenceEquals(Assigned(), backup) || Count("RodCleanupStarted", backup) == 1, 3,
             "The backup did not take the abandoned cleanup assignment.");
-        Until(() => rod.ParentInventory?.Owner == crate, 20, "The backup did not contain the rod.");
+        Until(() => rod.ParentInventory?.Owner == crate && Count("RodCleanupFinished", backup) == 1,
+            20, "The backup did not contain the rod and finish the assignment.");
         Check(Count("RodCleanupStarted", backup) == 1 && Count("RodCleanupFinished", backup) == 1 &&
             Count("RodCleanupFinished", primary) == 0, "The cleanup start and finish events did not follow the actual transfer.");
 
@@ -127,6 +129,92 @@ internal sealed partial class OutpostScenarios
         int Count(string name, Character npc) => events.Count(entry => entry.GetType().Name == name &&
             Property(entry, "Rod") == rod && Property(entry, "Responder") == npc);
     });
+
+    private void CrewUsesCrate(bool onShelf, bool closeTimesOut = false) => CaptureRodEvents(events =>
+    {
+        Hull compartment = GetSubmarineRoom();
+        var engineer = SpawnCharacter("engineer", 0, compartment: compartment);
+        engineer.GodMode = true;
+        var manager = ((HumanAIController)engineer.AIController).ObjectiveManager;
+        var routine = new AIObjectiveGoTo(engineer, engineer, manager, repeat: true)
+        {
+            OverridePriority = AIObjectiveManager.HighestOrderPriority
+        };
+        manager.AddObjective(routine);
+        var tongs = SpawnItem(TongsId, 0, compartment);
+        Check(engineer.Inventory.TryPutItem(tongs, engineer, Hands), "Could not equip cleanup tongs.");
+        var crate = SpawnItem(CrateId, 35, compartment);
+        if (onShelf)
+        {
+            var shelf = SpawnItem("fuelrodcrateshelf".ToIdentifier(), 35, compartment);
+            Check(shelf.OwnInventory.TryPutItem(crate, user: null), "Could not stow the test crate.");
+        }
+        var controller = crate.GetComponent<Controller>();
+        var container = crate.GetComponent<ItemContainer>();
+        var rod = SpawnItem(SpentRodId, -35, compartment);
+        rod.Condition = 0;
+        Check(rod.HasTag(Active), "The depleted fixture rod did not emit radiation.");
+        Until(() => controller.User == engineer && !container.Locked, 12, "The engineer did not open the crate.");
+        Check(rod.GetRootInventoryOwner() == engineer, "The engineer opened the crate before collecting the rod.");
+        Until(() => rod.ParentInventory?.Owner == crate, 3, "The engineer did not load the crate.");
+        Check(!engineer.IsAnySelectedItem(crate) && Finishes() == 0,
+            "The NPC kept the crate selected or reported completion before closing it.");
+        if (closeTimesOut)
+        {
+            // Keep the crate open while the job's clock advances past the close deadline.
+            var cleanup = Field(ModUpdate.Target, "cleanup")!;
+            var job = ((IDictionary)Field(cleanup, "jobs")!)[rod]!;
+            var stepJob = cleanup.GetType().GetMethod("Continue", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            Check(!container.Locked && stepJob.Invoke(cleanup, new object[] { job, Timing.TotalTimeUnpaused + 2.1,
+                    (Action<ISpatialEntity>)(_ => { }), (Action)(() => { }) }) is false &&
+                Property(job, "FailedDestination") == crate, "The open crate outlived the close deadline.");
+            var objective = CleanupObjective(engineer)!;
+            objective.GetType().GetMethod("Cancel", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(objective, null);
+            Advance(1);
+            Check(CleanupObjective(engineer) == null && rod.ParentInventory?.Owner == crate && Finishes() == 0,
+                "The failed job disturbed the rod or reported completion.");
+        }
+        else
+        {
+            Until(() => container.Locked && crate.HasTag(Shielding) && Finishes() == 1, 3,
+                "The engineer did not leave the rod in a closed, shielded crate.");
+        }
+        Until(() => manager.CurrentObjective == routine, 3, "The engineer did not resume routine work.");
+        Check(controller.User == null && Finishes() == (closeTimesOut ? 0 : 1), "The cleanup did not release the crate cleanly.");
+
+        int Finishes() => events.Count(entry => entry.GetType().Name == "RodCleanupFinished" && Property(entry, "Rod") == rod);
+    });
+
+    private void CrewRetriesCrate()
+    {
+        Hull compartment = GetSubmarineRoom();
+        var engineer = SpawnCharacter("engineer", 0, compartment: compartment);
+        engineer.GodMode = true;
+        var manager = ((HumanAIController)engineer.AIController).ObjectiveManager;
+        manager.AddObjective(new AIObjectiveGoTo(engineer, engineer, manager, repeat: true)
+        {
+            OverridePriority = AIObjectiveManager.HighestOrderPriority
+        });
+        var player = SpawnCharacter("captain", 20, player: true, compartment: compartment);
+        var first = SpawnItem(CrateId, 20, compartment);
+        var second = SpawnItem(CrateId, 90, compartment);
+        var rod = SpawnItem(SpentRodId, 10, compartment);
+        var cleanup = Field(ModUpdate.Target, "cleanup")!;
+        var jobs = (IDictionary)Field(cleanup, "jobs")!;
+        RunPluginUpdate();
+        var job = jobs[rod];
+        Check(Field(job, "destination") == first && rod.ParentInventory == null, "The test did not reserve the first crate before pickup.");
+        var controller = first.GetComponent<Controller>();
+        Check(controller.Select(player), "The player could not occupy the reserved crate.");
+        player.SelectedItem = first;
+        Until(() => Field(jobs[rod], "destination") == second, 4, "Cleanup did not switch to the next crate.");
+        Check(((IDictionary)Field(cleanup, "failedDestinations")!).Contains((rod, first)),
+            "The failed crate was not put on cooldown.");
+        Check(controller.User == player && player.IsAnySelectedItem(first), "Cleanup interrupted the player using the first crate.");
+        player.SelectedItem = null;
+        Until(() => rod.ParentInventory?.Owner == second && second.GetComponent<ItemContainer>().Locked &&
+            second.HasTag(Shielding), 10, "Cleanup did not finish with the alternate crate.");
+    }
 
     private void FirefighterHandoff(bool onOutpost)
     {

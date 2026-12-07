@@ -16,6 +16,7 @@ public sealed class Plugin : IBarotraumaPlugin
     private readonly CleanupAssignments cleanup;
     private readonly RodAnnouncements rodAnnouncements;
     private readonly NpcGeigerCounters npcCounters;
+    private readonly Decontamination decontamination;
 #if CLIENT && DEBUG
     private ManualScenarios? manualScenarios;
 #endif
@@ -31,6 +32,8 @@ public sealed class Plugin : IBarotraumaPlugin
         cleanup = new CleanupAssignments(protection, events);
         rodAnnouncements = new RodAnnouncements(events, threats, cleanup);
         radiationResponse = new IndirectRadiationResponse(events, threats, avoidance);
+        decontamination = new Decontamination(radiationResponse, protection, cleanup, firefighting);
+        radiationResponse.IsAwaitingSelfTreatment = decontamination.IsAwaitingSelfTreatment;
         npcCounters = new NpcGeigerCounters(radiationResponse, threats, cleanup);
         avoidance.IsKnownDanger = radiationResponse.IsKnownDanger;
         avoidance.IsPendingDanger = radiationResponse.IsPendingDanger;
@@ -102,12 +105,16 @@ public sealed class Plugin : IBarotraumaPlugin
         response.Update(deltaTime);
         submarineResponse.Update(deltaTime);
         radiationResponse.Update(deltaTime);
-        if (GameMain.GameSession is { RoundEnding: false } && Level.Loaded != null) { npcCounters.Update(); }
+        if (GameMain.GameSession is { RoundEnding: false } && Level.Loaded != null)
+        {
+            decontamination.Update();
+            npcCounters.Update();
+        }
         protection.Update();
     }
 
     private bool NeedsProtection(Character npc) => cleanup.IsResponding(npc) || firefighting.HasFireWork(npc) ||
-        ThreatAvoidance.HasEmergencyWork(npc) || avoidance.IsResponding(npc);
+        ThreatAvoidance.HasEmergencyWork(npc) || avoidance.IsResponding(npc) || decontamination.IsResponding(npc);
 
     private bool HasNearbyRadiation(Character npc, Hull room) => radiationResponse.IsKnownDanger(npc, room) ||
         radiationResponse.IsPendingDanger(npc, room) || threats.Rods.Keys.Any(rod => ExposedRod.IsNear(npc, rod));
@@ -117,6 +124,7 @@ public sealed class Plugin : IBarotraumaPlugin
         response.Reset(keepOutpostStock);
         submarineResponse.Reset();
         rodAnnouncements.Reset();
+        decontamination.Reset();
         npcCounters.Reset();
         radiationResponse.Reset();
         avoidance.Reset();

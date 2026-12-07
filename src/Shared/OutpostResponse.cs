@@ -449,12 +449,13 @@ internal sealed class OutpostResponse
                 ExposedRod.GetRoom(pair.Value.Rod)?.FireSources.Count > 0 ||
                 CleanupMovementFailed(pair.Key, pair.Value, now) ||
                 !cleanupAssignments.Continue(pair.Value, now, target => Move(pair.Key, target, now, keepGear: pair.Value.UsesOcean),
-                    () => StopTask(pair.Key)))
+                    () => StopForCleanupAction(pair.Key, pair.Value)))
             {
                 cleanupAssignments.Release(pair.Value);
                 StopTask(pair.Key);
                 cleanups.Remove(pair.Key);
-                if ((unavailable || pair.Value.Failed) && incidents.TryGetValue(pair.Value.Rod, out var retry))
+                if ((unavailable || pair.Value.Failed || pair.Value.FailedDestination != null) &&
+                    incidents.TryGetValue(pair.Value.Rod, out var retry))
                 {
                     retry.RetryAt = now;
                 }
@@ -496,14 +497,28 @@ internal sealed class OutpostResponse
 
     private bool CleanupMovementFailed(Character npc, EngineerCleanup job, double now)
     {
-        if (!tasks.TryGetValue(npc, out var task) || npc.AIController is not HumanAIController ai) { return false; }
+        if (!tasks.TryGetValue(npc, out var task) || task.Objective is OutpostCrateInteraction ||
+            npc.AIController is not HumanAIController ai) { return false; }
         if (task.Objective is { Abandon: true, IsCompleted: false } || task.Progress.IsStalled(npc, task.Target,
                 task.Objective is { Abandon: false, IsCompleted: false } && ai.ObjectiveManager.CurrentObjective == task.Objective, now))
         {
-            job.MarkFailed();
+            job.MarkMovementFailed(task.Target);
             return true;
         }
         return false;
+    }
+
+    private void StopForCleanupAction(Character npc, EngineerCleanup job)
+    {
+        if (job.CrateInteractionTarget is not { } crate)
+        {
+            StopTask(npc);
+            return;
+        }
+        if (tasks.TryGetValue(npc, out var task) && task.Objective is OutpostCrateInteraction { Abandon: false }) { return; }
+
+        var ai = (HumanAIController)npc.AIController;
+        StartTask(npc, crate, new OutpostCrateInteraction(npc, ai), double.PositiveInfinity, new());
     }
 
     private void Move(Character npc, ISpatialEntity target, double now, bool keepGear)
@@ -546,6 +561,15 @@ internal sealed class OutpostResponse
     }
 
     private sealed record NpcTask(ISpatialEntity Target, AIObjective Objective, double Until, MovementProgress Progress);
+
+    private sealed class OutpostCrateInteraction(Character npc, HumanAIController ai)
+        : AIObjective(npc, ai.ObjectiveManager, priorityModifier: 1)
+    {
+        public override Identifier Identifier { get; set; } = "enhancedreactorai.usefuelrodcrate".ToIdentifier();
+        protected override float GetPriority() => Priority = IsAllowed ? AIObjectiveManager.MaxObjectivePriority : 0;
+        protected override bool CheckObjectiveState() => false;
+        protected override void Act(float deltaTime) => ai.SteeringManager.Reset();
+    }
 
     // A distinct objective type keeps AddObjective from replacing the game's own GoTo orders.
     private sealed class OutpostMovement : AIObjectiveGoTo

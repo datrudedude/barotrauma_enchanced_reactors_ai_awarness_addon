@@ -11,4 +11,8 @@
   <enhancedreactorai.radiation.warning.location>Radiation detected in [room]!</enhancedreactorai.radiation.warning.location>
   <enhancedreactorai.radiation.clear.source>No radiation detected near [source] in [room].</enhancedreactorai.radiation.clear.source>
   <enhancedreactorai.radiation.clear.location>No radiation detected at the last reading in [room].</enhancedreactorai.radiation.clear.location>
+  <enhancedreactorai.decon.self.detected>I'm contaminated and need decontamination.</enhancedreactorai.decon.self.detected>
+  <enhancedreactorai.decon.shower.finished>I'm clear of contamination.</enhancedreactorai.decon.shower.finished>
+  <enhancedreactorai.decon.spray.started>I'm starting decontamination on [target].</enhancedreactorai.decon.spray.started>
+  <enhancedreactorai.decon.spray.finished>Decontamination complete for [target].</enhancedreactorai.decon.spray.finished>
 </infotexts>

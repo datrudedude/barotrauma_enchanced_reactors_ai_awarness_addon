@@ -50,9 +50,10 @@ internal sealed partial class OutpostScenarios
             var supplies = cabinet.OwnInventory.AllItems.Append(cabinet).ToArray();
             stock.Invoke(null, new object[] { supplies, outpost });
             Entity.Spawner.Update(createNetworkEvents: false);
-            foreach (var counter in new[] { engineer, guard }.SelectMany(npc => npc.Inventory.AllItems).Concat(CabinetCounters()))
+            foreach (var item in new[] { engineer, guard }.SelectMany(npc => npc.Inventory.AllItems)
+                         .Concat(cabinet.OwnInventory.AllItems))
             {
-                if (counter.Prefab.Identifier == GeigerId && !items.Contains(counter)) { items.Add(counter); }
+                if (!items.Contains(item)) { items.Add(item); }
             }
         }
 

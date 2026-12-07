@@ -15,7 +15,7 @@ NPCs report loose rods on the floor at outposts and aboard submarines. Submarine
 - When retreating, NPCs look for a compartment clear of both exposed rods and radiation sources they know about. An unreported Geiger hazard can still go unnoticed.
 - After reaching safety, NPCs can keep wandering along safe routes. If the idle route crosses a compartment with a known source, they take a safe detour or wait away from the ladder or stairs. Orders and emergency work still take priority.
 - Brief movements of a portable source across a hatch or ladder do not reverse the retreat. A sustained move changes the danger compartment. Fire, flooding, low oxygen, lethal pressure, and visible hostiles invalidate a refuge, and emergency work takes priority over withdrawal.
-- NPCs who learn they are the source of contamination wait where they are when idle and safe. Work, orders, firefighting, and nearby hazards take priority. An all-clear resumes normal idling.
+- NPCs who learn they are the source of contamination announce it and look for a usable decontamination shower. If a shower is unavailable, they wait where they are when idle and safe. An all-clear resumes normal idling.
 - When a counter briefly loses and regains contact with a known contaminated character, NPCs keep treating that character as the source. A contaminated NPC can still retreat from a separate radiation source.
 - Three seconds of confirmed silence near the source or measurement point clears that alert. A weak signal still interrupts the silence check. Silence at a moved source's old location only clears that point. An all-clear leaves other alerts in the same compartment intact. A new medium reading from a cleared source raises a fresh alert immediately.
 
@@ -26,6 +26,14 @@ NPCs report loose rods on the floor at outposts and aboard submarines. Submarine
 - An NPC keeps the counter on near a visible exposed rod or a known source or last known location. It keeps measuring briefly after leaving or hearing an all-clear. NPCs can verify known locations along their normal route. They continue to avoid radiation and do not receive a separate order to investigate.
 - Idle NPCs show an automatic scan by holding the counter in a free hand. At the end of the scan or when work arrives, they stow it or switch it off and drop it if their inventory is full. Collecting a counter from the floor or a cabinet requires ordinary inventory space.
 
+## Decontamination
+
+- NPCs compare routes to available showers, including any trip to pick up a separate Deconsol tank. A shower needs a safe route and enough space for the NPC to use it. NPCs can load an empty shower from available supplies.
+- NPCs can use a sprayer on a known contaminated NPC or corpse. Engineers are preferred when available. A hostile target or a patient already going to a shower is excluded. The worker tries to equip a hazmat suit first and can proceed if one is unavailable.
+- Orders, firefighting, combat, rescue, and escape from a separate hazard take priority. Decontaminating another NPC takes priority over waiting because of one's own contamination.
+- NPCs replace empty tanks and cartridges for other substances, setting the old cartridge down beside the device. They use any remaining Deconsol and fetch a refill when it runs out. If supplies run out, unfinished treatment can resume when more Deconsol becomes available, even below the threshold for a fresh Geiger alert.
+- NPCs announce the start of spraying and successful treatment. Confirmed completion clears that character's radiation alert. Spraying also clears the radiation emitted by a treated corpse. Workers try to put borrowed gear away after treatment.
+
 ## Outposts
 
 - Civilians look for a safe compartment and use suitable protection when available. Merchants can leave their posts and return once the hazard is resolved.
@@ -33,6 +41,7 @@ NPCs report loose rods on the floor at outposts and aboard submarines. Submarine
 - A confirmed incident costs 5 reputation points. Each local NPC death attributable to exposure from the player's rod costs another 5 points, subject to the vanilla limit. An unattended rod with no identified culprit still prompts a response and carries no reputation penalty on its own.
 - Attributing a death requires a significant dose from the rod. If a faulty reactor or another known source could account for an increase in exposure, that increase is excluded. A new source does not erase a dose already attributed to the rod. Treatment reduces the remaining attributed dose.
 - Outposts can replenish standard hazmat suits, tongs, and shielded crates. This gives NPCs a chance to deal with a rod when the outpost layout lacks the equipment. Placement depends on the storage available at the outpost.
+- A new outpost can stock one sprayer and one usable Deconsol tank in compatible shared cabinets. Each item is stocked only if its supply is missing. The outpost uses that stock for the rest of the round.
 
 ## Submarines
 
@@ -49,6 +58,8 @@ If the tongs reject a rod or lose it in transit, the NPC tries picking the rod u
 NPCs remove protection the addon equipped after the hazard is resolved and they have been safe for five seconds. They return it to an accessible cabinet in the current compartment or set it down for someone else to use. Clothing they equipped on their own stays under vanilla control.
 
 When a rod cannot go into a reactor, NPCs look for a shielded crate with room, then an available deconstructor. At an outpost, the last resort is to release the rod through the outer hatch of a suitable airlock. The NPC chooses the disposal method before picking up the rod. For airlock disposal, they try to get a reinforced hazmat suit and can switch from a standard suit before carrying the rod. They can still release it from inside the airlock without a suit. If no disposal method is available, the rod stays in the game and NPCs continue treating it as a hazard.
+
+The responder finishes crate disposal after the lid closes and the crate shields the rod. If the chosen crate becomes unusable before the transfer, the responder can try another destination or resume normal work until a destination is available.
 
 When a compartment with a rod catches fire, firefighting takes precedence over cleanup. An engineer who already has protection or can get a suit gets first priority. That lets the engineer keep the protection for cleanup after the fire. Dead, incapacitated, arrested, or immobilized NPCs give up cleanup and firefighting assignments so another eligible NPC can take over. Unprotected NPCs hold back from automatically joining while the assigned firefighter is putting on a suit or a protected NPC is actively fighting the fire. Vanilla firefighting resumes when no protected responder can take over. Explicit firefighting orders remain in effect.
 

@@ -63,6 +63,10 @@ internal sealed partial class OutpostScenarios
             ("crew avoid exposed rods aboard a submarine", CrewAvoidsRods),
             ("crew prioritize firefighting over rod avoidance", () => CrewPrioritizesFire(cleanup: false)),
             ("engineer prioritizes deck cleanup and fetches gear", CrewCleansUpRod),
+            ("crew closes a floor crate after loading a depleted rod", () => CrewUsesCrate(onShelf: false)),
+            ("crew retrieves and closes a stowed fuel rod crate", () => CrewUsesCrate(onShelf: true)),
+            ("crew releases its assignment when the crate stays open", () => CrewUsesCrate(onShelf: false, closeTimesOut: true)),
+            ("crew retries with another crate after losing its reserved destination", CrewRetriesCrate),
             ("engineer prioritizes firefighting over rod cleanup", () => CrewPrioritizesFire(cleanup: true)),
             ("the reactor room is excluded from idle destinations without disallowing orders", ReactorRoomIdle),
             ("scripted occupants are exempt from the reactor-room idle restriction", ReactorRoomAssignedOccupant),
@@ -116,6 +120,12 @@ internal sealed partial class OutpostScenarios
             ("crew leave Geiger counters alone when only hand slots are free", GeigerPickupNeedsInventorySlot),
             ("NPC Geiger schedule reacts to new cues and releases the switch", GeigerSchedule),
             ("NPC Geiger presentation leaves equipment and work orders alone", GeigerPresentation),
+            ("decontamination shower fetches a separate tank and resumes after restocking", ShowerDecontamination),
+            ("decontamination sprayer drops foreign and depleted tanks before resuming", SprayDecontamination),
+            ("decontamination stops radiation from a treated corpse", CorpseDecontamination),
+            ("decontamination lets two infected NPCs treat each other", MutualDecontamination),
+            ("decontamination prefers an engineer and yields to orders and fire", DecontaminationHandoff),
+            ("decontamination stocks the device and tank independently", DecontaminationStock),
             ("NPC Geiger scans discover sources and confirm quiet on their own", AutonomousGeiger)
         };
         string? filter = Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER");
@@ -328,10 +338,16 @@ internal sealed partial class OutpostScenarios
             Advance(Step);
             StepCleanup();
         }
-        Check(rod.ParentInventory?.Owner == crate, "The worker did not finish disposal after losing the grip.");
+        for (int step = 0; step < 15 && Property(job, "Completed") is not true; step++)
+        {
+            Advance(0.25f);
+            StepCleanup();
+        }
+        Check(rod.ParentInventory?.Owner == crate && Property(job, "Completed") is true,
+            "The worker did not finish disposal after losing the grip.");
 
         void StepCleanup() => advance.Invoke(job,
-            new object[] { now, (Action<ISpatialEntity>)(_ => { }), (Action)(() => { }), (Action)(() => { }) });
+            new object[] { Timing.TotalTimeUnpaused, (Action<ISpatialEntity>)(_ => { }), (Action)(() => { }), (Action)(() => { }) });
     }
 
     private void WitnessedCarrier()
