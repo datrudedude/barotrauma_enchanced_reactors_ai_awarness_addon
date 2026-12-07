@@ -20,12 +20,20 @@ GitHub Actions caches Barotrauma Dedicated Server by its public Steam build ID a
 
 Before uploading the `EnhancedReactorAIMod` artifact or giving it to SteamCMD, [WorkshopRelease.ps1](../scripts/WorkshopRelease.ps1) requires exactly the addon manifest, plugin metadata, two translation files, and one client and server DLL under each of `Windows/` and `Linux/`. It also checks that the plugin metadata registers all four DLLs. Use the staged artifact for manual client smoke tests on either OS before publishing changes to client behavior.
 
-To verify the environment or inspect a release candidate, open **Actions → Workshop CI → Run workflow**, select `main`, and leave `publish` disabled. Supply `release_tag` to also check a published GitHub Release and compare its package with Workshop. Leave the tag blank for a regular full build and scenario run. Both modes skip the approval and upload jobs.
+To verify the environment or inspect a release candidate, open **Actions → Workshop CI → Run workflow**, select `main`, and leave both `publish` and `attach_release_asset` disabled. Supply `release_tag` to also check a published GitHub Release and compare its package with Workshop. Leave the tag blank for a regular full build and scenario run. Both modes skip the approval and publication jobs.
+
+## Attach the GitHub Release download
+
+Create a published stable GitHub Release tagged at the `main` commit being built, with its numeric version matching the mod manifest. Run **Workshop CI** from `main` with the exact `release_tag` and enable `attach_release_asset`. Leave `publish` disabled for a GitHub-only upload, including when that version is already live on Steam.
+
+The workflow attaches `EnhancedReactorAIMod-<version>-Windows-Linux.zip` under **Assets**. It contains one ready-to-install mod folder with all four DLLs. A rerun leaves a byte-identical asset in place, and reports a conflict instead of replacing a different file with the same name. If a failed upload leaves an empty, incomplete asset, remove that incomplete asset before retrying. GitHub's automatic source archives remain available separately.
+
+[Attach-GitHubRelease.ps1](../scripts/Attach-GitHubRelease.ps1) verifies the staged package digest and release tag, then creates the ZIP with a stable file order and timestamps. The attachment job has repository contents write access but does not receive Steam credentials.
 
 ## Update Steam Workshop
 
 1. Merge the mod with a three-part version, for example `0.4.0`. Create a published stable GitHub Release whose tag points to that exact commit. Use the version by itself or a tag such as `v0.4.0` or `release-0.4.0`.
-2. Start **Workshop CI** manually from `main` with `publish` enabled and set `release_tag` to the exact GitHub tag. The tag's numeric version must match the manifest and all four DLLs and be newer than the live Workshop version. The release body becomes the Workshop change note. A blank body uses `Version <number>`.
+2. Start **Workshop CI** manually from `main` with `publish` enabled and set `release_tag` to the exact GitHub tag. The tag's numeric version must match the manifest and all four DLLs and be newer than the live Workshop version. The workflow attaches the built ZIP to GitHub before uploading the same package to Steam. The release body becomes the Workshop change note. A blank body uses `Version <number>`.
 3. If the warning says only the version changed, open **Review deployments → Approve and deploy** for `workshop-version-only` to continue with the already built artifact. The comparison uses a fingerprint of the addon's sources and build inputs excluding the version. The staged manifest stores one fingerprint in an XML comment. A package with no known fingerprint still goes through the version and byte checks.
 
 Before calling SteamCMD, the workflow checks the downloaded artifact against its recorded digest and rechecks the release tag, `main` tip, and live Workshop revision. After submission it checks the live version and file hashes. If Steam confirmation times out, check the [addon's Workshop page](https://steamcommunity.com/sharedfiles/filedetails/?id=3850605209) before retrying. A run whose release version is already live will be rejected, including after an earlier run lost confirmation.

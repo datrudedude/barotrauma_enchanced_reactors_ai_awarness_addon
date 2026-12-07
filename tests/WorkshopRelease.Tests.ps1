@@ -100,7 +100,30 @@ try {
             'Fixture bytes' | Set-Content -LiteralPath (Join-Path $folder "EnhancedReactorAI.$target.dll")
         }
     }
-    $null = Get-WorkshopPackageHash $package -RequireAddonLayout
+    $packageHash = Get-WorkshopPackageHash $package -RequireAddonLayout
+    $archiveName = 'EnhancedReactorAIMod-0.3.11-Windows-Linux.zip'
+    $archive = Join-Path $repoRoot $archiveName
+    New-AddonReleaseArchive $package $archive
+    $extracted = Join-Path $repoRoot 'extracted'
+    [IO.Compression.ZipFile]::ExtractToDirectory($archive, $extracted)
+    Assert-Equal (Get-WorkshopPackageHash (Join-Path $extracted 'EnhancedReactorAIMod') -RequireAddonLayout) $packageHash
+
+    foreach ($file in Get-ChildItem -LiteralPath $package -File -Recurse) {
+        $file.LastWriteTimeUtc = [datetime]::UtcNow.AddDays(-1)
+    }
+    $rebuilt = Join-Path $repoRoot 'rebuilt.zip'
+    New-AddonReleaseArchive $package $rebuilt
+    $archiveHash = (Get-FileHash -LiteralPath $archive).Hash
+    Assert-Equal (Get-FileHash -LiteralPath $rebuilt).Hash $archiveHash
+    $digest = 'sha256:' + $archiveHash.ToLowerInvariant()
+    $githubRelease = [pscustomobject]@{ Assets = @() }
+    Assert-Equal (Test-AddonReleaseAsset $githubRelease $archiveName $digest) $false
+    $githubRelease.Assets = @([pscustomobject]@{ name = $archiveName; state = 'uploaded'; digest = $digest })
+    Assert-Equal (Test-AddonReleaseAsset $githubRelease $archiveName $digest) $true
+    Assert-Rejected { Test-AddonReleaseAsset $githubRelease $archiveName 'sha256:other' } '*will not be overwritten*'
+    $githubRelease.Assets[0].state = 'starter'
+    Assert-Rejected { Test-AddonReleaseAsset $githubRelease $archiveName $digest } '*will not be overwritten*'
+
     $pluginInfoPath = Join-Path $package 'PluginInfo.xml'
     $pluginInfo = [xml](Get-Content -LiteralPath $pluginInfoPath -Raw)
     $linuxClient = $pluginInfo.SelectSingleNode('/PluginInfo/MainAssemblyInfo[@platforms="Linux" and @targets="Client"]')
