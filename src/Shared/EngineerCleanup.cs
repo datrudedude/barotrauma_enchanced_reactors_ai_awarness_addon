@@ -193,9 +193,9 @@ internal sealed class EngineerCleanup
         {
             return false;
         }
+        if (crateOpenUntil is { } openUntil && now >= openUntil) { return FailCrate(); }
         if (!engineer.CanInteractWith(destination))
         {
-            if (crateOpenUntil.HasValue) { return FailCrate(); }
             move(destination);
             return true;
         }
@@ -240,7 +240,7 @@ internal sealed class EngineerCleanup
     private bool LoadCrate(double now, Item destination, ItemContainer container, Action stop)
     {
         crateOpenUntil ??= now + CrateOpenSeconds;
-        if (now >= crateOpenUntil || destination.ParentInventory != null || crateController == null)
+        if (destination.ParentInventory != null || crateController == null)
         {
             return FailCrate();
         }
@@ -252,7 +252,9 @@ internal sealed class EngineerCleanup
             selectedCrate = true;
             return true;
         }
-        if (crateController.User != engineer || !engineer.IsAnySelectedItem(destination)) { return FailCrate(); }
+        if (crateController.User != engineer) { return FailCrate(); }
+        // The native controller releases a lost selection on its next update.
+        if (!engineer.IsAnySelectedItem(destination)) { return true; }
         selectedCrate = true;
         // A crate removed from a shelf can still be unlocked before the controller opens it.
         if (container.Locked || !container.CanBeSelected || !engineer.CanAccessInventory(container.Inventory)) { return true; }

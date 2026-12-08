@@ -153,6 +153,7 @@ internal sealed partial class OutpostScenarios
         var container = crate.GetComponent<ItemContainer>();
         var rod = SpawnItem(SpentRodId, -35, compartment);
         rod.Condition = 0;
+        SuspendNativeEvacuation(engineer);
         Check(rod.HasTag(Active), "The depleted fixture rod did not emit radiation.");
         Until(() => controller.User == engineer && !container.Locked, 12, "The engineer did not open the crate.");
         Check(rod.GetRootInventoryOwner() == engineer, "The engineer opened the crate before collecting the rod.");

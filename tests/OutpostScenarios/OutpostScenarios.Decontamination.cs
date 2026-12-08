@@ -118,8 +118,11 @@ internal sealed partial class OutpostScenarios
         var counter = CarryCounter(observer);
         Contaminate(first, 42);
         Until(() => Knows(second, first), 5, "The second NPC did not learn which character emitted.");
-        observer.TeleportTo(RoomCenter(room) + new Vector2(155, 0));
+        // Give the second reading its own counter history and keep it outside the other emitter's range.
+        counter.Remove();
+        observer.TeleportTo(RoomCenter(room) + new Vector2(190, 0));
         Contaminate(second, 42);
+        counter = CarryCounter(observer);
         Until(() => Knows(first, second), 5, "The first NPC did not learn which character emitted.");
         observer.Remove();
         counter.Remove();

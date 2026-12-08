@@ -524,7 +524,7 @@ internal sealed class OutpostResponse
     private void Move(Character npc, ISpatialEntity target, double now, bool keepGear)
     {
         SuspendMerchantOrder(npc);
-        if (tasks.TryGetValue(npc, out var old) && old.Target == target && !old.Objective.Abandon &&
+        if (tasks.TryGetValue(npc, out var old) && old.Target == target && old.Objective is OutpostMovement && !old.Objective.Abandon &&
             !old.Objective.IsCompleted && now < old.Until &&
             old.Objective.KeepDivingGearOn == keepGear)
         {
