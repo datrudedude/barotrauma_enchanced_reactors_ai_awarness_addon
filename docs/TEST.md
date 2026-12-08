@@ -29,7 +29,7 @@ Each scenario resets reputation before it starts. Cleanup removes temporary char
 
 ## Manual tests in Barotrauma
 
-Close Barotrauma and run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Build-Mod.ps1 -Configuration Debug -Install` on Windows or `bash scripts/build-mod.sh --configuration Debug --install` on Linux. Enable Enhanced Reactors and the local addon, then open the console with **F3** in the main menu. These commands are available in the Debug client for single-player sessions.
+Install a [local Debug build](DEBUG.md), then enable Enhanced Reactors and the local addon. Open the console with **F3** in the main menu. These commands are available in the Debug client for single-player sessions.
 
 | Command | What to try |
 | --- | --- |

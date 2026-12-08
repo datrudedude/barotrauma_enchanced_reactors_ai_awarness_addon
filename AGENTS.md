@@ -7,6 +7,7 @@ English is the primary language for project documentation. Keep the Windows and 
 - [README.md](README.md) introduces the addon and covers installation and contributor setup. Update it when those workflows change.
 - [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) explains how the addon is built and how it works in the game. Consult it before changing the code and update it when the addon's implementation or constraints change. Keep release and deployment internals in the maintainer guide.
 - [docs/FEATURES.md](docs/FEATURES.md) describes gameplay rules and the reasons behind them.
+- [docs/DEBUG.md](docs/DEBUG.md) covers debugging, manual testing, and installing local Debug builds after feature and bug-fix work.
 - [docs/TEST.md](docs/TEST.md) describes test coverage and how contributors can reproduce checks without maintainer access. For release tooling, document how to run its local checks here, not how to publish a release.
 - [docs/MAINTAINERS.md](docs/MAINTAINERS.md) covers repository settings, release builds and verification, and publishing to GitHub and Steam Workshop. Put maintainer-only instructions and release pipeline details here. Refer to secrets by name only.
 
