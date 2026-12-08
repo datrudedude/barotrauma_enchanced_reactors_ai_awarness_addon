@@ -110,6 +110,8 @@ internal sealed partial class OutpostScenarios
     private void MutualDecontamination()
     {
         RemoveDecontaminationSupplies();
+        // This scenario starts with two complete treatment kits and tests mutual treatment in one room.
+        RemoveEmergencyGear();
         var first = SpawnCharacter("engineer", -75);
         var second = SpawnCharacter("assistant", 75);
         var observer = SpawnCharacter("assistant", -155, player: true);
