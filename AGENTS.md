@@ -12,3 +12,5 @@ English is the primary language for project documentation. Keep the Windows and 
 - [docs/MAINTAINERS.md](docs/MAINTAINERS.md) covers repository settings, release builds and verification, and publishing to GitHub and Steam Workshop. Put maintainer-only instructions and release pipeline details here. Refer to secrets by name only.
 
 Keep the relevant document current when behavior or tests change. Check documentation against the code and scenarios. Keep local paths and secrets out of Git, and verify behavior changes with the server scenarios. Update this file only when general rules or the documentation structure change.
+
+When a required scenario fails before a merge into `main`, preserve its setup and pass criteria while investigating. If it exposes a defect in the change being merged, fix that change and rerun the original scenario. If you confirm a defect in the test itself, document the evidence and obtain separate approval for the scenario change before merging.
