@@ -6,7 +6,7 @@ using Microsoft.Xna.Framework;
 
 namespace EnhancedReactorAI;
 
-internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, RadiationThreats threats, CleanupAssignments cleanup)
+internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, CleanupAssignments cleanup)
 {
     private const double SearchInterval = 5;
     private const double SearchTimeout = 12;
@@ -213,9 +213,7 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Rad
 
     private void Scan(Character npc, Hull room, CounterUse use, double now)
     {
-        bool known = radiation.HasKnownSourceNearby(npc, room) || threats.Rods.Values.Any(source =>
-            source.Carrier != npc && source.Room?.Submarine == room.Submarine && ExposedRod.IsNear(npc, source.Rod) &&
-            npc.CanSeeTarget(ExposedRod.GetSource(source.Rod)));
+        bool known = radiation.HasKnownSourceNearby(npc, room);
         if (known) { use.KeepOnUntil = now + 6; }
         suspicion.ObserveUrgentCues(npc, use.CurrentCues);
         bool urgent = use.CurrentCues.Any(cue => !use.PreviousCues.Contains(cue));

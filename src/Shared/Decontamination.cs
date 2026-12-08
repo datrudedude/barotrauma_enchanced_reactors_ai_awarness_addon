@@ -82,7 +82,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
         foreach (var episode in episodes.Values)
         {
             var npc = episode.Target;
-            if (Knows(npc, episode) && CanAssign(npc) && RadiationSources.Contamination(npc) > 1 &&
+            if (Knows(npc, episode) && CanAssign(npc, selfTreatment: true) && RadiationSources.Contamination(npc) > 1 &&
                 FindPlan(npc, episode.Target, shower: true) is { } plan)
             {
                 var helper = jobs.Values.FirstOrDefault(job => job.Target == npc && !job.Shower);
@@ -91,7 +91,8 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
             }
         }
         var workers = episodes.Values.SelectMany(episode => episode.Informed).Distinct()
-            .Where(CanAssign).OrderByDescending(npc => npc.HasJob("engineer")).ThenBy(npc => npc.ID).ToArray();
+            .Where(npc => CanAssign(npc, selfTreatment: false))
+            .OrderByDescending(npc => npc.HasJob("engineer")).ThenBy(npc => npc.ID).ToArray();
         foreach (var worker in workers)
         {
             var chosen = episodes.Values.Where(episode => episode.Target != worker && Knows(worker, episode) &&
@@ -115,11 +116,14 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
     private bool Knows(Character npc, Episode episode) =>
         episode.Informed.Contains(npc) && (episode.Partial || radiation.KnownContamination(npc).Contains(episode.Target));
 
-    private bool CanAssign(Character npc) => !jobs.ContainsKey(npc) && ResponseEligibility.CanWork(npc) &&
+    private bool CanAssign(Character npc, bool selfTreatment) => !jobs.ContainsKey(npc) &&
+        (selfTreatment || !npc.IsEscorted) && ResponseEligibility.CanWork(npc) &&
         npc.CurrentHull != null && !ThreatAvoidance.HasEmergencyWork(npc) && !cleanup.IsResponding(npc) &&
         npc.AIController is HumanAIController ai && ai.ObjectiveManager.CurrentOrder == null &&
-        ai.ObjectiveManager.CurrentObjective is null or AIObjectiveIdle { Behavior: not AIObjectiveIdle.BehaviorType.StayInHull }
-            or ThreatAvoidanceMovement { Mode: AvoidanceMode.ContaminatedWait or AvoidanceMode.GeigerIdle or AvoidanceMode.Geiger };
+        (ai.ObjectiveManager.CurrentObjective is null or
+            ThreatAvoidanceMovement { Mode: AvoidanceMode.ContaminatedWait or AvoidanceMode.GeigerIdle or AvoidanceMode.Geiger } ||
+         ai.ObjectiveManager.CurrentObjective is AIObjectiveIdle idle &&
+            (idle.Behavior != AIObjectiveIdle.BehaviorType.StayInHull || npc.IsEscorted && selfTreatment));
 
     private Plan? FindPlan(Character npc, Character target, bool shower)
     {
@@ -179,6 +183,9 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
     private static Entity AccessPoint(Item item) => item.GetRootInventoryOwner() as Character ??
         (Entity)(item.RootContainer ?? item);
 
+    private static Hull? Room(Entity entity) =>
+        entity is Character npc ? npc.CurrentHull : ((Item)entity).CurrentHull;
+
     private bool Safe(Character npc, Hull room, Character target) =>
         ThreatAvoidance.IsSafeFor(npc, room) && !radiation.BlocksTreatmentRoute(npc, room, target);
 
@@ -205,7 +212,6 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
 
         Vector2 Relative(Entity entity) => Submarine.GetRelativeSimPositionFromWorldPosition(
             entity.WorldPosition, start.Submarine, entity.Submarine);
-        static Hull? Room(Entity entity) => entity is Character character ? character.CurrentHull : ((Item)entity).CurrentHull;
     }
 
     private void Assign(Character npc, Episode episode, Plan plan, bool shower)

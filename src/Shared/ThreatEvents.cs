@@ -15,9 +15,10 @@ internal abstract record ThreatObservation(RadiationThreat Threat) : ThreatEvent
 internal sealed record ThreatDetected(RadiationThreat Threat) : ThreatObservation(Threat);
 internal sealed record ThreatMoved(RadiationThreat Threat) : ThreatObservation(Threat);
 internal sealed record ThreatResolved(RadiationThreat Threat, bool LocationOnly = false) : ThreatObservation(Threat);
-internal sealed record ThreatReported(ThreatObservation Observation, Character Speaker, Submarine Scope, bool Radio) : ThreatEvent;
+internal sealed record ThreatReported(ThreatObservation Observation, Character Speaker, Submarine Scope, bool Radio,
+    ExposedRod? Sighting = null) : ThreatEvent;
 internal sealed record ThreatWitnessed(ThreatKey Threat, Character Observer) : ThreatEvent;
-internal sealed record RodSighted(ExposedRod Source, Character Observer) : ThreatEvent;
+internal sealed record RodSighted(ExposedRod Source, Character Observer, bool Radio) : ThreatEvent;
 internal sealed record RodCleanupStarted(Item Rod, Character Responder, Hull Room) : ThreatEvent;
 internal sealed record RodCleanupFinished(Item Rod, Character Responder, Hull Room) : ThreatEvent;
 internal sealed record ViolationConfirmed(ThreatIncident Incident, Character Responsible, CampaignMode? Campaign) : ThreatEvent;

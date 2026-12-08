@@ -2,10 +2,109 @@ using System.Collections;
 using System.Reflection;
 using Barotrauma;
 using Barotrauma.Items.Components;
+using Barotrauma.Networking;
 using Microsoft.Xna.Framework;
 
 internal sealed partial class OutpostScenarios
 {
+    private void FloorRodWitness(bool onOutpost)
+    {
+        Hull sourceRoom = onOutpost ? room : GetSubmarineRoom();
+        Hull remoteRoom = Hull.HullList.Where(hull => hull.Submarine == sourceRoom.Submarine &&
+                hull.WaterPercentage < 5 && hull.WorldRect.Width >= 100)
+            .OrderByDescending(hull => Vector2.DistanceSquared(hull.WorldPosition, sourceRoom.WorldPosition)).First();
+        var remote = SpawnCharacter("engineer", 0, compartment: remoteRoom);
+        var wrongChannel = onOutpost ? null : SpawnCharacter("assistant", 25, compartment: remoteRoom);
+        HoldPosition(remote);
+        if (wrongChannel != null) { HoldPosition(wrongChannel); }
+        var rod = SpawnItem(SpentRodId, 0, sourceRoom);
+        rod.AddTag(Active);
+        Advance(0.6f);
+        Check(!Knows(remote, rod) && CleanupObjective(remote) == null,
+            "A distant engineer knew about the floor rod before anyone witnessed it.");
+        var witness = SpawnCharacter("assistant", -35, compartment: sourceRoom);
+        HoldPosition(witness);
+        Until(() => Knows(witness, rod), 2, "The witness needed a counter to recognize the visible rod.");
+        if (onOutpost)
+        {
+            Check(Knows(remote, rod), "The witness did not warn the distant outpost resident.");
+            return;
+        }
+
+        Check(ChatMessage.GetGarbleAmount(remote, witness, ChatMessage.SpeakRange, obstructionMultiplier: 3) >= 1,
+            "The remote crew member was within local chat range.");
+        Check(!Knows(remote, rod), "The floor report reached a distant crewmate without a radio.");
+        rod.Remove();
+        EquipRadio(witness, sourceRoom, 21);
+        EquipRadio(remote, remoteRoom, 21);
+        EquipRadio(wrongChannel!, remoteRoom, 22);
+        var nextRod = SpawnItem(SpentRodId, 0, sourceRoom);
+        nextRod.AddTag(Active);
+        Until(() => Knows(remote, nextRod), 2, "The visual witness's report did not cross the matching radio channel.");
+        Check(!Knows(wrongChannel!, nextRod), "The rod report reached a different radio channel.");
+    }
+
+    private void HiddenRodWitness()
+    {
+        Hull compartment = GetSubmarineRoom();
+        var carrier = SpawnCharacter("assistant", 0, player: true, compartment: compartment);
+        var witness = SpawnCharacter("assistant", 35, compartment: compartment);
+        HoldPosition(witness);
+        var locker = SpawnItem("mediumsteelcabinet".ToIdentifier(), -25, compartment);
+        var rod = SpawnItem(RodId, -25, compartment);
+        Check(locker.OwnInventory.TryPutItem(rod, user: null), "Could not hide the active rod in an unshielded cabinet.");
+        rod.AddTag(Active);
+        Advance(0.75f);
+        Check(!Knows(witness, rod), "The witness saw the rod through the cabinet.");
+        var counter = CarryCounter(carrier);
+        Until(() => IsDetecting(counter), 2, "The counter did not activate before the pulse.");
+        // Seed the native Geiger pulse so the fixture does not damage the submarine with an active reactor effect.
+        var pulse = AfflictionPrefab.Prefabs["radiationsoundmedium".ToIdentifier()].Effects
+            .SelectMany(effect => effect.StatusEffects).Single(effect => effect.Duration == 0.6f);
+        StatusEffect.DurationList.Add(new DurationListElement(pulse, carrier, new[] { carrier }, pulse.Duration, null));
+        Until(() => Knows(witness, rod), 2, "The ER Geiger pulse did not identify the hidden rod.");
+        var record = KnowledgeOf(witness, rod);
+        rod.Drop(null);
+        Advance(0.5f);
+        Check(rod.ParentInventory == null && ReferenceEquals(record, KnowledgeOf(witness, rod)),
+            "Seeing a rod that had been detected by a counter replaced its knowledge record.");
+        var known = (IDictionary)Field(((IDictionary)Field(RadiationResponse, "listeners")!)[witness], "Known")!;
+        Check(known.Keys.Cast<object>().Count(key => Property(key, "Entity") == rod) == 1,
+            "The two means of detection created duplicate rod records.");
+        counter.Remove();
+        var remoteRoom = Hull.HullList.Where(hull => hull.Submarine == compartment.Submarine && hull.WaterPercentage < 5)
+            .OrderByDescending(hull => Vector2.DistanceSquared(hull.WorldPosition, compartment.WorldPosition)).First();
+        var remoteLocker = SpawnItem("mediumsteelcabinet".ToIdentifier(), 0, remoteRoom);
+        Check(remoteLocker.OwnInventory.TryPutItem(rod, user: null), "Could not conceal the rod in a different room.");
+        Advance(1.5f);
+        Check(KnownRoom(witness, rod) == compartment, "A source that moved out of sight updated the witness's memory.");
+        var crate = SpawnItem(CrateId, 0, remoteRoom);
+        Check(crate.OwnInventory.TryPutItem(rod, user: null) && crate.HasTag(Shielding), "Could not shield the moved rod.");
+        Until(() => !Knows(witness, rod), 2, "Shielding the rod did not end the response.");
+    }
+
+    private void PassengerRodResponse()
+    {
+        Hull compartment = GetSubmarineRoom();
+        var passenger = SpawnCharacter("engineer", 0, compartment: compartment);
+        passenger.TeamID = CharacterTeamType.FriendlyNPC;
+        passenger.IsEscorted = true;
+        var idle = ((HumanAIController)passenger.AIController).ObjectiveManager.GetObjective<AIObjectiveIdle>();
+        idle.Behavior = AIObjectiveIdle.BehaviorType.StayInHull;
+        idle.TargetHull = compartment;
+        var crate = SpawnItem(CrateId, 85, compartment);
+        var rod = SpawnItem(SpentRodId, 20, compartment);
+        rod.AddTag(Active);
+        Until(() => Knows(passenger, rod) && RodAvoidance(passenger) != null, 2,
+            "The passenger stayed in the assigned room after seeing the rod.");
+        Check(CleanupObjective(passenger) == null, "An eligible passenger was assigned the cleanup.");
+        Check(rod.ParentInventory == null && rod.DontCleanUp, "Vanilla tidying could take the exposed rod before the crew response.");
+        var crew = SpawnCharacter("assistant", -35, compartment: compartment);
+        Until(() => CleanupObjective(crew) != null || rod.ParentInventory?.Owner == crate, 4,
+            "The available crew member did not take over cleanup.");
+        Check(CleanupObjective(passenger) == null, "The passenger took the cleanup job from the crew member.");
+    }
+
     private void ReactorCleanup(string setup)
     {
         Hull compartment = GetSubmarineRoom();

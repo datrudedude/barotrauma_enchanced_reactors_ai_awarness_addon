@@ -50,6 +50,110 @@ internal sealed partial class OutpostScenarios
         Until(() => Knows(subject, subject), 5, "A new contamination did not start a new alert after the shower.");
     }
 
+    private void PassengerShowerRoute()
+    {
+        Hull start = GetSubmarineRoom();
+        var passenger = SpawnCharacter("assistant", 0, compartment: start);
+        passenger.TeamID = CharacterTeamType.FriendlyNPC;
+        passenger.IsEscorted = true;
+        HoldPosition(passenger);
+        var ai = (HumanAIController)passenger.AIController;
+        var idle = ai.ObjectiveManager.GetObjective<AIObjectiveIdle>();
+        idle.Behavior = AIObjectiveIdle.BehaviorType.StayInHull;
+        idle.TargetHull = start;
+        var (tankRoom, intermediate) = start.GetConnectedHulls(includingThis: false, ignoreClosedGaps: true)
+            .Where(hull => hull.Submarine == start.Submarine && hull.WaterPercentage < 5 && hull.WorldRect.Width > 100)
+            .SelectMany(end => FindPath(end).Nodes.Select(point => point.CurrentHull).OfType<Hull>()
+                .Where(hull => hull != start && hull != end && hull.WorldRect.Width > 100).Distinct()
+                .Select(blocked => (End: end, Blocked: blocked)))
+            .First(pair => !FindPath(pair.End).Unreachable && FindPath(pair.End, pair.Blocked).Unreachable);
+        var witness = SpawnCharacter("assistant", -30, compartment: intermediate);
+        HoldPosition(witness);
+        EquipRadio(witness, intermediate, 31);
+        EquipRadio(passenger, start, 31);
+        var observer = SpawnCharacter("assistant", 30, player: true, compartment: start);
+        var counter = CarryCounter(observer);
+        var shower = SpawnItem(ShowerId, 65, start);
+        shower.GetComponent<Holdable>().AttachToWall();
+        var tank = SpawnItem(DeconsolId, 0, tankRoom);
+        Contaminate(passenger, 40);
+        Until(() => Knows(passenger, passenger), 4, "The passenger did not recognize their own contamination.");
+        counter.Remove();
+        ai.ObjectiveManager.ClearForcedOrder();
+        Until(() => Property(TreatmentOf(passenger), "Tank") == tank, 6, null);
+        if (Property(TreatmentOf(passenger), "Tank") != tank)
+        {
+            var decon = Field(ModUpdate.Target, "decontamination")!;
+            var getPlan = decon.GetType().GetMethod("FindPlan", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var route = decon.GetType().GetMethod("RouteLength", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var canAssign = decon.GetType().GetMethod("CanAssign", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var canUseShower = decon.GetType().GetMethod("CanUseShower", BindingFlags.Static | BindingFlags.NonPublic)!;
+            Check(false, $"The passenger did not reserve the tank while its route was safe. " +
+                $"Can assign={canAssign.Invoke(decon, new object[] { passenger, true })}, " +
+                $"shower={canUseShower.Invoke(null, new object[] { passenger, shower })}, " +
+                $"route={route.Invoke(decon, new Entity[] { passenger, passenger, tank, passenger })}, " +
+                $"plan={getPlan.Invoke(decon, new object[] { passenger, passenger, true })}, " +
+                $"objective={ai.ObjectiveManager.CurrentObjective?.GetType().Name}, " +
+                $"unreachable={ai.UnreachableHulls.Contains(tankRoom)}, tracks={DescribeRadiationTracks()}, " +
+                $"rooms={string.Join(", ", FindPath(tankRoom).Nodes.Select(node => node.CurrentHull).Distinct().Select(hull =>
+                    hull == null ? "outside" : $"{hull.ID}/O2={hull.OxygenPercentage}/P={hull.LethalPressure}/unsafe={ai.UnsafeHulls.Contains(hull)}"))}.");
+        }
+        var job = TreatmentOf(passenger);
+        var path = FindPath(tankRoom);
+        ai.PathSteering.SetPath(path.Nodes.Last().SimPosition, path);
+        var rod = SpawnItem(SpentRodId, 0, intermediate);
+        rod.AddTag(Active);
+        Until(() => Knows(passenger, rod) && TreatmentOf(passenger) != job, 4,
+            "Learning of a rod along the route did not release the unsafe shower assignment.");
+        Check(passenger.CurrentHull != intermediate && tank.GetRootInventoryOwner() != passenger,
+            "The passenger crossed the hazardous compartment to pick up the remote tank.");
+        var localTank = SpawnItem(DeconsolId, -45, start);
+        Until(() => ContaminationOf(passenger) <= 1, 25, "The passenger did not resume treatment using the safe supply.");
+        Check(localTank.ParentInventory?.Owner == shower && tank.ParentInventory == null,
+            "The shower did not use the tank with a safe route.");
+
+        SteeringPath FindPath(Hull end, Hull? blocked = null) =>
+            ai.PathSteering.PathFinder.FindPath(passenger.SimPosition,
+                Submarine.GetRelativeSimPositionFromWorldPosition(RoomCenter(end), start.Submarine, end.Submarine),
+                start.Submarine, startHull: start,
+                nodeFilter: node => node.Waypoint.CurrentHull is { } room &&
+                    room.Submarine == start.Submarine && room != blocked && room.OxygenPercentage > 35 &&
+                    room.WaterPercentage < 50 && room.LethalPressure <= 0 && !ai.UnsafeHulls.Contains(room),
+                endNodeFilter: node => node.Waypoint.CurrentHull == end);
+    }
+
+    private void PassengerSprayTreatment()
+    {
+        Hull compartment = GetSubmarineRoom();
+        var passenger = SpawnCharacter("engineer", 115, compartment: compartment);
+        var patient = SpawnCharacter("assistant", 60, compartment: compartment);
+        var crew = SpawnCharacter("assistant", -55, compartment: compartment);
+        foreach (var escorted in new[] { passenger, patient })
+        {
+            escorted.IsEscorted = true;
+            escorted.TeamID = CharacterTeamType.FriendlyNPC;
+        }
+        HoldPosition(passenger);
+        HoldPosition(patient);
+        HoldPosition(crew);
+        var sprayer = SpawnItem(SprayerId, -55, compartment);
+        var tank = SpawnItem(DeconsolId, -45, compartment);
+        Check(sprayer.OwnInventory.TryPutItem(tank, user: null), "Could not load the sprayer.");
+        var observer = SpawnCharacter("assistant", -120, player: true, compartment: compartment);
+        var counter = CarryCounter(observer);
+        Contaminate(patient, 40);
+        Until(() => Knows(crew, patient) && Knows(passenger, patient), 5,
+            "The passenger and the crew member did not receive the same contamination warning.");
+        counter.Remove();
+        ((HumanAIController)passenger.AIController).ObjectiveManager.ClearForcedOrder();
+        Advance(2);
+        Check(TreatmentOf(passenger) == null, "The escorted engineer was assigned to spray another passenger.");
+        ((HumanAIController)crew.AIController).ObjectiveManager.ClearForcedOrder();
+        Until(() => Property(TreatmentOf(crew), "Target") == patient, 5, "The crew did not accept the passenger for treatment.");
+        Until(() => tank.Condition < tank.MaxCondition && ContaminationOf(patient) < 40, 20,
+            "The crew did not deliver a treatment dose to the passenger.");
+    }
+
     private void SprayDecontamination()
     {
         RemoveDecontaminationSupplies();

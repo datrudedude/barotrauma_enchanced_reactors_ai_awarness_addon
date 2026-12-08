@@ -34,6 +34,7 @@ internal sealed class OutpostResponse
     private readonly ProtectionGear protection;
     private readonly FirefighterPreference firefighterPreference;
     private readonly CleanupAssignments cleanupAssignments;
+    private readonly IndirectRadiationResponse radiation;
     private Submarine? outpost;
     private float untilUpdate;
     private double lastUpdateAt;
@@ -41,7 +42,8 @@ internal sealed class OutpostResponse
     private bool stockAttempted;
 
     internal OutpostResponse(ThreatEvents events, RadiationThreats threats, ThreatAvoidance avoidance,
-        FirefighterPreference firefighterPreference, CleanupAssignments cleanupAssignments, ProtectionGear protection)
+        FirefighterPreference firefighterPreference, CleanupAssignments cleanupAssignments, ProtectionGear protection,
+        IndirectRadiationResponse radiation)
     {
         this.events = events;
         this.threats = threats;
@@ -49,6 +51,7 @@ internal sealed class OutpostResponse
         this.protection = protection;
         this.firefighterPreference = firefighterPreference;
         this.cleanupAssignments = cleanupAssignments;
+        this.radiation = radiation;
         events.Raised += React;
     }
 
@@ -121,7 +124,7 @@ internal sealed class OutpostResponse
         var residents = station.Info.GetOutpostNPCs().ToHashSet();
         Character[] staff = Character.CharacterList.Where(npc => IsStaff(npc, station, residents)).ToArray();
         firefighterPreference.Update(FireScope.Outpost, stationThreats.Select(rod => rod.Room).OfType<Hull>()
-            .Where(room => room.FireSources.Count != 0).ToHashSet(), staff);
+            .Where(room => room.FireSources.Count != 0).ToHashSet(), staff.Where(npc => !npc.IsEscorted));
         items = items.Where(item => !firefighterPreference.IsSuitReserved(item)).ToArray();
         Character[] possibleVictims = activeRods.Length == 0 ? Array.Empty<Character>() :
             Character.CharacterList.Where(npc => npc.IsBot && !npc.Removed && !npc.IsDead &&
@@ -367,9 +370,9 @@ internal sealed class OutpostResponse
         if (target.Key == null) { return false; }
         addressedSuspects.Add(target.Key);
 
-        if (rods.Any(rod => ExposedRod.IsNear(guard, rod)))
+        if (rods.Any(rod => IsKnownNearby(guard, rod)))
         {
-            OutpostEquipment.EquipNearbySuit(guard, items, protection, rods.Where(rod => ExposedRod.IsNear(guard, rod)));
+            OutpostEquipment.EquipNearbySuit(guard, items, protection, rods.Where(rod => IsKnownNearby(guard, rod)));
         }
         StopTask(guard);
         if (activeCombat == null && target.Value.AttemptedGuards.Add(guard))
@@ -389,27 +392,30 @@ internal sealed class OutpostResponse
             StopTask(npc);
             return;
         }
-        Item? nearby = rods.FirstOrDefault(IsExposedToRod);
+        var knownRods = rods.Where(rod => ExposedRod.GetCarrier(rod) != npc &&
+            radiation.KnownRodPlace(npc, rod) != null).ToArray();
+        Item? nearby = knownRods.FirstOrDefault(rod => IsKnownNearby(npc, rod));
         if (nearby == null)
         {
             if (avoidance.Get(npc, AvoidanceMode.OutpostRod) is { SourceRoom: { } hazardRoom } oldTask &&
-                now < oldTask.Until && rods.Any(rod => threats.PlanningRoom(rod) == hazardRoom) &&
+                now < oldTask.Until && knownRods.Any(rod => radiation.KnownRodRoom(npc, rod) == hazardRoom) &&
                 ThreatAvoidance.IsSafeFor(npc, oldTask.Refuge) &&
-                !rods.Any(rod => threats.PlanningRoom(rod) == oldTask.Refuge) &&
+                !IsExposedRoom(oldTask.Refuge) &&
                 avoidance.IsKnownDanger?.Invoke(npc, oldTask.Refuge) != true)
             {
                 // Hold a refuge for a short time instead of returning straight into the hazard.
-                OutpostEquipment.EquipNearbySuit(npc, items, protection, rods.Where(rod => ExposedRod.GetRoom(rod) == hazardRoom));
+                OutpostEquipment.EquipNearbySuit(npc, items, protection,
+                    knownRods.Where(rod => radiation.KnownRodRoom(npc, rod) == hazardRoom));
                 return;
             }
             StopTask(npc);
             return;
         }
         if (npc.CurrentHull is not { } room) { return; }
-        var sourceRoom = threats.PlanningRoom(nearby);
+        var sourceRoom = radiation.KnownRodRoom(npc, nearby);
         var previous = avoidance.Get(npc, AvoidanceMode.OutpostRod);
         var refuge = previous is { Goal: { Abandon: false, IsCompleted: false } } &&
-            ThreatAvoidance.IsSafeFor(npc, previous.Refuge) && !rods.Any(rod => threats.PlanningRoom(rod) == previous.Refuge) &&
+            ThreatAvoidance.IsSafeFor(npc, previous.Refuge) && !IsExposedRoom(previous.Refuge) &&
             avoidance.IsKnownDanger?.Invoke(npc, previous.Refuge) != true
             ? previous.Refuge
             : FindRefuge(ignoreClosedGaps: true);
@@ -422,29 +428,34 @@ internal sealed class OutpostResponse
         }
         else { StopTask(npc); }
 
-        bool IsExposedToRod(Item rod)
-        {
-            Hull? planned = threats.PlanningRoom(rod);
-            if (ExposedRod.GetCarrier(rod) is { IsOnPlayerTeam: false } carrier)
-            {
-                return carrier != npc && planned == npc.CurrentHull;
-            }
-            if (ExposedRod.GetRoom(rod) != planned) { return planned == npc.CurrentHull; }
-            return ExposedRod.IsNear(npc, rod) || IsMerchant(npc) && planned == npc.CurrentHull;
-        }
+        bool IsExposedRoom(Hull hull) => knownRods.Any(rod =>
+            radiation.KnownRodRoom(npc, rod) == hull || radiation.RodCrossing(npc, rod, hull));
 
         Hull? FindRefuge(bool ignoreClosedGaps) =>
-            avoidance.FindRefuge(npc, room, hull => hull.Submarine != station ||
-                rods.Any(rod => threats.PlanningRoom(rod) == hull || threats.Crossing(rod, hull)),
+            avoidance.FindRefuge(npc, room, hull => hull.Submarine != station || IsExposedRoom(hull),
                 ignoreClosedGaps,
-                clearance: hull => rods.Min(rod => Vector2.Distance(hull.WorldPosition, ExposedRod.GetSource(rod).WorldPosition) / ExposedRod.GetRange(rod)));
+                clearance: hull => knownRods.Min(rod => Vector2.Distance(hull.WorldPosition,
+                    radiation.KnownRodPlace(npc, rod)!.Value.WorldPosition) / ExposedRod.GetRange(rod)));
+    }
+
+    private bool IsKnownNearby(Character npc, Item rod)
+    {
+        if (radiation.KnownRodPlace(npc, rod) is not { } place) { return false; }
+        if (ExposedRod.GetCarrier(rod) is { IsOnPlayerTeam: false } ||
+            ExposedRod.GetRoom(rod) != place.Room || IsMerchant(npc))
+        {
+            return place.Room == npc.CurrentHull;
+        }
+        float range = ExposedRod.GetRange(rod);
+        return Vector2.DistanceSquared(npc.WorldPosition, place.WorldPosition) < range * range &&
+            (place.Room == npc.CurrentHull || npc.CanSeeTarget(place.Room));
     }
 
     private void AssignEngineers(Item[] rods, Character[] staff, Item[] items, Submarine station, double now)
     {
         foreach (var pair in cleanups.ToArray())
         {
-            bool unavailable = !ResponseEligibility.CanWork(pair.Key) || pair.Key.BothHandsDisabled;
+            bool unavailable = pair.Key.IsEscorted || !ResponseEligibility.CanWork(pair.Key) || pair.Key.BothHandsDisabled;
             if (!staff.Contains(pair.Key) || unavailable || firefighterPreference.HasFireWork(pair.Key) ||
                 ExposedRod.GetRoom(pair.Value.Rod)?.FireSources.Count > 0 ||
                 CleanupMovementFailed(pair.Key, pair.Value, now) ||
@@ -472,7 +483,8 @@ internal sealed class OutpostResponse
             {
                 continue;
             }
-            var candidates = staff.Where(npc => ResponseEligibility.CanWork(npc) && !cleanups.ContainsKey(npc) && !npc.BothHandsDisabled &&
+            var candidates = staff.Where(npc => !npc.IsEscorted && ResponseEligibility.CanWork(npc) &&
+                    radiation.KnowsRodAt(npc, rod, ExposedRod.GetRoom(rod)) && !cleanups.ContainsKey(npc) && !npc.BothHandsDisabled &&
                     !firefighterPreference.HasFireWork(npc) &&
                     npc.AIController is HumanAIController ai &&
                     !ai.ObjectiveManager.Objectives.Any(goal => goal is AIObjectiveCombat &&

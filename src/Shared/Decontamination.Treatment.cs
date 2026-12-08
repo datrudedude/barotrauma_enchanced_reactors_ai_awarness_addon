@@ -38,7 +38,10 @@ internal sealed partial class Decontamination
             coordinator.Safe(character, room, Target) && objectiveManager.CurrentOrder == null &&
             !ThreatAvoidance.HasEmergencyWork(character) && !coordinator.cleanup.IsResponding(character) &&
             OutpostEquipment.IsAvailableTo(Device, character) &&
-            (Shower ? CanUseShower(character, Device) : IsFriendly(character, Target)) &&
+            (Shower
+                ? CanUseShower(character, Device) && Device.CurrentHull is { } showerRoom &&
+                  coordinator.Safe(character, showerRoom, Target)
+                : !character.IsEscorted && IsFriendly(character, Target)) &&
             Target.CurrentHull is { } targetRoom && coordinator.Safe(character, targetRoom, Target);
 
         public override Identifier Identifier { get; set; } = ("enhancedreactorai.decon." + (shower ? "shower" : "spray")).ToIdentifier();
@@ -147,7 +150,8 @@ internal sealed partial class Decontamination
             previousTank = null;
             noProgressSince = null;
             if (Tank is not { } tank || !IsChargedTank(tank) || !OutpostEquipment.IsAvailableTo(tank, character) ||
-                !IsLooseTank(tank) || coordinator.IsReserved(tank, this))
+                !IsLooseTank(tank) || coordinator.IsReserved(tank, this) || Room(AccessPoint(tank)) is not { } tankRoom ||
+                !coordinator.Safe(character, tankRoom, Target))
             {
                 Tank = coordinator.FindRefill(this);
                 if (Tank is not { } replacement) { Abandon = true; return false; }
@@ -283,6 +287,12 @@ internal sealed partial class Decontamination
                     !coordinator.Safe(character, room, Target)))
             {
                 HumanAIController.PathSteering.ResetPath();
+                if (coordinator.RouteLength(character, character, destination, Target) == null)
+                {
+                    travel = null;
+                    if (!optional) { Abandon = true; }
+                    return false;
+                }
             }
             travel.TryComplete(deltaTime);
             if (!travel.Abandon && !progress.IsStalled(character, destination, active: true, Timing.TotalTimeUnpaused))

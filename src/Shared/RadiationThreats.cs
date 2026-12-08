@@ -75,13 +75,27 @@ internal sealed record ExposedRod(Item Rod, Hull? Room, Character? Carrier, Radi
             (npc.CurrentHull == (source is Character holder ? holder.CurrentHull : ((Item)source).CurrentHull) ||
              npc.CanSeeTarget(source));
     }
+
+    internal bool CanBeSeenBy(Character npc)
+    {
+        Item visibleItem = Rod.RootContainer ?? Rod;
+        bool visible = Carrier is { } carrier
+            ? carrier.HeldItems.Contains(visibleItem) &&
+                (visibleItem == Rod || visibleItem.Prefab.Identifier == OutpostEquipment.Tongs ||
+                 visibleItem.Prefab.Identifier == OutpostEquipment.Crate)
+            : Rod.ParentInventory == null || visibleItem.Prefab.Identifier == OutpostEquipment.Crate;
+        const float sightRange = 650;
+        Entity target = Carrier as Entity ?? visibleItem;
+        return visible && Vector2.DistanceSquared(npc.WorldPosition, target.WorldPosition) <= sightRange * sightRange &&
+            npc.CanSeeTarget(target);
+    }
 }
 
 // A single lazy sample serves all consumers on the same simulation update.
 internal sealed class RadiationThreats(ThreatEvents events)
 {
     private Dictionary<Item, ExposedRod> rods = new();
-    private readonly Dictionary<Item, MovingThreatPlace> movement = new();
+    private readonly HashSet<Item> excludedFromHousekeeping = new();
     private double sampledAt = double.NaN;
 
     internal IReadOnlyDictionary<Item, ExposedRod> Rods
@@ -93,41 +107,43 @@ internal sealed class RadiationThreats(ThreatEvents events)
             sampledAt = now;
             var previous = rods;
             rods = Item.ItemList.Where(ExposedRod.IsExposed).ToDictionary(rod => rod, ExposedRod.Capture);
+            foreach (var item in excludedFromHousekeeping.Where(item =>
+                !rods.TryGetValue(item, out var source) || !UsesAddonCleanup(source)).ToArray())
+            {
+                excludedFromHousekeeping.Remove(item);
+                if (!item.Removed) { item.DontCleanUp = false; }
+            }
             foreach (var (item, rod) in rods)
             {
-                if (rod.Description.Place is { } position)
+                // Vanilla tidying can place a loose rod into an ordinary, unshielded cabinet.
+                if (UsesAddonCleanup(rod) && !item.DontCleanUp)
                 {
-                    if (!movement.TryGetValue(item, out var location))
-                    {
-                        movement[item] = location = new MovingThreatPlace(position);
-                    }
-                    location.Update(position, now);
+                    item.DontCleanUp = true;
+                    excludedFromHousekeeping.Add(item);
                 }
-                else { movement.Remove(item); }
                 if (!previous.TryGetValue(item, out var old)) { events.Publish(new ThreatDetected(rod.Description)); }
                 else if (old.Room != rod.Room || old.Carrier != rod.Carrier) { events.Publish(new ThreatMoved(rod.Description)); }
             }
-            foreach (var (item, rod) in previous)
+            foreach (var (item, old) in previous)
             {
-                if (!rods.ContainsKey(item))
-                {
-                    movement.Remove(item);
-                    events.Publish(new ThreatResolved(rod.Description));
-                }
+                if (!rods.ContainsKey(item)) { events.Publish(new ThreatResolved(old.Description)); }
             }
             return rods;
         }
     }
 
-    internal Hull? PlanningRoom(Item rod) => movement.GetValueOrDefault(rod)?.Stable.Room;
-
-    internal bool Crossing(Item rod, Hull room) =>
-        movement.GetValueOrDefault(rod)?.Crossing(room, Timing.TotalTimeUnpaused) == true;
+    private static bool UsesAddonCleanup(ExposedRod rod) =>
+        rod.Room?.Submarine is { Removed: false } sub &&
+        (sub == Level.Loaded?.StartOutpost || SubmarineRodResponse.IsPlayerSubmarine(sub));
 
     internal void Reset()
     {
+        foreach (var item in excludedFromHousekeeping)
+        {
+            if (!item.Removed) { item.DontCleanUp = false; }
+        }
+        excludedFromHousekeeping.Clear();
         rods.Clear();
-        movement.Clear();
         sampledAt = double.NaN;
     }
 }
