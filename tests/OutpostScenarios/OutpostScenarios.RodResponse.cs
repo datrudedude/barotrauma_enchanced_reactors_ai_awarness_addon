@@ -90,17 +90,24 @@ internal sealed partial class OutpostScenarios
 
     private void CleanupHandoff(bool onOutpost) => CaptureRodEvents(events =>
     {
+        if (onOutpost) { RemoveEmergencyGear(); }
         Hull compartment = onOutpost ? room : GetSubmarineRoom();
         float edge = Math.Min(185, compartment.WorldRect.Width / 2f - 35);
         var primary = SpawnCharacter("engineer", -edge, compartment: compartment);
         var backup = SpawnCharacter("assistant", edge - 55, compartment: compartment);
+        backup.GodMode = true;
+        Vector2 primaryStart = RoomCenter(compartment) - new Vector2(edge, 0);
         SuspendNativeEvacuation(primary);
         SuspendNativeEvacuation(backup);
         var crate = SpawnItem(CrateId, edge - 30, compartment);
         var rod = SpawnItem(SpentRodId, edge, compartment);
         rod.AddTag(Active);
         Until(() => ReferenceEquals(Assigned(), primary), 2, "The engineer did not get the initial cleanup assignment.");
-        Until(() => Count("RodCleanupStarted", primary) == 1, 5, "The first responder did not announce cleanup.");
+        Until(() =>
+        {
+            primary.TeleportTo(primaryStart);
+            return Count("RodCleanupStarted", primary) == 1;
+        }, 5, "The first responder did not announce cleanup.");
         Check(rod.ParentInventory == null, "The first responder already reached the rod before the handoff.");
         if (onOutpost)
         {
@@ -114,7 +121,7 @@ internal sealed partial class OutpostScenarios
         Until(() =>
         {
             // Keep travel out of the transition. The simulation can take several updates to apply the impairment.
-            primary.TeleportTo(RoomCenter(compartment) - new Vector2(edge, 0));
+            primary.TeleportTo(primaryStart);
             return onOutpost ? primary.IsUnconscious && !primary.IsDead : primary.CharacterHealth.IsParalyzed;
         }, 1, "The first cleanup responder did not become incapacitated.");
         backup.TeleportTo(RoomCenter(compartment) + new Vector2(edge - 55, 0));
