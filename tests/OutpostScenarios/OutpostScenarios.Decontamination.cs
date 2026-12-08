@@ -137,10 +137,35 @@ internal sealed partial class OutpostScenarios
         }
         ((HumanAIController)first.AIController).ObjectiveManager.ClearForcedOrder();
         ((HumanAIController)second.AIController).ObjectiveManager.ClearForcedOrder();
-        Until(() => TreatmentOf(first) != null && TreatmentOf(second) != null, 4,
+        Until(() =>
+        {
+            KeepInTreatmentArea();
+            return TreatmentOf(first) != null && TreatmentOf(second) != null;
+        }, 4,
             "The contaminated NPCs waited instead of offering mutual treatment.");
-        Until(() => ContaminationOf(first) <= 0 && ContaminationOf(second) <= 0, 20,
-            "The two contaminated NPCs did not finish treating each other.");
+        Until(() =>
+        {
+            KeepInTreatmentArea();
+            return ContaminationOf(first) <= 0 && ContaminationOf(second) <= 0;
+        }, 20, null);
+        Check(ContaminationOf(first) <= 0 && ContaminationOf(second) <= 0,
+            $"The two NPCs did not finish mutual treatment ({ContaminationOf(first)}, {ContaminationOf(second)} contamination remains).");
+
+        // Keep this fixture focused on reciprocal assignments and spray effects rather than moving-target navigation.
+        void KeepInTreatmentArea()
+        {
+            KeepInPlace(first, -75);
+            KeepInPlace(second, 75);
+        }
+
+        void KeepInPlace(Character npc, float offset)
+        {
+            Vector2 position = RoomCenter(room) + new Vector2(offset, 0);
+            if (npc.CurrentHull != room || Math.Abs(npc.WorldPosition.X - position.X) > 25 || npc.IsClimbing)
+            {
+                npc.TeleportTo(position);
+            }
+        }
     }
 
     private void DecontaminationHandoff()
