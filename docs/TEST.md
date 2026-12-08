@@ -45,6 +45,8 @@ Close Barotrauma and run `powershell -NoProfile -ExecutionPolicy Bypass -File sc
 
 Use `erai_test start rod-floor none no-npcs` aboard Dugong to test the existing engineer with the supplies already on board. After `reset`, run `erai_test start rod-floor none spawn-npcs` to compare with the scenario engineer.
 
+On Barsuk, leave a radioactive empty fuel rod on the floor with a fuel rod crate available. Try a crate on the floor and a crate stowed on a shelf. The NPC should take the rod, load it, release the crate, and announce completion once it has closed and stopped the radiation. To check reassignment, have a player open the reserved crate before the NPC reaches it and leave another crate available.
+
 Use `rod-carry` on Dugong and `rod-floor` at both locations to verify chat reports. A witness should report a floor rod once, and a successful pickup and disposal should produce the responder's start and finish reports. Check submarine reception with and without a matching headset.
 
 For automatic counters, give a bot a switched-off counter in an ordinary inventory slot and use `geiger character no-npcs` to place a contaminated test source. Keep the player's counter switched off while checking detection by the bot. Watch for the idle bot to hold the device, then give it a work order while it is scanning and check that the hand is freed. After a report, use `stop-source all` and keep the bot close enough to measure until the all-clear. In multiplayer, check the replicated switch state and sound on a connected client.
@@ -55,7 +57,7 @@ For a reset or movement issue, capture the full console message and stack. The D
 
 ## Coverage
 
-`OutpostScenarios.Run` lists all **67 scenarios** by name. Set `ENHANCED_REACTOR_SCENARIO_FILTER` to run matching scenarios during local debugging. The table summarizes what the suite checks.
+`OutpostScenarios.Run` lists all **77 scenarios** by name. Set `ENHANCED_REACTOR_SCENARIO_FILTER` to run matching scenarios during local debugging. The table summarizes what the suite checks.
 
 | Group | Behavior under test |
 | --- | --- |
@@ -64,11 +66,13 @@ For a reset or movement issue, capture the full console message and stack. The D
 | NPC counter presentation | A guard holds the counter in one free hand through a complete scan with native AI updates running. The guard leaves occupied hands alone and stows the counter at the end of the scan or on a new order, restoring its automatic unequip setting. A full inventory makes it switch off and drop the counter. Pickup requires an ordinary slot and releases the reservation if that slot is filled. |
 | Shared threats | Two reactions each receive the same rod detection, movement, and resolution events. Observation without a confirmed violation leaves reputation intact. At an outpost and on a submarine, an NPC retreating from a rod picks a single objective whose destination avoids a known Geiger hazard. |
 | Navigation and waiting | A crew member who makes no progress switches refuges. Removing that NPC discards the movement assignment safely. Brief movements of a portable source leave the planned danger compartment in place, while sustained crossings update it. A refuge becomes invalid when flooded, burning, or occupied by a visible hostile. A contaminated resident follows an order when one arrives and resumes ordinary movement after an all-clear. |
+| Decontamination | An NPC fetches a separate tank from a cabinet in another compartment to load an empty shower. A sprayer replaces an incompatible cartridge and drops depleted tanks. Both jobs pause when Deconsol runs out and finish after restocking below the Geiger alert threshold. Scenarios also cover mutual treatment, priority and handoff, a radioactive corpse, and independent stocking of the device and tank. |
 | Returning from a refuge | The test applies an idle route with safe endpoints and a known emitter between them. The witness takes a detour, a safe route and an uninformed NPC's route stay intact, and an order or all-clear releases the detour. |
 | Repeated Geiger readings | A fresh pulse just after returning to the emission boundary keeps the contaminated character's identity without making them flee themselves. An independent emitter still prompts avoidance. A separate check confirms that identifying the character replaces a provisional location alert from the same counter. |
 | Borrowed protection | An active rod and the five-second safe interval keep an equipped suit in place. The NPC then returns it to the original reachable cabinet or drops it if storage is unavailable. The addon leaves independently equipped suits alone. |
 | Outpost supplies | The scenario clears existing supplies from a generated outpost. The plugin adds one suit, one set of tongs, and one crate. The suit has oxygen, the items end up in suitable locations, and further updates leave the stock unchanged. |
 | Shielding and cleanup | A closed crate triggers neither a penalty nor an arrest. An unattended, radioactive spent rod is cleaned up with full gear, with tongs only, or without either item. Cleanup continues by hand if the reserved tongs become full or release the rod during transport. A full crate remains untouched, and the deconstructor processes the rod. |
+| Crate interaction | The crew opens and loads a crate from a shelf, waits for shielding before reporting success, and resumes the previous task. A crate held open past the deadline releases the assignment without a finish report. If a player occupies the first reserved crate, the crew switches to the second. |
 | Reactor cleanup | The scenarios check the destination reserved before pickup. A safe reactor with a compatible free slot takes priority and existing spent rods keep their slots. Existing usable fuel, damage that would cause a leak, or a spent rod on the floor selects the crate. If the reactor becomes occupied after selection, the old job releases it and the replacement job reserves the crate. |
 | Rod reports and handoffs | Floor and carried sightings are deduplicated and the outpost warning remains separate. A replacement takes over cleanup after loss of consciousness or paralysis, and only the successful worker reports completion. Preferred firefighting passes to a backup after death or arrest and releases the assignment if nobody can take over. |
 | Witnesses and reputation | Carrying a rod in sight of residents and then dropping it leads to a single incident penalty and an arrest objective. The scenarios also check deaths from rod exposure, deaths from other damage, deaths without an identified carrier, the vanilla reputation cap, and reactor leaks that start before or after an attributable dose. |
@@ -80,7 +84,7 @@ For a reset or movement issue, capture the full console message and stack. The D
 
 ## Reading the results
 
-- A successful full run prints `PASS` for each scenario and ends with `Outpost scenarios: 67/67 passed.` A failure returns a nonzero exit code so the CI check fails.
+- A successful full run prints `PASS` for each scenario and ends with `Outpost scenarios: 77/77 passed.` A failure returns a nonzero exit code so the CI check fails.
 - If the run fails before the first `PASS`, check the resolved paths, the game version, the dependency manifest, and the `Enabled packages` line. When package loading fails, the runner reports available manifest errors and plugin messages.
 - If a scenario fails, start with the `FAIL` line. The following output includes NPC compartments, coordinates, current objectives, condition, and inventory, as well as item owners and shielding. Compare this information with the setup in the scenario. Run it again if the game simulation may have affected the setup.
 - Add checks to the group whose behavior changes. When changing scenario setup, keep the assertion about the observable result. Update the table when coverage changes.

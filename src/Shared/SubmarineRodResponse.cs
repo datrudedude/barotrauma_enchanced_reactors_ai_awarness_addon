@@ -73,17 +73,20 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
 
         foreach (var (npc, task) in cleanups.ToArray())
         {
-            Item rod = task.Job.Rod;
+            var job = task.Job;
+            Item rod = job.Rod;
             if (task.Abandon || !CanRespond(npc) || !ResponseEligibility.CanWork(npc) || npc.BothHandsDisabled ||
                 npc.CurrentHull?.Submarine != task.Submarine ||
-                (rod.ParentInventory != null && rod.GetRootInventoryOwner() != npc) ||
                 HasOtherCarrier(npc, npc.CurrentHull) ||
-                !hazards.Any(source => source.Rod == rod && source.Room?.Submarine == task.Submarine &&
-                    source.Room.FireSources.Count == 0 && !HasOtherCarrier(npc, source.Room)))
+                (job.IsClosingCrate
+                    ? ExposedRod.GetRoom(rod)?.FireSources.Count > 0
+                    : (rod.ParentInventory != null && rod.GetRootInventoryOwner() != npc) ||
+                      !hazards.Any(source => source.Rod == rod && source.Room?.Submarine == task.Submarine &&
+                          source.Room.FireSources.Count == 0 && !HasOtherCarrier(npc, source.Room))))
             {
                 task.Cancel();
                 cleanups.Remove(npc);
-                if (task.Job.Failed || task.Job.ReactorFailed || !ResponseEligibility.CanWork(npc) || npc.BothHandsDisabled)
+                if (job.Failed || job.FailedDestination != null || !ResponseEligibility.CanWork(npc) || npc.BothHandsDisabled)
                 {
                     retryAt.Remove(rod);
                 }
@@ -214,11 +217,11 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
                 if (movement is { Abandon: true, IsCompleted: false } ||
                     movement is { Abandon: false, IsCompleted: false } && progress.IsStalled(character, movement.Target, true, now))
                 {
-                    Job.MarkFailed();
+                    Job.MarkMovementFailed(movement.Target);
                     Cancel();
                     return;
                 }
-                if (Job.Rod.ParentInventory != null && Job.Rod.GetRootInventoryOwner() != character ||
+                if (!Job.IsClosingCrate && Job.Rod.ParentInventory != null && Job.Rod.GetRootInventoryOwner() != character ||
                     !assignments.Continue(Job, now, Move, () => movement = null))
                 {
                     Cancel();

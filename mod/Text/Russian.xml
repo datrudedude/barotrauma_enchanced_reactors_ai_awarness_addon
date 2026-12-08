@@ -11,4 +11,8 @@
   <enhancedreactorai.radiation.warning.location>Обнаружено излучение в отсеке «[room]»!</enhancedreactorai.radiation.warning.location>
   <enhancedreactorai.radiation.clear.source>Излучение рядом с источником «[source]» в отсеке «[room]» больше не обнаруживается.</enhancedreactorai.radiation.clear.source>
   <enhancedreactorai.radiation.clear.location>В точке замера в отсеке «[room]» излучение больше не обнаруживается.</enhancedreactorai.radiation.clear.location>
+  <enhancedreactorai.decon.self.detected>У меня радиоактивное заражение. Нужна обработка.</enhancedreactorai.decon.self.detected>
+  <enhancedreactorai.decon.shower.finished>Обработка в душе завершена. Заражение снято.</enhancedreactorai.decon.shower.finished>
+  <enhancedreactorai.decon.spray.started>Начинаю обработку деконсолом. Цель — [target].</enhancedreactorai.decon.spray.started>
+  <enhancedreactorai.decon.spray.finished>Обработка деконсолом завершена. Заражение снято у цели «[target]».</enhancedreactorai.decon.spray.finished>
 </infotexts>

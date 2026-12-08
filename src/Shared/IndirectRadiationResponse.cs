@@ -38,6 +38,48 @@ internal sealed class IndirectRadiationResponse
     internal int Announcements { get; private set; }
     internal int AllClears { get; private set; }
     internal bool SupportsCounters => readings?.Available == true;
+    internal Func<Character, bool>? IsAwaitingSelfTreatment { get; set; }
+
+    internal IEnumerable<Character> KnownContamination(Character npc) =>
+        listeners.TryGetValue(npc, out var listener) && listener.Scope == Scope(npc.CurrentHull)
+            ? listener.Known.Values.Where(known => !known.ClearedLocation && known.LastSeen.Level >= RadiationLevel.Medium)
+                .Select(known => known.Threat.Key.Entity).OfType<Character>()
+            : Enumerable.Empty<Character>();
+
+    internal bool BlocksTreatmentRoute(Character npc, Hull room, Character target) =>
+        (listeners.TryGetValue(npc, out var listener) && listener.Known.Values.Any(known =>
+            known.Threat.Key.Entity != target && IsDangerFor(npc, known) &&
+            (known.PlanningPlace.Room == room || known.Movement.Crossing(room, Timing.TotalTimeUnpaused)))) ||
+        sources.Rods.Values.Any(rod => rod.Carrier != npc &&
+            (sources.PlanningRoom(rod.Rod) == room || sources.Crossing(rod.Rod, room)));
+
+    internal void ConfirmDecontamination(Character target)
+    {
+        var key = new ThreatKey(RadiationThreatKind.GeigerDetected, target);
+        foreach (var (npc, listener) in listeners)
+        {
+            if (!listener.Known.Remove(key)) { continue; }
+            if (npc == target) { avoidance.Stop(npc, AvoidanceMode.ContaminatedWait); }
+            if (!listener.Known.Values.Any(known => IsDangerFor(npc, known)))
+            {
+                avoidance.Stop(npc, AvoidanceMode.Geiger);
+                avoidance.Stop(npc, AvoidanceMode.GeigerIdle);
+            }
+        }
+        foreach (var history in counterHistory.Values.Where(history => history.Emitter == target))
+        {
+            history.Emitter = null;
+            history.ConfirmedAt = double.NegativeInfinity;
+            history.LastNearAt = double.NegativeInfinity;
+            history.LastNearPlace = null;
+        }
+        candidates = candidates.Where(candidate => candidate.Entity != target).ToArray();
+        nextSourceScan = 0;
+        if (threats.Remove(key, out var threat))
+        {
+            events.Publish(new ThreatResolved(threat.Current));
+        }
+    }
 
     internal bool IsCounterActive(Character npc, Item counter) => readings?.Carriers.GetValueOrDefault(counter) == npc;
 
@@ -116,7 +158,8 @@ internal sealed class IndirectRadiationResponse
         foreach (var (npc, listener) in listeners.ToArray())
         {
             if (npc.Removed || npc.IsDead ||
-                (listener.Known.Count == 0 && avoidance.Get(npc, AvoidanceMode.Geiger) == null &&
+                (listener.Known.Count == 0 && IsAwaitingSelfTreatment?.Invoke(npc) != true &&
+                    avoidance.Get(npc, AvoidanceMode.Geiger) == null &&
                     avoidance.Get(npc, AvoidanceMode.ContaminatedWait) == null &&
                     avoidance.Get(npc, AvoidanceMode.GeigerIdle) == null))
             {
@@ -248,7 +291,9 @@ internal sealed class IndirectRadiationResponse
 
         ThreatPlace? Match(Entity entity, float range)
         {
-            if (entity.Removed || entity is Character { IsDead: false } living && !RadiationSources.IsContaminatedEmitter(living))
+            if (entity.Removed || entity is Character character &&
+                !(character.IsDead ? RadiationSources.CorpseEmitters(character).Any() :
+                    RadiationSources.IsContaminatedEmitter(character)))
             {
                 return null;
             }
@@ -529,7 +574,8 @@ internal sealed class IndirectRadiationResponse
                 (known.PlanningPlace.Room == hull || known.Movement.Crossing(hull, Timing.TotalTimeUnpaused))) ||
             HasRod(hull) || sources.Rods.Values.Any(rod => rod.Carrier != npc && sources.Crossing(rod.Rod, hull));
         bool danger = listener.Known.Values.Any(known => IsDangerFor(npc, known) && known.PlanningPlace.Room == room);
-        bool knowsOwnContamination = listener.Known.Values.Any(known => !known.ClearedLocation &&
+        bool knowsOwnContamination = IsAwaitingSelfTreatment?.Invoke(npc) == true ||
+            listener.Known.Values.Any(known => !known.ClearedLocation &&
             known.LastSeen.Level >= RadiationLevel.Medium && known.Threat.Key.Entity == npc);
         if (knowsOwnContamination && !danger && ThreatAvoidance.IsSafeFor(npc, room) && !HasRod(room))
         {

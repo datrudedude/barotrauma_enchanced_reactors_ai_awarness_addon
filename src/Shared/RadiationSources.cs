@@ -8,7 +8,7 @@ namespace EnhancedReactorAI;
 
 internal static class RadiationSources
 {
-    private static readonly Identifier Contaminated = "contaminated".ToIdentifier();
+    internal static readonly Identifier Contaminated = "contaminated".ToIdentifier();
     private static readonly Identifier Shielding = "containradiation".ToIdentifier();
     private static readonly Identifier ExtraShielding = "extrashielding".ToIdentifier();
     internal const float ContaminatedCharacterRange = 200;
@@ -70,7 +70,16 @@ internal static class RadiationSources
             rod.Prefab.Identifier.Value is "fulguriumfuelrod_er" or "fulguriumfuelrodvolatile_er");
 
     internal static bool IsContaminatedEmitter(Character character) => !character.Removed && !character.IsDead &&
-        character.CharacterHealth.GetAfflictionStrengthByIdentifier(Contaminated) >= 30;
+        Contamination(character) >= 30;
+
+    internal static float Contamination(Character character) =>
+        character.CharacterHealth.GetAfflictionStrengthByIdentifier(Contaminated);
+
+    internal static bool IsCorpseEmitter(Item item) => !item.Removed &&
+        item.Prefab.Identifier.Value is "corpseirradiator1" or "corpseirradiator2" or "corpseirradiator3";
+
+    internal static IEnumerable<Item> CorpseEmitters(Character character) =>
+        character.Inventory?.AllItems.Where(IsCorpseEmitter) ?? Enumerable.Empty<Item>();
 
     internal static (Hull? Room, Vector2 Position) Locate(Entity entity)
     {

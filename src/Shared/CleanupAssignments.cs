@@ -10,7 +10,7 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
 {
     private readonly Dictionary<Item, EngineerCleanup> jobs = new();
     private readonly Dictionary<(Item Rod, Character Responder), double> failed = new();
-    private readonly Dictionary<(Item Rod, Item Reactor), double> failedReactors = new();
+    private readonly Dictionary<(Item Rod, Item Destination), double> failedDestinations = new();
 
     internal bool IsAssigned(Item rod) => jobs.ContainsKey(rod);
     internal bool ReservesSuit(Item suit) => jobs.Values.Any(job => job.ReservesSuit(suit));
@@ -26,9 +26,10 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
         {
             failed.Remove(key);
         }
-        foreach (var key in failedReactors.Keys.Where(key => key.Rod.Removed || key.Reactor.Removed || failedReactors[key] <= now).ToArray())
+        foreach (var key in failedDestinations.Keys.Where(key => key.Rod.Removed || key.Destination.Removed ||
+            failedDestinations[key] <= now).ToArray())
         {
-            failedReactors.Remove(key);
+            failedDestinations.Remove(key);
         }
         var responders = candidates.Where(responder => ResponseEligibility.CanWork(responder) &&
             !failed.ContainsKey((rod, responder))).ToArray();
@@ -40,7 +41,7 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
         {
             foreach (Character responder in responders)
             {
-                items ??= getItems().Where(item => !failedReactors.ContainsKey((rod, item))).ToArray();
+                items ??= getItems().Where(item => !failedDestinations.ContainsKey((rod, item))).ToArray();
                 var job = EngineerCleanup.TryCreate(responder, rod, submarine, items, jobs.Values, now, ocean, reactorOnly);
                 if (job == null) { continue; }
                 job.Protection = protection;
@@ -65,9 +66,9 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
         if (jobs.GetValueOrDefault(job.Rod) != job) { return; }
         jobs.Remove(job.Rod);
         if (job.Failed && !job.Rod.Removed) { failed[(job.Rod, job.Responder)] = Timing.TotalTimeUnpaused + 12; }
-        if (job.ReactorFailed && job.Reactor is { } reactor && !job.Rod.Removed)
+        if (job.FailedDestination is { } destination && !job.Rod.Removed)
         {
-            failedReactors[(job.Rod, reactor)] = Timing.TotalTimeUnpaused + 12;
+            failedDestinations[(job.Rod, destination)] = Timing.TotalTimeUnpaused + 12;
         }
         job.Release();
         if (job.Completed && !job.Responder.Removed && job.Responder.CurrentHull is { } room)
@@ -79,6 +80,6 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
     internal void ResetFailures()
     {
         failed.Clear();
-        failedReactors.Clear();
+        failedDestinations.Clear();
     }
 }

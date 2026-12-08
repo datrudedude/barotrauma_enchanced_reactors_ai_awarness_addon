@@ -33,6 +33,14 @@ Each counter remembers its last unambiguous contaminated emitter. If a fresh pul
 
 The NPC counter scheduler tracks the original inventory slot and temporarily disables automatic unequipping on the displayed counter. The counter can stay in hand during idle movement or autonomous radiation avoidance. The scheduler restores the item's original setting when presentation ends or the item leaves the NPC's hand. It checks only displayed counters each AI update so a new order can stow the item before the next scheduled scan update. Stowing tries the original slot and another free ordinary slot, then switches the counter off and drops it if space runs out. Pickup checks ordinary slots both at reservation and at collection.
 
+## Decontamination
+
+[Decontamination](../src/Shared/Decontamination.cs) runs after Geiger sampling on the dedicated server and in single player. It assigns one treatment per worker and per patient, with self-service shower assignments checked first. A patient known through Geiger reports can remain eligible for a refill after a partial dose even when the original alert clears through silence. Each treatment checks equipment access through `OutpostEquipment` and route safety through the native waypoint graph and existing radiation and environmental checks. The patient's own source is excluded from the route check for their treatment.
+
+Treatment objectives use ER's installed `deconshower` controller, or its handheld `sprayer` and native repair-tool effects. They reserve a device and a compatible tank separately. Native inventories handle loading and the replaced tank is dropped at the device. The worker backs away if the nozzle would extend past the target and waits for the barrel to face the target before spraying. The worker tries a reserved hazmat suit through `ProtectionGear`. Device selection, inventory changes, and treatment effects use native game APIs.
+
+The shower finishes at ER's treatment cutoff of one point of contamination. Spraying continues to zero. ER stores persistent corpse radiation in hidden wearable items, so a confirmed spray dose also removes the corpse's emitters. Completion removes the character's Geiger threat and knowledge by source identity. Other alerts keep their own state. The existing outpost stock pass provisions the sprayer and tank independently in compatible storage.
+
 ## Threat events and reactions
 
 [ThreatEvents](../src/Shared/ThreatEvents.cs) dispatches events synchronously within the authoritative plugin update. An event can have zero or more reactions. `ThreatDetected`, `ThreatMoved`, and `ThreatResolved` carry the source snapshot. `ThreatReported` carries a report to the speech and knowledge reactions. The explicit rod sample emits observations. The Geiger response uses its existing report cooldown and silence verification for reports and all-clears. An all-clear at an old location is identified separately from clearing the source.
@@ -63,6 +71,8 @@ The Geiger response checks the remaining vanilla idle waypoints after a retreat.
 `OutpostEquipment.FindSuits` normally prefers the standard hazmat suit. `EngineerCleanup.TryCreate` gives the reinforced suit priority for ocean disposal. Suit selection uses the same rules for flooded compartments and submerged suits. Gear access depends on item availability and vanilla NPC movement.
 
 On a submarine, cleanup tries a reactor for a loose fueled rod before it tries normal destinations. Reactor eligibility uses native slot and access checks and the same leak thresholds as the Geiger source catalogue. A reactor reservation is held through pickup and transport. Cleanup rechecks eligibility at each step and temporarily excludes a failed destination for that rod. Cleanup and preferred firefighting share responder eligibility. Losing a responder releases the assignment before selecting the next one. Preferred firefighting tracks progress on active travel objectives and excludes failed attempts for the current fire.
+
+Cleanup can pick up a radioactive rod at zero condition. For a fuel rod crate, cleanup checks access to its storage before taking it from a shelf. The responder collects the rod before using the crate's native controller and waits up to three seconds for it to open. After depositing the rod, the responder deselects the crate and waits up to two seconds for Enhanced Reactors to restore its lock and shielding. The assignment remains active through that check even if the rod has already disappeared from the hazard sample. A failed crate is skipped for that rod for 12 seconds so another destination can be selected.
 
 ## Attribution and reputation
 

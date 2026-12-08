@@ -31,9 +31,9 @@ internal static class OutpostEquipment
             .OrderBy(item => item.Prefab.Identifier != Suit)
             .ThenBy(item => Vector2.DistanceSquared(item.WorldPosition, npc.WorldPosition));
 
-    internal static bool IsAvailableTo(Item item, Character npc)
+    internal static bool IsAvailableTo(Item item, Character npc, bool allowDepleted = false)
     {
-        if (item.Removed || item.Condition <= 0 || item.NonInteractable) { return false; }
+        if (item.Removed || !allowDepleted && item.Condition <= 0 || item.NonInteractable) { return false; }
         if (item.GetRootInventoryOwner() is Character owner) { return owner == npc; }
         for (Inventory? inventory = item.ParentInventory; inventory?.Owner is Item container;
              inventory = container.ParentInventory)
@@ -46,10 +46,10 @@ internal static class OutpostEquipment
         return item.IsInteractable(npc);
     }
 
-    internal static bool CanReachItem(Character npc, Item item) =>
+    internal static bool CanReachItem(Character npc, Item item, bool allowDepleted = false) =>
         item.GetRootInventoryOwner() is Character owner && owner != npc
             ? (owner.IsIncapacitated || owner.IsHandcuffed) && npc.CanAccessInventory(owner.Inventory)
-            : IsAvailableTo(item, npc) &&
+            : IsAvailableTo(item, npc, allowDepleted) &&
               (item.GetRootInventoryOwner() == npc || npc.CanInteractWith(item.RootContainer ?? item));
 
     internal static bool HasSuit(Character npc) =>
@@ -75,6 +75,9 @@ internal static class OutpostEquipment
         AddIfMissing(Suit, IsUsableSuit);
         AddIfMissing(Tongs, item => item.Prefab.Identifier == Tongs && item.Condition > 0);
         AddIfMissing(Crate, item => item.Prefab.Identifier == Crate && item.Condition > 0);
+        AddIfMissing(Decontamination.SprayerId, item => Decontamination.IsSprayer(item) && IsSharedSupply(item));
+        AddIfMissing(Decontamination.TankId, item => Decontamination.IsChargedTank(item) && IsSharedSupply(item) &&
+            (item.ParentInventory?.Owner is not Item holder || holder.Prefab.Identifier != Decontamination.ShowerId));
 
         if (ItemPrefab.Prefabs.TryGet(GeigerCounter.Id, out var counter))
         {
@@ -113,6 +116,18 @@ internal static class OutpostEquipment
                 spawner.AddItemToSpawnQueue(prefab, position,
                     onSpawned: item => item.SpawnedInNonPlayerOutpostOrSubmarine = !Level.IsLoadedTeam1Outpost);
             }
+        }
+
+        static bool IsSharedSupply(Item item)
+        {
+            if (item.NonInteractable || item.GetRootInventoryOwner() is Character) { return false; }
+            for (Inventory? inventory = item.ParentInventory; inventory?.Owner is Item container;
+                 inventory = container.ParentInventory)
+            {
+                if (container.Removed || container.NonInteractable ||
+                    container.GetComponent<ItemContainer>() is not { Locked: false }) { return false; }
+            }
+            return true;
         }
 
         bool TryStockCabinet(ItemPrefab prefab)
