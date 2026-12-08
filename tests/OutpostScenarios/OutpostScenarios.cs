@@ -126,7 +126,13 @@ internal sealed partial class OutpostScenarios
             ("decontamination lets two infected NPCs treat each other", MutualDecontamination),
             ("decontamination prefers an engineer and yields to orders and fire", DecontaminationHandoff),
             ("decontamination stocks the device and tank independently", DecontaminationStock),
-            ("NPC Geiger scans discover sources and confirm quiet on their own", AutonomousGeiger)
+            ("NPC Geiger scans discover sources and confirm quiet on their own", AutonomousGeiger),
+            ("an escorted passenger withdraws and leaves floor cleanup to the crew", PassengerRodResponse),
+            ("an escorted passenger reroutes shower treatment when a tank route becomes unsafe", PassengerShowerRoute),
+            ("an escorted passenger can receive spray treatment but will not be assigned to spray", PassengerSprayTreatment),
+            ("outpost shares a floor rod sighting only after a witness sees it", () => FloorRodWitness(onOutpost: true)),
+            ("submarine shares a floor rod sighting locally or over compatible radios", () => FloorRodWitness(onOutpost: false)),
+            ("a hidden rod can be heard on a Geiger counter and then seen as the same source", HiddenRodWitness)
         };
         string? filter = Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER");
         if (!string.IsNullOrEmpty(filter))

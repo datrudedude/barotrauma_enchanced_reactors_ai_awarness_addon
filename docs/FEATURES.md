@@ -6,13 +6,13 @@ This addon addresses a gap in NPC behavior. NPCs can be exposed to radiation and
 
 An exposed active fuel rod is a hazard, including a spent rod that still emits radiation. Tongs help with handling, but nearby NPCs still react. NPCs treat rods inside a reactor or a closed shielded container as contained. When someone carries an exposed rod, the hazard moves with them, including during cleanup by an engineer.
 
-NPCs report loose rods on the floor at outposts and aboard submarines. Submarine crew also report someone carrying an exposed rod by hand or with tongs. They use a radio when equipped to do so and speak locally otherwise. The assigned worker announces the start and successful completion of cleanup.
+NPCs can spot an exposed rod on the floor, in someone's hands or tongs, or in an open crate. A witness can report it without a Geiger counter. A hidden source requires a counter reading. Both kinds of observation update the same NPC memory and use the same reporting rules. A reading that identifies an already known rod updates that rod's record.
 
-## Geiger counter alerts
+## Witnesses and radiation alerts
 
 - NPCs can hear the Enhanced Reactors counter in someone's hands or directly in their inventory, including a player's counter. A silent, switched-off, depleted, dropped, or nested counter does not raise an alert in the supported ER version. New alerts start at the medium reading. Nearby NPCs identify the item, character, or area producing the reading. An unidentified reading marks the measurement point.
-- Outpost residents share alerts and all-clears across the station. Submarine NPCs share them over local speech or compatible equipped radios. Each NPC remembers individual sources until the end of the round. A direct sighting or a new report updates the last known location. Idle NPCs avoid the hazard, while orders, work, firefighting, and rescue take priority.
-- When retreating, NPCs look for a compartment clear of both exposed rods and radiation sources they know about. An unreported Geiger hazard can still go unnoticed.
+- Outpost residents share alerts and all-clears across the station. Submarine NPCs share them over local speech or compatible equipped radios. Each witness learns independently and a report updates the recipients' last known location. Idle NPCs avoid known hazards, while orders, work, firefighting, and rescue take priority.
+- Retreats and idle detours avoid compartments with radiation known to the NPC. NPCs can start rod cleanup after seeing the rod or receiving a report that identifies it. Shielding or removing a rod ends its hazard response.
 - After reaching safety, NPCs can keep wandering along safe routes. If the idle route crosses a compartment with a known source, they take a safe detour or wait away from the ladder or stairs. Orders and emergency work still take priority.
 - Brief movements of a portable source across a hatch or ladder do not reverse the retreat. A sustained move changes the danger compartment. Fire, flooding, low oxygen, lethal pressure, and visible hostiles invalidate a refuge, and emergency work takes priority over withdrawal.
 - NPCs who learn they are the source of contamination announce it and look for a usable decontamination shower. If a shower is unavailable, they wait where they are when idle and safe. An all-clear resumes normal idling.
@@ -28,7 +28,7 @@ NPCs report loose rods on the floor at outposts and aboard submarines. Submarine
 
 ## Decontamination
 
-- NPCs compare routes to available showers, including any trip to pick up a separate Deconsol tank. A shower needs a safe route and enough space for the NPC to use it. NPCs can load an empty shower from available supplies.
+- NPCs compare safe routes to available showers, including both legs of a trip to pick up a separate Deconsol tank. They check the remaining route for newly known radiation and environmental hazards while travelling. If the route becomes unsafe, they try a safe detour or release the assignment so they can select another plan. Their own contamination is excluded from the route check.
 - NPCs can use a sprayer on a known contaminated NPC or corpse. Engineers are preferred when available. A hostile target or a patient already going to a shower is excluded. The worker tries to equip a hazmat suit first and can proceed if one is unavailable.
 - Orders, firefighting, combat, rescue, and escape from a separate hazard take priority. Decontaminating another NPC takes priority over waiting because of one's own contamination.
 - NPCs replace empty tanks and cartridges for other substances, setting the old cartridge down beside the device. They use any remaining Deconsol and fetch a refill when it runs out. If supplies run out, unfinished treatment can resume when more Deconsol becomes available, even below the threshold for a fresh Geiger alert.
@@ -45,7 +45,8 @@ NPCs report loose rods on the floor at outposts and aboard submarines. Submarine
 
 ## Submarines
 
-- Friendly NPCs of any role try to leave compartments with exposed active rods. Avoidance has low priority so NPCs can still fight fires and handle urgent work.
+- Friendly NPCs try to leave compartments with known radiation. Avoidance has low priority so NPCs can still follow orders and handle urgent work.
+- Mission passengers can report radiation, leave their assigned compartment to avoid it, use a shower reached safely, and receive spray treatment from the crew. The addon assigns rod cleanup, spraying other NPCs, and preferred firefighting to crew responders.
 - Cleaning up a rod on the floor has high priority and can interrupt routine work. Crew first try to load a rod with usable fuel into an accessible reactor that has a free slot and would contain its radiation. Spent rods already inside stay in place. A spent rod from the floor goes to a shielded crate or deconstructor, as does a fueled rod when no suitable reactor is available.
 - Idle NPCs generally avoid choosing the reactor room as a place to wander or wait. They can still pass through, enter on assignment, or remain there when a scenario requires it. This keeps the room clearer for reactor maintenance.
 
@@ -54,6 +55,8 @@ NPCs report loose rods on the floor at outposts and aboard submarines. Submarine
 Engineers and mechanics are preferred for cleanup at both locations. Another NPC can take over if they are busy or unavailable. The assigned NPC tries to get suitable protection and tongs before picking up the rod. Cleanup can proceed without protective gear. A usable suit needs oxygen, and availability depends on the item's condition and whether the NPC can reach it.
 
 If the tongs reject a rod or lose it in transit, the NPC tries picking the rod up directly. Another NPC can take over if pickup or movement fails.
+
+The assigned worker announces the start and successful completion of cleanup.
 
 NPCs remove protection the addon equipped after the hazard is resolved and they have been safe for five seconds. They return it to an accessible cabinet in the current compartment or set it down for someone else to use. Clothing they equipped on their own stays under vanilla control.
 
