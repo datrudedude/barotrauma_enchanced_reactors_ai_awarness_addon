@@ -85,7 +85,7 @@ internal sealed class ResponseTasks
         changed.Clear();
         foreach (var (npc, task) in active.ToArray())
         {
-            if (npc.Removed || npc.IsDead || HasPlayerOrder(npc) ||
+            if (!ResponseEligibility.CanWork(npc) || HasPlayerOrder(npc) ||
                 (review || affected?.Contains(npc) == true) && task.Valid?.Invoke() == false)
             {
                 Stop(npc);

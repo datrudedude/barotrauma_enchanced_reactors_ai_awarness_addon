@@ -242,7 +242,7 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
 
         protected override float GetPriority()
         {
-            if (ResponseTasks.HasPlayerOrder(character)) { return Priority = 0f; }
+            if (!CanRespond(character, Room) || ResponseTasks.HasPlayerOrder(character)) { return Priority = 0f; }
             float priority = base.GetPriority();
             if (priority <= 0 || Abandon) { return priority; }
             return Priority = Math.Max(priority, AIObjectiveManager.EmergencyObjectivePriority - 1);
@@ -250,7 +250,7 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
 
         protected override void Act(float deltaTime)
         {
-            if (ResponseTasks.HasPlayerOrder(character)) { return; }
+            if (!CanRespond(character, Room) || ResponseTasks.HasPlayerOrder(character)) { return; }
             if (OutpostEquipment.HasSuit(character))
             {
                 getSuit = null;
