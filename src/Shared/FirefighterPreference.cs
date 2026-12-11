@@ -14,6 +14,7 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
     private const double SuitSearchSeconds = 6;
     private readonly Dictionary<Hull, Assignment> dispatched = new();
     private readonly Dictionary<Hull, (FireScope Scope, HashSet<Character> Responders)> failed = new();
+    private readonly Dictionary<Hull, (FireScope Scope, Character Responder)> interrupted = new();
     private readonly Dictionary<(AIObjectiveExtinguishFires Objective, Hull Room), FireScope> deferred = new();
 
     internal void Update(FireScope scope, HashSet<Hull> burningRooms, IEnumerable<Character> eligible)
@@ -22,6 +23,10 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
         foreach (var (room, attempts) in failed.ToArray())
         {
             if (attempts.Scope == scope && !burningRooms.Contains(room)) { failed.Remove(room); }
+        }
+        foreach (var (room, previous) in interrupted.ToArray())
+        {
+            if (previous.Scope == scope && !burningRooms.Contains(room)) { interrupted.Remove(room); }
         }
         foreach (var (room, assignment) in dispatched.ToArray())
         {
@@ -32,7 +37,7 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
             }
             else if (!responders.Contains(assignment.Responder) || !CanRespond(assignment.Responder, room))
             {
-                Stop(room);
+                Stop(room, handoff: true);
             }
             else if (assignment.Objective.Abandon || assignment.Objective.IsCompleted || assignment.Objective.IsStalled() ||
                 !OutpostEquipment.HasSuit(assignment.Responder) && !assignment.Objective.CanPrepare)
@@ -64,7 +69,8 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
                 .Select(candidate => (candidate.Npc, candidate.Equipped,
                     Suit: candidate.Equipped ? null : FindSuit(candidate.Npc, room, availableSuits)))
                 .Where(candidate => candidate.Equipped || candidate.Suit != null)
-                .OrderByDescending(candidate => candidate.Npc.HasJob("engineer"))
+                .OrderBy(candidate => candidate.Npc == interrupted.GetValueOrDefault(room).Responder)
+                .ThenByDescending(candidate => candidate.Npc.HasJob("engineer"))
                 .ThenByDescending(candidate => candidate.Equipped)
                 .ThenByDescending(candidate => candidate.Npc.Inventory.FindItemByTag(Tags.FireExtinguisher) is { Condition: > 0 })
                 .ThenBy(candidate => Vector2.DistanceSquared(candidate.Npc.WorldPosition, room.WorldPosition))
@@ -72,7 +78,7 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
             if (selected.Npc?.AIController is not HumanAIController ai) { continue; }
             var manager = ai.ObjectiveManager;
             var objective = new PreferredFirefighting(selected.Npc, room, manager, selected.Suit, protection, threats);
-            if (!tasks.TryStart(selected.Npc, ResponseTaskKind.Firefighting, objective, () => Stop(room),
+            if (!tasks.TryStart(selected.Npc, ResponseTaskKind.Firefighting, objective, () => Stop(room, handoff: true),
                 () => CanRespond(selected.Npc, room) && room.FireSources.Count != 0))
             {
                 continue;
@@ -119,6 +125,10 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
         {
             if (scope == null || attempts.Scope == scope) { failed.Remove(room); }
         }
+        foreach (var (room, previous) in interrupted.ToArray())
+        {
+            if (scope == null || previous.Scope == scope) { interrupted.Remove(room); }
+        }
         foreach (var (room, assignment) in dispatched.ToArray())
         {
             if (scope != null && assignment.Scope != scope) { continue; }
@@ -132,9 +142,10 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
         }
     }
 
-    private void Stop(Hull room)
+    private void Stop(Hull room, bool handoff = false)
     {
         if (!dispatched.Remove(room, out var assignment)) { return; }
+        if (handoff) { interrupted[room] = (assignment.Scope, assignment.Responder); }
         var objective = assignment.Objective;
         tasks.End(assignment.Responder, objective);
         tasks.Release(objective);
