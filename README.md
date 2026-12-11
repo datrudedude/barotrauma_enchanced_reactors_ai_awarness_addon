@@ -10,7 +10,7 @@ For a manual install, download `EnhancedReactorAIMod-<version>-Windows-Linux.zip
 
 ## Build and develop locally
 
-You'll need a native [Barotrauma](https://store.steampowered.com/app/602960/Barotrauma/) installation that matches `gameversion` in [the mod manifest](mod/filelist.xml), an installed copy of Enhanced Reactors, and a .NET SDK that can target `net8.0`. Use PowerShell on Windows, or Bash and Python 3.9+ on Linux. Linux development does not require PowerShell or Proton.
+You'll need a native Barotrauma installation that matches `gameversion` in the mod manifest, an installed copy of Enhanced Reactors, and a .NET SDK that can target `net8.0`. Build against the assemblies in that game installation, including its copy of `System.Collections.Immutable.dll`. Use PowerShell on Windows, or Bash and Python 3.9+ on Linux. Linux development does not require PowerShell or Proton. [Barotrauma](https://store.steampowered.com/app/602960/Barotrauma/) · [Mod manifest](mod/filelist.xml)
 
 From the repository root, copy the configuration template:
 

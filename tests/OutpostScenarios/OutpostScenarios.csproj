@@ -4,12 +4,13 @@
     <TargetFramework>net8.0</TargetFramework>
     <RollForward>Major</RollForward>
     <UseAppHost>false</UseAppHost>
-    <AssemblyVersion>1.15.34.1</AssemblyVersion>
+    <AssemblyVersion>1.15.38.1</AssemblyVersion>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="DedicatedServer" HintPath="$(BarotraumaDir)/DedicatedServer.dll" Private="false" />
     <Reference Include="BarotraumaCore" HintPath="$(BarotraumaDir)/BarotraumaCore.dll" Private="false" />
     <Reference Include="XNATypes" HintPath="$(BarotraumaDir)/XNATypes.dll" Private="false" />
+    <Reference Include="System.Collections.Immutable" HintPath="$(BarotraumaDir)/System.Collections.Immutable.dll" Private="true" />
   </ItemGroup>
 </Project>

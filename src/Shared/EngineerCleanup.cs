@@ -11,6 +11,7 @@ internal sealed class EngineerCleanup
 {
     private const double CrateOpenSeconds = 3;
     private const double CrateCloseSeconds = 2;
+    private const double DeconstructorSeconds = 20;
 
     private readonly Character engineer;
     private readonly Submarine submarine;
@@ -31,6 +32,7 @@ internal sealed class EngineerCleanup
     private bool selectedCrate;
     private double? crateOpenUntil;
     private double? crateCloseUntil;
+    private double? processingUntil;
 
     private EngineerCleanup(Character engineer, Item rod, Submarine submarine,
         Item? destination, OutpostOceanDisposal? ocean, Item? suit, Item? tongs, double now)
@@ -60,10 +62,14 @@ internal sealed class EngineerCleanup
     internal Item? Reactor { get; }
     internal Item? FailedDestination { get; private set; }
     internal bool IsClosingCrate => crateCloseUntil.HasValue;
-    internal Item? CrateInteractionTarget => crateOpenUntil.HasValue ? destination : null;
+    internal bool IsConfirming => IsClosingCrate || processingUntil.HasValue;
+    internal Item? Destination => destination;
+    internal Item? Suit => suit;
+    internal Item? Tongs => tongs;
+    internal Hull? Airlock => ocean?.Airlock;
     internal ProtectionGear? Protection { get; set; }
+    internal Action<Character, Inventory?>? Inspect { get; set; }
     internal bool UsesOcean => ocean != null;
-    internal bool ReservesSuit(Item item) => suit == item;
     internal void MarkFailed()
     {
         if (Reactor != null) { FailedDestination = Reactor; }
@@ -118,7 +124,7 @@ internal sealed class EngineerCleanup
 
     internal bool Continue(double now, Action<ISpatialEntity> move, Action stop, Action onStart)
     {
-        if (IsClosingCrate) { return ConfirmCrateClosed(now); }
+        if (IsConfirming) { return ConfirmTransfer(now); }
         if (Rod.Removed ||
             !OutpostEquipment.IsInSubmarine(Rod, submarine) ||
             !ExposedRod.IsExposed(Rod) ||
@@ -206,7 +212,8 @@ internal sealed class EngineerCleanup
             if (deconstructor.InputContainer?.Inventory.TryPutItem(Rod, engineer) == true)
             {
                 deconstructor.SetActive(true, engineer, createNetworkEvent: true);
-                Completed = true;
+                processingUntil = now + DeconstructorSeconds;
+                return true;
             }
             else { MarkFailed(); }
             return false;
@@ -229,12 +236,30 @@ internal sealed class EngineerCleanup
         if (!Rod.Removed && Rod.GetRootInventoryOwner() == engineer)
         {
             // Leave the source recoverable if a transfer failed or the NPC was incapacitated.
-            (Rod.RootContainer ?? Rod).Drop(engineer);
+            Rod.Drop(engineer);
         }
         if (destination is { Removed: false } && destination.GetRootInventoryOwner() == engineer)
         {
             destination.Drop(engineer);
         }
+    }
+
+    internal bool ConfirmTransfer(double now)
+    {
+        if (IsClosingCrate) { return ConfirmCrateClosed(now); }
+        if (processingUntil is not { } limit) { return false; }
+        if (destination is { Removed: false } && Rod.Removed)
+        {
+            Completed = true;
+            return false;
+        }
+        if (now < limit && destination is { Removed: false } &&
+            deconstructor?.InputContainer is { } input && Rod.ParentInventory == input.Inventory)
+        {
+            return true;
+        }
+        FailedDestination = destination;
+        return false;
     }
 
     private bool LoadCrate(double now, Item destination, ItemContainer container, Action stop)
@@ -273,7 +298,7 @@ internal sealed class EngineerCleanup
         if (destination is not { Removed: false } || Rod.Removed ||
             !OutpostEquipment.IsInSubmarine(destination, submarine) || Rod.ParentInventory != crate?.Inventory)
         {
-            return false;
+            return FailCrate();
         }
         // Enhanced Reactors restores the lock and shielding when its open status expires.
         if (crate is { Locked: true } && ExposedRod.IsShielding(destination))
@@ -310,6 +335,7 @@ internal sealed class EngineerCleanup
                 {
                     return FailCrate();
                 }
+                Inspect?.Invoke(engineer, destination.ParentInventory);
                 // The tongs can use one hand while the other carries the empty/openable crate.
                 if (engineer.Inventory.TryPutItem(destination, engineer,
                     new[] { InvSlotType.RightHand, InvSlotType.LeftHand }))
@@ -338,6 +364,7 @@ internal sealed class EngineerCleanup
         if (!OutpostEquipment.IsAvailableTo(item, engineer)) { return true; }
         if (OutpostEquipment.CanReachItem(engineer, item))
         {
+            Inspect?.Invoke(engineer, item.ParentInventory);
             if (!Equip() &&
                 ocean != null && item == suit &&
                 engineer.Inventory.GetItemInLimbSlot(InvSlotType.OuterClothes) is { } previousSuit)
@@ -366,6 +393,7 @@ internal sealed class EngineerCleanup
             MarkFailed();
             return false;
         }
+        Inspect?.Invoke(engineer, Rod.ParentInventory);
         if (!tongsRejected && tongs is { Removed: false, OwnInventory: { } grip } && engineer.HasEquippedItem(tongs))
         {
             // A second pickup means the rod escaped this grip during transport.

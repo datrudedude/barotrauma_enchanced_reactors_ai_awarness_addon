@@ -6,7 +6,7 @@ using Microsoft.Xna.Framework;
 
 namespace EnhancedReactorAI;
 
-internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, CleanupAssignments cleanup)
+internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, CleanupAssignments cleanup, ResponseTasks tasks)
 {
     private const double SearchInterval = 5;
     private const double SearchTimeout = 12;
@@ -28,6 +28,14 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
             if (!IsHeld(npc, state.Counter) || !state.OwnsSwitch || !GeigerCounter.IsCharged(state.Counter) || !CanDisplay(npc))
             {
                 StowCounter(npc, state);
+            }
+        }
+        foreach (var (npc, use) in users)
+        {
+            if (use.OwnsSwitch && ResponseTasks.HasPlayerOrder(npc))
+            {
+                ReleaseSwitch(npc, use);
+                use.OwnsSwitch = false;
             }
         }
         double now = Timing.TotalTimeUnpaused;
@@ -58,6 +66,7 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
                 continue;
             }
             if (!OutpostEquipment.CanReachItem(npc, pickup.Item)) { continue; }
+            radiation.InspectInventory(npc, pickup.Item.ParentInventory);
             int slot = GeigerCounter.FreeSlot(npc.Inventory, pickup.Item.Prefab);
             if (!npc.Inventory.TryPutItem(pickup.Item, slot, allowSwapping: false, allowCombine: false, user: npc))
             {
@@ -83,21 +92,29 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
                 continue;
             }
             if (now < nextSearch || now < retryPickupAt.GetValueOrDefault(npc) || pickups.ContainsKey(npc) || !CanSearch(npc) ||
+                !tasks.CanStart(npc, ResponseTaskKind.CounterPickup) ||
                 !ItemPrefab.Prefabs.TryGet(GeigerCounter.Id, out var prefab) || GeigerCounter.FreeSlot(npc.Inventory, prefab) < 0)
             {
                 continue;
             }
             available ??= Item.ItemList.Where(GeigerCounter.IsCharged).ToArray();
-            var target = available.Where(item => !pickups.Values.Any(pickup => pickup.Item == item) && CanCollect(npc, item))
+            var target = available.Where(item => !tasks.IsReserved(item) && CanCollect(npc, item))
                 .OrderBy(item => Vector2.DistanceSquared(npc.WorldPosition, (item.RootContainer ?? item).WorldPosition)).FirstOrDefault();
             if (target == null) { continue; }
             var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
             var goal = new AIObjectiveGoTo(target.RootContainer ?? target, npc, manager, getDivingGearIfNeeded: false)
             {
-                PriorityGetter = () => 3f,
+                PriorityGetter = () => ResponseTasks.HasPlayerOrder(npc) ? 0f : 3f,
                 AllowGoingOutside = false,
                 SpeakIfFails = false
             };
+            if (!tasks.Reserve(goal, target)) { continue; }
+            if (!tasks.TryStart(npc, ResponseTaskKind.CounterPickup, goal, () => StopPickup(npc), () =>
+                ResponseEligibility.CanWork(npc) && !target.Removed && GeigerCounter.FreeSlot(npc.Inventory, target.Prefab) >= 0))
+            {
+                tasks.Release(goal);
+                continue;
+            }
             pickups.Add(npc, new Pickup(target, goal, now + SearchTimeout));
             manager.AddObjective(goal);
             manager.SortObjectives();
@@ -129,7 +146,7 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
         if ((!npc.HasJob("engineer") && !npc.HasJob("medicaldoctor") && !GeigerCounter.IsSecurity(npc)) ||
             CounterInInventory(npc) != null || cleanup.IsResponding(npc) || ThreatAvoidance.HasEmergencyWork(npc)) { return false; }
         var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
-        if (manager.CurrentOrder != null) { return false; }
+        if (ResponseTasks.IsFeasible(manager.CurrentOrder)) { return false; }
         return manager.CurrentObjective is not { Abandon: false, IsCompleted: false } current || current is AIObjectiveIdle ||
             pickups.GetValueOrDefault(npc)?.Goal == current;
     }
@@ -146,13 +163,20 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
 
     private void StopPickup(Character npc)
     {
-        if (pickups.Remove(npc, out var pickup)) { pickup.Goal.Abandon = true; }
+        if (!pickups.Remove(npc, out var pickup)) { return; }
+        tasks.End(npc, pickup.Goal);
+        tasks.Release(pickup.Goal);
+        if (!npc.Removed)
+        {
+            pickup.Goal.Abandon = true;
+            ((HumanAIController)npc.AIController).ObjectiveManager.Objectives.Remove(pickup.Goal);
+        }
     }
 
     private bool CanDisplay(Character npc)
     {
         if (!npc.IsBot || !ResponseEligibility.CanWork(npc) || npc.BothHandsDisabled ||
-            npc.AIController is not HumanAIController ai || ai.ObjectiveManager.CurrentOrder != null ||
+            npc.AIController is not HumanAIController ai || ResponseTasks.IsFeasible(ai.ObjectiveManager.CurrentOrder) ||
             ai.ObjectiveManager.CurrentObjective is { Abandon: false, IsCompleted: false } current &&
                 current is not (AIObjectiveIdle { Behavior: not AIObjectiveIdle.BehaviorType.StayInHull } or ThreatAvoidanceMovement)) { return false; }
         return !cleanup.IsResponding(npc) && !ThreatAvoidance.HasEmergencyWork(npc);
@@ -213,6 +237,7 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
 
     private void Scan(Character npc, Hull room, CounterUse use, double now)
     {
+        if (ResponseTasks.HasPlayerOrder(npc)) { return; }
         bool known = radiation.HasKnownSourceNearby(npc, room);
         if (known) { use.KeepOnUntil = now + 6; }
         suspicion.ObserveUrgentCues(npc, use.CurrentCues);

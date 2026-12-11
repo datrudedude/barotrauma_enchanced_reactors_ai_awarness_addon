@@ -7,7 +7,8 @@ using Microsoft.Xna.Framework;
 
 namespace EnhancedReactorAI;
 
-internal sealed class ProtectionGear(Func<Character, bool> isResponding, Func<Character, Hull, bool> hasRadiation)
+internal sealed class ProtectionGear(ResponseTasks tasks, Action<Character, Inventory?> inspect,
+    Func<Character, bool> isResponding, Func<Character, Hull, bool> hasRadiation)
 {
     private readonly Dictionary<Character, Loan> loans = new();
     private double nextCheck;
@@ -16,6 +17,7 @@ internal sealed class ProtectionGear(Func<Character, bool> isResponding, Func<Ch
     {
         if (npc.HasEquippedItem(suit, InvSlotType.OuterClothes)) { return true; }
         var storage = suit.ParentInventory?.Owner as Item;
+        inspect(npc, suit.ParentInventory);
         if (!npc.Inventory.TryPutItem(suit, npc, new[] { InvSlotType.OuterClothes })) { return false; }
         loans[npc] = new Loan(suit, storage, hazards.ToArray());
         return true;
@@ -36,7 +38,9 @@ internal sealed class ProtectionGear(Func<Character, bool> isResponding, Func<Ch
             }
             if (npc.IsIncapacitated || npc.IsHandcuffed || npc.CurrentHull is not { } room ||
                 !ThreatAvoidance.IsSafeFor(npc, room) || npc.InWater || isResponding(npc) ||
-                loan.Hazards.Any(ExposedRod.IsExposed) || hasRadiation(npc, room))
+                !tasks.CanStart(npc, ResponseTaskKind.ProtectionReturn) ||
+                loan.Hazards.Any(rod => ExposedRod.IsExposed(rod) && ExposedRod.GetRoom(rod)?.Submarine == room.Submarine) ||
+                hasRadiation(npc, room))
             {
                 loan.SafeSince = null;
                 continue;
@@ -54,9 +58,17 @@ internal sealed class ProtectionGear(Func<Character, bool> isResponding, Func<Ch
             }
             if (!npc.HasEquippedItem(loan.Suit, InvSlotType.OuterClothes)) { loans.Remove(npc); }
 
-            bool TryStore(Item? storage) => storage is { Removed: false, ParentInventory: null, CurrentHull: var hull } &&
-                hull == room && storage.GetComponent<ItemContainer>() is { Locked: false } container &&
-                OutpostEquipment.CanReachItem(npc, storage) && container.Inventory.TryPutItem(loan.Suit, npc);
+            bool TryStore(Item? storage)
+            {
+                if (storage is not { Removed: false, ParentInventory: null, CurrentHull: var hull } ||
+                    hull != room || storage.GetComponent<ItemContainer>() is not { Locked: false } container ||
+                    !OutpostEquipment.CanReachItem(npc, storage))
+                {
+                    return false;
+                }
+                inspect(npc, container.Inventory);
+                return container.Inventory.TryPutItem(loan.Suit, npc);
+            }
         }
     }
 

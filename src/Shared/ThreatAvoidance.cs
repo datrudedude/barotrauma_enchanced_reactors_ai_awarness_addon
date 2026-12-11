@@ -8,7 +8,7 @@ namespace EnhancedReactorAI;
 
 internal enum AvoidanceMode { ContaminatedWait, GeigerIdle, Geiger, SubmarineRod, OutpostRod }
 
-internal sealed class ThreatAvoidance
+internal sealed class ThreatAvoidance(ResponseTasks assignments)
 {
     private readonly Dictionary<Character, Task> tasks = new();
     private readonly Dictionary<(Character Npc, Hull Refuge), double> retries = new();
@@ -38,10 +38,18 @@ internal sealed class ThreatAvoidance
                 tasks[npc] = previous with { SourceRoom = sourceRoom, Until = until };
                 return;
             }
-            previous.Goal.Abandon = true;
+            Stop(npc, previous.Mode);
         }
         var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
         var goal = new ThreatAvoidanceMovement(refuge, npc, manager, mode, anchor, allowNode, hold);
+        var kind = mode is AvoidanceMode.OutpostRod or AvoidanceMode.SubmarineRod
+            ? ResponseTaskKind.RodAvoidance : ResponseTaskKind.GeigerAvoidance;
+        if (!assignments.TryStart(npc, kind, goal, () => Stop(npc, mode),
+            () => !goal.Abandon && !goal.IsCompleted && !refuge.Removed &&
+                ResponseEligibility.CanWork(npc) && (mode == AvoidanceMode.ContaminatedWait || IsSafeFor(npc, refuge))))
+        {
+            return;
+        }
         tasks[npc] = new(mode, refuge, sourceRoom, goal, until, new MovementProgress(), anchor, hold);
         manager.AddObjective(goal);
         manager.SortObjectives();
@@ -51,6 +59,7 @@ internal sealed class ThreatAvoidance
     {
         if (Get(npc, mode) is not { } task) { return; }
         tasks.Remove(npc);
+        assignments.End(npc, task.Goal);
         // GoTo.OnAbandon can face the destination and needs the NPC's live collider.
         if (npc.Removed) { return; }
         if (!task.Goal.Abandon && !task.Goal.IsCompleted) { task.Goal.Abandon = true; }
@@ -212,4 +221,7 @@ internal sealed class ThreatAvoidanceMovement : AIObjectiveGoTo
                 break;
         }
     }
+
+    protected override float GetPriority() =>
+        ResponseTasks.HasPlayerOrder(character) ? Priority = 0 : base.GetPriority();
 }

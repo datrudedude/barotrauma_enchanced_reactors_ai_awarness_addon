@@ -101,6 +101,34 @@ internal sealed partial class OutpostScenarios
         Check(RadiationCount("Announcements") == alarms + 1, "One Geiger pulse created multiple alerts.");
     }
 
+    private void QuietReportSharesKnowledge() => CaptureRodEvents(events =>
+    {
+        Hull next = room.GetConnectedHulls(includingThis: false, ignoreClosedGaps: true)
+            .Where(hull => hull.Submarine == outpost && hull.WaterPercentage < 5 &&
+                hull.WorldRect.Width > 130 && hull.WorldRect.Height > 80).First();
+        var carrier = SpawnCharacter("assistant", 0, player: true);
+        var source = SpawnCharacter("assistant", 35, player: true);
+        var speaker = SpawnCharacter("assistant", -30);
+        var distant = SpawnCharacter("assistant", 20, compartment: Hull.HullList
+            .Where(hull => hull.Submarine == outpost && hull.WaterPercentage < 5 && hull.WorldRect.Width > 130)
+            .OrderByDescending(hull => Vector2.DistanceSquared(hull.WorldPosition, room.WorldPosition)).First());
+        GivePlayerWaitOrder(speaker, carrier);
+        HoldPosition(distant);
+        var counter = CarryCounter(carrier);
+        Contaminate(source, 45);
+        Until(() => KnownRoom(distant, source) == room, 3, "The distant listener did not learn the initial source location.");
+        int announcements = RadiationCount("Announcements");
+        source.TeleportTo(RoomCenter(next) + new Vector2(35, 0));
+        carrier.TeleportTo(RoomCenter(next));
+        speaker.TeleportTo(RoomCenter(next) + new Vector2(-30, 0));
+        Until(() => KnownRoom(distant, source) == next, 4, "Chat suppression prevented the report from updating the listener.");
+        Check(RadiationCount("Announcements") == announcements && events.Any(entry =>
+            entry.GetType().Name == "ThreatReported" && Property(entry, "Announce") is false &&
+            Property(Property(Property(Property(entry, "Observation"), "Threat"), "Key"), "Entity") == source),
+            "The update repeated the warning in chat or bypassed report delivery.");
+        SetCounter(counter, false);
+    });
+
     private void SubmarineRadiationAlerts()
     {
         Hull compartment = GetSubmarineRoom();
@@ -225,8 +253,7 @@ internal sealed partial class OutpostScenarios
         Check(observed != null, "The test source had no recorded Geiger observation.");
         var resolved = Activator.CreateInstance(ModAssembly.GetType("EnhancedReactorAI.ThreatResolved", throwOnError: true)!,
             observed, false)!;
-        RadiationResponse!.GetType().GetMethod("Report", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(RadiationResponse, new[] { resolved, witness, outpost });
+        DeliverReport(resolved, witness, outpost);
         Check(!Knows(source, source), "The delivered all-clear did not clear the source's own report.");
         Until(() => !HasWait(), 2, "The all-clear did not release the contaminated NPC's wait assignment.");
 
@@ -452,8 +479,7 @@ internal sealed partial class OutpostScenarios
         var known = Field(KnowledgeOf(observer, source), "LastSeen");
         var resolved = Activator.CreateInstance(ModAssembly.GetType("EnhancedReactorAI.ThreatResolved", throwOnError: true)!,
             known, false)!;
-        RadiationResponse!.GetType().GetMethod("Report", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(RadiationResponse, new[] { resolved, observer, outpost });
+        DeliverReport(resolved, observer, outpost);
         Check(!Knows(observer, source), "The all-clear did not clear the route restriction's source.");
         ai.PathSteering.SetPath(route.Nodes.Last().SimPosition, route);
         RunPluginUpdate();
@@ -550,6 +576,13 @@ internal sealed partial class OutpostScenarios
         postUpdate.Single(hook => hook.Method.DeclaringType?.Assembly.GetName().Name == "EnhancedReactorAI.Server");
     private Assembly ModAssembly => ModUpdate.Method.DeclaringType!.Assembly;
     private object? RadiationResponse => Field(ModUpdate.Target, "radiationResponse");
+
+    private void DeliverReport(object observation, Character speaker, Submarine scope)
+    {
+        var reports = Field(RadiationResponse, "reports")!;
+        reports.GetType().GetMethod("Publish", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(reports, new[] { observation, speaker, scope, null, (object)true });
+    }
 
     private void ResetRadiationResponse() => RadiationResponse!.GetType().GetMethod("Reset", BindingFlags.Instance | BindingFlags.NonPublic)!
         .Invoke(RadiationResponse, null);

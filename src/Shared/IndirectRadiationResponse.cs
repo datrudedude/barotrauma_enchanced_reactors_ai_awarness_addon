@@ -2,8 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Barotrauma;
-using Barotrauma.Items.Components;
-using Barotrauma.Networking;
 using Microsoft.Xna.Framework;
 
 namespace EnhancedReactorAI;
@@ -27,6 +25,8 @@ internal sealed class IndirectRadiationResponse
     private readonly Dictionary<Item, double> nextMeasurement = new();
     private readonly Dictionary<Item, double> lastAudible = new();
     private readonly Dictionary<Item, CounterHistory> counterHistory = new();
+    private readonly HashSet<(Character Observer, Item Rod, Inventory Inventory)> inspected = new();
+    private readonly ThreatReports reports;
     private RadiationSources.Source[] candidates = Array.Empty<RadiationSources.Source>();
     private GeigerReadings? readings;
     private float untilUpdate;
@@ -35,8 +35,8 @@ internal sealed class IndirectRadiationResponse
     internal int Samples { get; private set; }
     internal int SourceScans { get; private set; }
     internal int RefugeSearches { get; private set; }
-    internal int Announcements { get; private set; }
-    internal int AllClears { get; private set; }
+    internal int Announcements => reports.Announcements;
+    internal int AllClears => reports.AllClears;
     internal bool SupportsCounters => readings?.Available == true;
     internal Func<Character, bool>? IsAwaitingSelfTreatment { get; set; }
 
@@ -60,6 +60,12 @@ internal sealed class IndirectRadiationResponse
     internal bool KnowsRodAt(Character npc, Item rod, Hull? room) =>
         KnownRod(npc, rod) is { } known && known.Place.Room == room;
 
+    internal IEnumerable<Item> KnownRods(Character npc) =>
+        listeners.TryGetValue(npc, out var listener) && listener.Scope == Scope(npc.CurrentHull)
+            ? listener.Known.Values.Where(known => known.Threat.Key.Kind == RadiationThreatKind.ExposedRod &&
+                    IsDangerFor(npc, known)).Select(known => known.Threat.Key.Entity).OfType<Item>()
+            : Enumerable.Empty<Item>();
+
     internal bool RodCrossing(Character npc, Item rod, Hull room) =>
         KnownRod(npc, rod)?.Movement.Crossing(room, Timing.TotalTimeUnpaused) == true;
 
@@ -71,14 +77,17 @@ internal sealed class IndirectRadiationResponse
     internal void ConfirmDecontamination(Character target)
     {
         var key = new ThreatKey(RadiationThreatKind.GeigerDetected, target);
-        foreach (var (npc, listener) in listeners)
+        if (threats.TryGetValue(key, out var current))
         {
-            if (!listener.Known.Remove(key)) { continue; }
-            if (npc == target) { avoidance.Stop(npc, AvoidanceMode.ContaminatedWait); }
-            if (!listener.Known.Values.Any(known => IsDangerFor(npc, known)))
+            foreach (var (npc, listener) in listeners)
             {
-                avoidance.Stop(npc, AvoidanceMode.Geiger);
-                avoidance.Stop(npc, AvoidanceMode.GeigerIdle);
+                if (!ClearKnowledge(npc, current, current.Place, locationOnly: false)) { continue; }
+                if (npc == target) { avoidance.Stop(npc, AvoidanceMode.ContaminatedWait); }
+                if (!listener.Known.Values.Any(known => IsDangerFor(npc, known)))
+                {
+                    avoidance.Stop(npc, AvoidanceMode.Geiger);
+                    avoidance.Stop(npc, AvoidanceMode.GeigerIdle);
+                }
             }
         }
         foreach (var history in counterHistory.Values.Where(history => history.Emitter == target))
@@ -117,40 +126,73 @@ internal sealed class IndirectRadiationResponse
         this.events = events;
         this.sources = sources;
         this.avoidance = avoidance;
-        events.Raised += Announce;
+        reports = new ThreatReports(events);
         events.Raised += ShareKnowledge;
+        events.Raised += occurrence =>
+        {
+            if (occurrence is ThreatSourceEliminated eliminated) { ClearSource(eliminated.Key); }
+        };
+    }
+
+    internal void InspectInventory(Character observer, Inventory? inventory)
+    {
+        if (inventory?.Owner is not Item container || !CanListen(observer) || observer.IsIncapacitated ||
+            ExposedRod.IsShielding(container) || !observer.CanAccessInventory(inventory)) { return; }
+        foreach (var rod in inventory.AllItems.Where(ExposedRod.IsExposed))
+        {
+            inspected.Add((observer, rod, inventory));
+        }
+    }
+
+    private void ClearSource(ThreatKey key)
+    {
+        if (!threats.Remove(key, out var threat)) { return; }
+        foreach (var npc in listeners.Keys) { ClearKnowledge(npc, threat, threat.Place, locationOnly: false); }
+    }
+
+    private bool SawInventory(Character npc, Item rod)
+    {
+        if (rod.ParentInventory is { Owner: Item container } inventory &&
+            (inspected.Contains((npc, rod, inventory)) || npc.IsAnySelectedItem(container) &&
+                !ExposedRod.IsShielding(container) && npc.CanAccessInventory(inventory)))
+        {
+            return true;
+        }
+        return rod.GetRootInventoryOwner() == npc && inspected.Any(entry => entry.Observer == npc && entry.Rod == rod);
     }
 
     private void ObserveRods(CleanupAssignments cleanup)
     {
         var rods = sources.Rods;
-        foreach (var (key, threat) in threats.ToArray())
+        foreach (var key in threats.Keys.ToArray())
         {
             if (key.Kind != RadiationThreatKind.ExposedRod || key.Entity is not Item rod ||
-                rods.ContainsKey(rod)) { continue; }
-            foreach (var npc in listeners.Keys) { ClearKnowledge(npc, threat, threat.Place, locationOnly: false); }
-            threats.Remove(key);
+                rods.ContainsKey(rod) || cleanup.IsConfirming(rod)) { continue; }
+            ClearSource(key);
         }
 
         double now = Timing.TotalTimeUnpaused;
         foreach (var source in rods.Values)
         {
             if (source.Description.Place is not { } place || Scope(place.Room) is not { } scope) { continue; }
-            var witnesses = Character.CharacterList.Where(npc => npc != source.Carrier && CanListen(npc, scope) &&
-                Scope(npc.CurrentHull) == scope && source.CanBeSeenBy(npc)).ToArray();
+            var witnesses = Character.CharacterList.Where(npc => CanListen(npc, scope) && !npc.IsIncapacitated &&
+                Scope(npc.CurrentHull) == scope && (npc != source.Carrier && source.CanBeSeenBy(npc) ||
+                    SawInventory(npc, source.Rod))).ToArray();
             if (witnesses.Length == 0) { continue; }
             bool cleanupCarrier = source.Carrier is { } carrier && cleanup.IsCarryingForCleanup(source.Rod, carrier);
             Observe(source.Description.Key, place, scope, witnesses, source.Description.Level, source.Description.Range, now,
                 (source, cleanupCarrier));
         }
+        inspected.Clear();
     }
 
-    internal void Update(float deltaTime, CleanupAssignments cleanup)
+    internal void Update(float deltaTime, CleanupAssignments cleanup, Action reviewTasks)
     {
         untilUpdate -= deltaTime;
         if (untilUpdate > 0) { return; }
         untilUpdate = Math.Max(0, untilUpdate + UpdateInterval);
         if (GameMain.GameSession is not { RoundEnding: false } || Level.Loaded == null) { return; }
+        reports.BeginSample();
         ObserveRods(cleanup);
         readings ??= new GeigerReadings();
         if (readings.Available)
@@ -200,6 +242,7 @@ internal sealed class IndirectRadiationResponse
             lastAudible.Remove(counter);
         }
         foreach (var threat in threats.Values.ToArray()) { CheckSilence(threat, now); }
+        reviewTasks();
         foreach (var (npc, listener) in listeners.ToArray())
         {
             if (npc.Removed || npc.IsDead ||
@@ -236,6 +279,8 @@ internal sealed class IndirectRadiationResponse
         nextMeasurement.Clear();
         lastAudible.Clear();
         counterHistory.Clear();
+        inspected.Clear();
+        reports.BeginSample();
         candidates = Array.Empty<RadiationSources.Source>();
         nextSourceScan = 0;
         untilUpdate = 0;
@@ -398,12 +443,12 @@ internal sealed class IndirectRadiationResponse
         }
         threats.Remove(point.Key);
         history.Provisional = null;
-        foreach (var listener in listeners.Values)
+        foreach (var (npc, listener) in listeners)
         {
             if (listener.Known.TryGetValue(point.Key, out var known) && known.Threat == point)
             {
-                listener.Known.Remove(point.Key);
-                listener.Known.TryAdd(identified.Key, new Knowledge(identified));
+                ClearKnowledge(npc, point, point.Place, locationOnly: false);
+                if (!listener.Known.ContainsKey(identified.Key)) { Learn(npc, listener.Scope, identified, point.Key); }
             }
         }
     }
@@ -439,34 +484,31 @@ internal sealed class IndirectRadiationResponse
         foreach (var witness in witnesses) { Learn(witness, scope, threat); }
         if (change != null && key.Kind != RadiationThreatKind.ExposedRod) { events.Publish(change); }
 
-        var speaker = SelectReporter(witnesses, scope);
+        var speaker = ThreatReports.SelectReporter(witnesses, scope);
         if (speaker == null) { return threat; }
+        bool announce;
         if (key.Kind == RadiationThreatKind.ExposedRod)
         {
             var presentation = sighting is { } seen ? (seen.Source.Carrier, seen.Source.Rod.ParentInventory != null)
                 : ((Character?)null, false);
             bool changedPresentation = sighting.HasValue && threat.LastSighting is { } last && last != presentation;
-            if ((threat.ReportedPlace is { } old && !changedPresentation && !detectedAgain &&
-                    (old.Room == place.Room || threat.ReportMovement.Stable.Room != place.Room)) ||
-                sighting is { CleanupCarrier: true })
-            {
-                return threat;
-            }
-            threat.LastSighting = sighting.HasValue ? presentation : null;
+            if (sighting is { CleanupCarrier: true }) { return threat; }
+            announce = threat.ReportedPlace is not { } old || changedPresentation || detectedAgain ||
+                old.Room != place.Room && threat.ReportMovement.Stable.Room == place.Room;
+            if (announce) { threat.LastSighting = sighting.HasValue ? presentation : null; }
         }
-        else if (threat.ReportedPlace is { } reported && (SameArea(reported, place) || now < threat.NextReport))
+        else
         {
-            return threat;
+            announce = threat.ReportedPlace is not { } reported || !SameArea(reported, place) && now >= threat.NextReport;
         }
-        ThreatObservation report = threat.ReportedPlace.HasValue ? new ThreatMoved(observation) : new ThreatDetected(observation);
-        threat.ReportedPlace = place;
-        threat.NextReport = now + 10;
-        if (sighting is { } visual)
+        if (!announce && change == null) { return threat; }
+        ThreatObservation report = change ?? new ThreatMoved(observation);
+        if (announce)
         {
-            events.Publish(new ThreatReported(report, speaker, scope, !scope.Info.IsOutpost && ChatMessage.CanUseRadio(speaker),
-                visual.Source));
+            threat.ReportedPlace = place;
+            threat.NextReport = now + 10;
         }
-        else { Report(report, speaker, scope); }
+        reports.Publish(report, speaker, scope, sighting?.Source, announce);
         return threat;
     }
 
@@ -498,13 +540,13 @@ internal sealed class IndirectRadiationResponse
             if (now - threat.QuietSince < SilenceDuration) { return; }
             var witnesses = Character.CharacterList.Where(npc => CanListen(npc, scope) && Scope(npc.CurrentHull) == scope &&
                 Vector2.DistanceSquared(npc.WorldPosition, carrier.WorldPosition) <= HearingRange * HearingRange).ToArray();
-            var speaker = SelectReporter(witnesses, scope);
+            var speaker = ThreatReports.SelectReporter(witnesses, scope);
             bool alreadyReported = locationOnly ? threat.ClearedLocations.Any(old => SameArea(old, place)) : threat.Cleared;
             if (!alreadyReported && speaker != null)
             {
                 var resolved = new ThreatResolved(threat.Current with { Place = place }, locationOnly);
                 events.Publish(resolved);
-                Report(resolved, speaker, scope);
+                reports.Publish(resolved, speaker, scope);
                 if (locationOnly) { threat.ClearedLocations.Add(place); }
                 else { threat.Cleared = true; }
             }
@@ -541,77 +583,29 @@ internal sealed class IndirectRadiationResponse
         return null;
     }
 
-    private void Report(ThreatObservation observation, Character speaker, Submarine scope) =>
-        events.Publish(new ThreatReported(observation, speaker, scope, !scope.Info.IsOutpost && ChatMessage.CanUseRadio(speaker)));
-
-    private void Announce(ThreatEvent occurrence)
-    {
-        if (occurrence is not ThreatReported { Observation.Threat.Place: { } place } report)
-        {
-            return;
-        }
-        if (report.Sighting is { } rod)
-        {
-            if (!(report.Scope.Info.IsOutpost && rod.Carrier is { IsOnPlayerTeam: true }))
-            {
-                events.Publish(new RodSighted(rod, report.Speaker, report.Radio));
-            }
-            return;
-        }
-        var observation = report.Observation;
-        bool clear = observation is ThreatResolved;
-        if (clear) { AllClears++; }
-        else { Announcements++; }
-        var channel = report.Radio ? ChatMessageType.Radio : ChatMessageType.Default;
-        Entity? entity = observation.Threat.Key.Entity;
-        bool point = observation is ThreatResolved { LocationOnly: true } || entity == null || RadiationSources.IsAreaEmitter(entity);
-        string line = clear ? (point ? "clear.location" : "clear.source") : (point ? "warning.location" : "warning.source");
-        string source = entity switch { Character npc => npc.DisplayName, Item item => item.Name, _ => "" };
-        report.Speaker.Speak(TextManager.Get("enhancedreactorai.radiation." + line).Value
-            .Replace("[source]", source).Replace("[room]", place.Room.DisplayName.Value), channel);
-    }
-
     private void ShareKnowledge(ThreatEvent occurrence)
     {
         if (occurrence is not ThreatReported { Observation.Threat.Place: { } place } report ||
             !threats.TryGetValue(report.Observation.Threat.Key, out var threat)) { return; }
-        foreach (var npc in Character.CharacterList)
+        foreach (var npc in ThreatReports.Recipients(report, npc =>
+            CanListen(npc, report.Scope) && Scope(npc.CurrentHull) == report.Scope))
         {
-            if (!CanListen(npc, report.Scope) || Scope(npc.CurrentHull) != report.Scope ||
-                (npc != report.Speaker && !report.Scope.Info.IsOutpost && !CanReceive(report.Speaker, npc, report.Radio))) { continue; }
             if (report.Observation is ThreatResolved resolved) { ClearKnowledge(npc, threat, place, resolved.LocationOnly); }
             else { Learn(npc, report.Scope, threat); }
         }
     }
 
-    private void ClearKnowledge(Character npc, Threat threat, ThreatPlace place, bool locationOnly)
+    private bool ClearKnowledge(Character npc, Threat threat, ThreatPlace place, bool locationOnly)
     {
         if (!listeners.TryGetValue(npc, out var listener) || !listener.Known.TryGetValue(threat.Key, out var known) ||
-            known.Threat != threat) { return; }
+            known.Threat != threat || locationOnly && (known.ClearedLocation || !SameArea(known.Place, place))) { return false; }
         if (!locationOnly) { listener.Known.Remove(threat.Key); }
-        else if (SameArea(known.Place, place)) { known.ClearedLocation = true; }
+        else { known.ClearedLocation = true; }
+        events.Publish(new ThreatKnowledgeChanged(npc, new ThreatResolved(threat.Current with { Place = place }, locationOnly)));
+        return true;
     }
 
-    private static bool CanReceive(Character speaker, Character listener, bool radio)
-    {
-        float range = ChatMessage.SpeakRange * (1 - speaker.SpeechImpediment / 100);
-        if (ChatMessage.GetGarbleAmount(listener, speaker, range, obstructionMultiplier: 3) < 1) { return true; }
-        if (!radio || speaker.Inventory == null || listener.Inventory == null) { return false; }
-        foreach (var sender in speaker.Inventory.AllItems)
-        {
-            if (sender.GetComponent<WifiComponent>() is not { LinkToChat: true } transmitter ||
-                !speaker.HasEquippedItem(sender) || !transmitter.CanTransmit()) { continue; }
-            foreach (var receiver in listener.Inventory.AllItems)
-            {
-                if (receiver.GetComponent<WifiComponent>() is { LinkToChat: true } receiving &&
-                    listener.HasEquippedItem(receiver) && receiving.CanReceive(transmitter) &&
-                    ChatMessage.GetGarbleAmount(receiver, sender, transmitter.Range, obstructionMultiplier: 0) < 1) { return true; }
-            }
-        }
-        return false;
-    }
-
-    private void Learn(Character npc, Submarine scope, Threat threat)
+    private void Learn(Character npc, Submarine scope, Threat threat, ThreatKey? previouslyUnknown = null)
     {
         if (!listeners.TryGetValue(npc, out var listener))
         {
@@ -621,12 +615,21 @@ internal sealed class IndirectRadiationResponse
         if (!listener.Known.TryGetValue(threat.Key, out var known) || known.Threat != threat)
         {
             listener.Known[threat.Key] = new Knowledge(threat);
+            events.Publish(new ThreatKnowledgeChanged(npc, previouslyUnknown is { } previous
+                ? new ThreatSourceIdentified(threat.Current, previous) : new ThreatDetected(threat.Current)));
         }
         else
         {
+            bool rediscovered = known.ClearedLocation;
+            bool moved = !SameArea(known.Place, threat.Place) || known.LastSeen.Level != threat.Current.Level;
             known.LastSeen = threat.Current;
             known.ClearedLocation = false;
             known.Movement.Update(known.Place, Timing.TotalTimeUnpaused);
+            if (rediscovered || moved)
+            {
+                events.Publish(new ThreatKnowledgeChanged(npc, rediscovered
+                    ? new ThreatDetected(threat.Current) : new ThreatMoved(threat.Current)));
+            }
         }
     }
 
@@ -642,8 +645,10 @@ internal sealed class IndirectRadiationResponse
                 Vector2.DistanceSquared(npc.WorldPosition, current.WorldPosition) <= ObservationRange * ObservationRange &&
                 CanObserve(npc, entity))
             {
-                if (!SameArea(known.Place, current)) { known.ClearedLocation = false; }
+                bool moved = !SameArea(known.Place, current);
+                if (moved) { known.ClearedLocation = false; }
                 known.LastSeen = known.LastSeen with { Place = current };
+                if (moved) { events.Publish(new ThreatKnowledgeChanged(npc, new ThreatMoved(known.LastSeen))); }
             }
             if (known.Threat.Key.Entity is Character or Item && !RadiationSources.IsAreaEmitter(known.Threat.Key.Entity))
             {
@@ -656,7 +661,7 @@ internal sealed class IndirectRadiationResponse
         var task = avoidance.Get(npc, AvoidanceMode.Geiger);
         var wait = avoidance.Get(npc, AvoidanceMode.ContaminatedWait);
         var idleDetour = avoidance.Get(npc, AvoidanceMode.GeigerIdle);
-        if (npc.IsIncapacitated || npc.IsHandcuffed || manager.CurrentOrder != null ||
+        if (npc.IsIncapacitated || npc.IsHandcuffed || ResponseTasks.IsFeasible(manager.CurrentOrder) ||
             ThreatAvoidance.HasEmergencyWork(npc) ||
             (objective is { Abandon: false, IsCompleted: false } && objective != task?.Goal && objective != wait?.Goal &&
                 objective != idleDetour?.Goal &&
@@ -789,12 +794,6 @@ internal sealed class IndirectRadiationResponse
 
     private static bool CanListen(Character npc, Submarine scope) => CanListen(npc) &&
         (scope.Info.IsOutpost || npc.IsOnFriendlyTeam(scope.TeamID));
-
-    private static bool CanReport(Character npc) => npc.CanSpeak && !npc.IsIncapacitated && npc.SpeechImpediment < 100;
-
-    private static Character? SelectReporter(Character[] witnesses, Submarine scope) =>
-        (scope.Info.IsOutpost ? null : witnesses.FirstOrDefault(npc => CanReport(npc) && ChatMessage.CanUseRadio(npc))) ??
-        witnesses.FirstOrDefault(CanReport);
 
     private static Submarine? Scope(Hull? hull)
     {
