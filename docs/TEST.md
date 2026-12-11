@@ -2,7 +2,7 @@
 
 ## Local runs and CI
 
-Install native Barotrauma, Enhanced Reactors, and the .NET SDK as described in the [README](../README.md). Run the command for your OS from the repository root:
+Install native Barotrauma `1.15.38.1`, Enhanced Reactors, and a .NET SDK that can target `net8.0`. Use the game directory with its bundled managed assemblies. Run the command for your OS from the repository root. [Contributor setup](../README.md)
 
 | Task | Windows (PowerShell) | Linux (Bash) |
 | --- | --- | --- |
@@ -57,7 +57,7 @@ For a reset or movement issue, capture the full console message and stack. The D
 
 ## Coverage
 
-`OutpostScenarios.Run` lists all **77 scenarios** by name. Set `ENHANCED_REACTOR_SCENARIO_FILTER` to run matching scenarios during local debugging. The table summarizes what the suite checks.
+`OutpostScenarios.Run` lists all **91 scenarios** by name. Set `ENHANCED_REACTOR_SCENARIO_FILTER` to run matching scenarios during local debugging. Use `response refactor` to select the eight scenarios for shared responses.
 
 | Group | Behavior under test |
 | --- | --- |
@@ -82,10 +82,11 @@ For a reset or movement issue, capture the full console message and stack. The D
 | Firefighter selection | The scenarios cover an engineer without protection, a suited crew member, and vanilla firefighting when no specialist is available or the rod is shielded. Both settings test that unprotected help is deferred and that the vanilla target is restored. The engineer equips a suit before firefighting and can deal with the rod after the fire. |
 | Moving hazards and merchants | On a submarine and at an outpost, NPCs respond to the engineer's current compartment while the engineer carries a rod. A merchant leaves the hazard and returns to their original order. At both locations, another NPC can clean up when engineers and mechanics are unavailable. |
 | Airlocks | The scenarios remove the options for disposal inside the outpost. The engineer releases the rod through an airlock without a suit or switches from a standard suit to a reinforced one before pickup. The checks confirm the rod is outside, the engineer stays inside the outpost, and the outer hatch closes. |
+| Shared response tasks | Inspecting a cabinet reveals a hidden rod and closing it preserves the observations already made. A silent report updates a distant NPC. Explicit player orders hand off a rod carried in tongs on an outpost and submarine, release the preferred firefighter, and pause guard enforcement without charging again afterward. A stopped deconstructor preserves its rod alert until it processes the rod, then leaves an independent alert in memory. A scene reset releases the rod, clears knowledge, and allows the same crew to start a fresh assignment. |
 
 ## Reading the results
 
-- A successful full run prints `PASS` for each scenario and ends with `Outpost scenarios: 77/77 passed.` A failure returns a nonzero exit code so the CI check fails.
+- A successful full run prints `PASS` for each scenario and ends with `Outpost scenarios: 91/91 passed.` A failure returns a nonzero exit code so the CI check fails.
 - If the run fails before the first `PASS`, check the resolved paths, the game version, the dependency manifest, and the `Enabled packages` line. When package loading fails, the runner reports available manifest errors and plugin messages.
 - If a scenario fails, start with the `FAIL` line. The following output includes NPC compartments, coordinates, current objectives, condition, and inventory, as well as item owners and shielding. Compare this information with the setup in the scenario. Run it again if the game simulation may have affected the setup.
 - Add checks to the group whose behavior changes. When changing scenario setup, keep the assertion about the observable result. Update the table when coverage changes.

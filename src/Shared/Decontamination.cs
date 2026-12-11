@@ -9,7 +9,7 @@ using Microsoft.Xna.Framework;
 namespace EnhancedReactorAI;
 
 internal sealed partial class Decontamination(IndirectRadiationResponse radiation, ProtectionGear protection,
-    CleanupAssignments cleanup, FirefighterPreference firefighting)
+    CleanupAssignments cleanup, ResponseTasks tasks)
 {
     internal static readonly Identifier ShowerId = "deconshower".ToIdentifier();
     internal static readonly Identifier SprayerId = "sprayer".ToIdentifier();
@@ -17,7 +17,6 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
     private static readonly Identifier Deconsol = "deconsol".ToIdentifier();
     private readonly ProtectionGear protection = protection;
     private readonly CleanupAssignments cleanup = cleanup;
-    private readonly FirefighterPreference firefighting = firefighting;
     private readonly Dictionary<Character, Episode> episodes = new();
     private readonly Dictionary<Character, Treatment> jobs = new();
     private readonly Dictionary<(Character Worker, Item Device), double> retries = new();
@@ -117,9 +116,10 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
         episode.Informed.Contains(npc) && (episode.Partial || radiation.KnownContamination(npc).Contains(episode.Target));
 
     private bool CanAssign(Character npc, bool selfTreatment) => !jobs.ContainsKey(npc) &&
+        tasks.CanStart(npc, ResponseTaskKind.Treatment) &&
         (selfTreatment || !npc.IsEscorted) && ResponseEligibility.CanWork(npc) &&
         npc.CurrentHull != null && !ThreatAvoidance.HasEmergencyWork(npc) && !cleanup.IsResponding(npc) &&
-        npc.AIController is HumanAIController ai && ai.ObjectiveManager.CurrentOrder == null &&
+        npc.AIController is HumanAIController ai && !ResponseTasks.IsFeasible(ai.ObjectiveManager.CurrentOrder) &&
         (ai.ObjectiveManager.CurrentObjective is null or
             ThreatAvoidanceMovement { Mode: AvoidanceMode.ContaminatedWait or AvoidanceMode.GeigerIdle or AvoidanceMode.Geiger } ||
          ai.ObjectiveManager.CurrentObjective is AIObjectiveIdle idle &&
@@ -169,8 +169,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
         .Where(candidate => candidate.Pickup.HasValue && candidate.Delivery.HasValue)
         .OrderBy(candidate => candidate.Pickup + candidate.Delivery).Select(candidate => candidate.Item).FirstOrDefault();
 
-    private bool IsReserved(Item item, Treatment? except = null) =>
-        jobs.Values.Any(job => job != except && (job.Device == item || job.Tank == item || job.Suit == item));
+    private bool IsReserved(Item item, Treatment? except = null) => tasks.IsReserved(item, except);
 
     private static bool IsLooseTank(Item item) => item.ParentInventory?.Owner is not Item container ||
         container.Prefab.Identifier != SprayerId && container.Prefab.Identifier != ShowerId;
@@ -218,6 +217,16 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
     {
         var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
         var job = new Treatment(this, npc, manager, episode, plan, shower);
+        if (!tasks.Reserve(job, plan.Device, plan.Tank)) { return; }
+        if (!tasks.TryStart(npc, ResponseTaskKind.Treatment, job, () =>
+            {
+                if (!job.IsCompleted && !job.Target.Removed) { job.ObserveTreatment(); }
+                Stop(job);
+            }, () => job.CanContinue))
+        {
+            tasks.Release(job);
+            return;
+        }
         jobs.Add(npc, job);
         manager.AddObjective(job);
         manager.SortObjectives();
@@ -226,11 +235,19 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
     private void Stop(Treatment job, bool retry = false)
     {
         if (!jobs.Remove(job.Worker)) { return; }
+        tasks.End(job.Worker, job);
+        tasks.Release(job);
         job.Release();
         job.Manager.Objectives.Remove(job);
         if (!job.Worker.Removed && !job.Worker.IsDead) { job.Manager.SortObjectives(); }
         if (retry) { retries[(job.Worker, job.Device)] = Timing.TotalTimeUnpaused + 5; }
     }
+
+    private bool Reserve(Treatment job, Item item) => tasks.Reserve(job, item);
+
+    private void Release(Treatment job, Item? item) => tasks.ReleaseItem(job, item);
+
+    private void Inspect(Character npc, Inventory? inventory) => radiation.InspectInventory(npc, inventory);
 
     internal void Reset()
     {

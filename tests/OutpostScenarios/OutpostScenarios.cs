@@ -132,7 +132,15 @@ internal sealed partial class OutpostScenarios
             ("an escorted passenger can receive spray treatment but will not be assigned to spray", PassengerSprayTreatment),
             ("outpost shares a floor rod sighting only after a witness sees it", () => FloorRodWitness(onOutpost: true)),
             ("submarine shares a floor rod sighting locally or over compatible radios", () => FloorRodWitness(onOutpost: false)),
-            ("a hidden rod can be heard on a Geiger counter and then seen as the same source", HiddenRodWitness)
+            ("a hidden rod can be heard on a Geiger counter and then seen as the same source", HiddenRodWitness),
+            ("response refactor: a cabinet reveals rods only while inspected", InspectRodCabinet),
+            ("response refactor: a quiet report still updates a distant listener", QuietReportSharesKnowledge),
+            ("response refactor: a player order hands off a carried outpost rod", () => PlayerOrderHandsOffRod(onOutpost: true)),
+            ("response refactor: a player order hands off a rod carried in submarine tongs", () => PlayerOrderHandsOffRod(onOutpost: false)),
+            ("response refactor: a stopped deconstructor keeps the rod alert until it processes the rod", DeconstructorConfirmation),
+            ("response refactor: a player order releases preferred firefighting until dismissed", PlayerOrderDefersFirefighting),
+            ("response refactor: a player order releases the guard without erasing the incident", PlayerOrderDefersArrest),
+            ("response refactor: a scene reset releases the rod and lets a new job start", ResetRodResponse)
         };
         string? filter = Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER");
         if (!string.IsNullOrEmpty(filter))

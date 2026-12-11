@@ -1,0 +1,93 @@
+using Barotrauma;
+
+namespace EnhancedReactorAI;
+
+internal sealed class CleanupObjective(EngineerCleanup job, Submarine submarine, HumanAIController ai,
+    CleanupAssignments assignments) : AIObjective(job.Responder, ai.ObjectiveManager, priorityModifier: 1)
+{
+    private AIObjectiveGoTo? movement;
+    private MovementProgress progress = new();
+    private double nextAction = Timing.TotalTimeUnpaused + (submarine.Info.IsOutpost ? 0.25 : 0);
+    private bool released;
+
+    internal EngineerCleanup Job { get; } = job;
+    internal Submarine Submarine { get; } = submarine;
+    private bool IsOutpost => Submarine.Info.IsOutpost;
+
+    public override Identifier Identifier { get; set; } = "enhancedreactorai.cleanuprod".ToIdentifier();
+    public override bool KeepDivingGearOn => !IsOutpost || Job.UsesOcean;
+    protected override bool AllowInAnySub => true;
+
+    protected override float GetPriority() =>
+        Priority = IsAllowed && !Abandon && !character.IsEscorted && !ResponseTasks.HasPlayerOrder(character) &&
+            !FirefighterPreference.HasFireWork(objectiveManager)
+            ? IsOutpost
+                ? AIObjectiveManager.MaxObjectivePriority
+                : (AIObjectiveManager.HighestOrderPriority + AIObjectiveManager.EmergencyObjectivePriority) / 2
+            : 0;
+
+    protected override bool CheckObjectiveState() => false;
+
+    protected override void Act(float deltaTime)
+    {
+        if (Abandon || ResponseTasks.HasPlayerOrder(character) ||
+            !Job.IsConfirming && ExposedRod.GetRoom(Job.Rod)?.FireSources.Count > 0)
+        {
+            Cancel();
+            return;
+        }
+        double now = Timing.TotalTimeUnpaused;
+        if (now >= nextAction)
+        {
+            nextAction = now + 0.25;
+            if (movement is { Abandon: true, IsCompleted: false } ||
+                movement is { Abandon: false, IsCompleted: false } &&
+                    progress.IsStalled(character, movement.Target, true, now))
+            {
+                Job.MarkMovementFailed(movement.Target);
+                Cancel();
+                return;
+            }
+            if (!assignments.Continue(Job, now, Move, StopMovement) || Job.IsConfirming && !Job.IsClosingCrate)
+            {
+                Cancel();
+                return;
+            }
+        }
+        movement?.TryComplete(deltaTime);
+    }
+
+    private void Move(ISpatialEntity target)
+    {
+        if (movement is { Abandon: false, IsCompleted: false } && movement.Target == target) { return; }
+        if (movement?.Target != target) { progress = new MovementProgress(); }
+        movement = new AIObjectiveGoTo(target, character, objectiveManager, getDivingGearIfNeeded: false)
+        {
+            AllowGoingOutside = false,
+            SpeakIfFails = false
+        };
+        if (Job.UsesOcean) { movement.ExtraNodeFilter = node => node.Waypoint.CurrentHull?.Submarine == Submarine; }
+    }
+
+    private void StopMovement()
+    {
+        movement = null;
+        ai.SteeringManager.Reset();
+    }
+
+    public override void OnDeselected()
+    {
+        Cancel();
+        base.OnDeselected();
+    }
+
+    internal void Cancel()
+    {
+        if (released) { return; }
+        released = true;
+        if (!character.Removed) { Abandon = true; }
+        movement = null;
+        assignments.Release(this);
+        objectiveManager.Objectives.Remove(this);
+    }
+}

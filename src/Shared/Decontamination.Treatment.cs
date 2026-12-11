@@ -35,7 +35,8 @@ internal sealed partial class Decontamination
         internal bool Shower => shower;
         internal bool CanContinue => ResponseEligibility.CanWork(character) && !Target.Removed &&
             !Device.Removed && Device.Condition > 0 && character.CurrentHull is { } room &&
-            coordinator.Safe(character, room, Target) && objectiveManager.CurrentOrder == null &&
+            coordinator.Safe(character, room, Target) && !ResponseTasks.IsFeasible(objectiveManager.CurrentOrder) &&
+            !ResponseTasks.HasPlayerOrder(character) &&
             !ThreatAvoidance.HasEmergencyWork(character) && !coordinator.cleanup.IsResponding(character) &&
             OutpostEquipment.IsAvailableTo(Device, character) &&
             (Shower
@@ -110,21 +111,20 @@ internal sealed partial class Decontamination
 
         private bool PrepareSuit(float deltaTime)
         {
-            if (OutpostEquipment.HasSuit(character)) { Suit = null; lookedForSuit = true; return false; }
+            if (OutpostEquipment.HasSuit(character)) { ReleaseSuit(); lookedForSuit = true; return false; }
             if (!lookedForSuit)
             {
                 lookedForSuit = true;
                 suitDeadline = Timing.TotalTimeUnpaused + 6;
                 Suit = OutpostEquipment.FindSuits(Item.ItemList, character).FirstOrDefault(item =>
-                    !coordinator.IsReserved(item, this) && !coordinator.cleanup.ReservesSuit(item) &&
-                    !coordinator.firefighting.IsSuitReserved(item) &&
+                    !coordinator.IsReserved(item, this) &&
                     coordinator.RouteLength(character, character, AccessPoint(item), Target).HasValue);
+                if (Suit != null && !coordinator.Reserve(this, Suit)) { Suit = null; }
             }
             if (Suit is not { } suit) { return false; }
-            if (Timing.TotalTimeUnpaused >= suitDeadline || !OutpostEquipment.IsAvailableTo(suit, character) ||
-                coordinator.firefighting.IsSuitReserved(suit) || coordinator.cleanup.ReservesSuit(suit))
+            if (Timing.TotalTimeUnpaused >= suitDeadline || !OutpostEquipment.IsAvailableTo(suit, character))
             {
-                Suit = null;
+                ReleaseSuit();
                 return false;
             }
             if (!OutpostEquipment.CanReachItem(character, suit))
@@ -135,16 +135,21 @@ internal sealed partial class Decontamination
             {
                 coordinator.protection.Equip(character, suit, Array.Empty<Item>());
             }
-            Suit = null;
+            ReleaseSuit();
             return false;
+        }
+
+        private void ReleaseSuit()
+        {
+            coordinator.Release(this, Suit);
+            Suit = null;
         }
 
         private bool LoadDevice(float deltaTime)
         {
             if (LoadedTank(Device) is { } loaded)
             {
-                Tank = loaded;
-                return true;
+                return SetTank(loaded);
             }
             LeaveShower();
             previousTank = null;
@@ -153,8 +158,11 @@ internal sealed partial class Decontamination
                 !IsLooseTank(tank) || coordinator.IsReserved(tank, this) || Room(AccessPoint(tank)) is not { } tankRoom ||
                 !coordinator.Safe(character, tankRoom, Target))
             {
-                Tank = coordinator.FindRefill(this);
-                if (Tank is not { } replacement) { Abandon = true; return false; }
+                if (coordinator.FindRefill(this) is not { } replacement || !SetTank(replacement))
+                {
+                    Abandon = true;
+                    return false;
+                }
                 tank = replacement;
             }
             if (!OutpostEquipment.CanReachItem(character, tank))
@@ -162,6 +170,7 @@ internal sealed partial class Decontamination
                 GoTo(AccessPoint(tank), deltaTime);
                 return false;
             }
+            coordinator.Inspect(character, tank.ParentInventory);
             if (!OutpostEquipment.CanReachItem(character, Device))
             {
                 if (tank.GetRootInventoryOwner() != character && !CarryTank(tank))
@@ -187,6 +196,15 @@ internal sealed partial class Decontamination
                 Abandon = true;
                 return false;
             }
+            return true;
+        }
+
+        private bool SetTank(Item item)
+        {
+            if (Tank == item) { return true; }
+            if (!coordinator.Reserve(this, item)) { Abandon = true; return false; }
+            coordinator.Release(this, Tank);
+            Tank = item;
             return true;
         }
 

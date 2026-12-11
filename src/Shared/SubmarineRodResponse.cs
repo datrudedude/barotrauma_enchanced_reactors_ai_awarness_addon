@@ -10,7 +10,6 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
     FirefighterPreference firefighterPreference, CleanupAssignments cleanupAssignments, IndirectRadiationResponse radiation)
 {
     private const float UpdateInterval = 0.25f;
-    private readonly Dictionary<Character, CleanupObjective> cleanups = new();
     private readonly Dictionary<Item, double> retryAt = new();
     private float untilUpdate;
 
@@ -36,9 +35,9 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
 
         bool HasRod(Hull hull, Character npc)
         {
-            cleanups.TryGetValue(npc, out var cleanup);
-            return hazards.Any(source => source.Carrier != npc && source.Rod != cleanup?.Job.Rod &&
-                radiation.KnownRodRoom(npc, source.Rod) == hull);
+            var cleanup = cleanupAssignments.Get(npc);
+            return radiation.KnownRods(npc).Any(rod => rod != cleanup?.Job.Rod &&
+                radiation.KnownRodRoom(npc, rod) == hull);
         }
 
         foreach (var npc in avoidance.Responders(AvoidanceMode.SubmarineRod).ToArray())
@@ -51,16 +50,15 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
                 avoidance.Stop(npc, AvoidanceMode.SubmarineRod);
             }
         }
-        if (hazards.Length == 0) { return; }
-
         foreach (Character npc in Character.CharacterList)
         {
-            if (npc.CurrentHull is not { } room || !HasRod(room, npc) || !CanRespond(npc) || ThreatAvoidance.HasEmergencyWork(npc) ||
-                npc.AIController is not HumanAIController) { continue; }
+            if (npc.CurrentHull is not { Submarine: { } sub } room || !IsPlayerSubmarine(sub) || !CanRespond(npc) ||
+                !HasRod(room, npc) || ThreatAvoidance.HasEmergencyWork(npc) ||
+                ResponseTasks.HasPlayerOrder(npc) || npc.AIController is not HumanAIController) { continue; }
             if (avoidance.Get(npc, AvoidanceMode.SubmarineRod)?.SourceRoom == room) { continue; }
 
             var refuge = avoidance.FindRefuge(npc, room, hull => HasRod(hull, npc) ||
-                hazards.Any(source => source.Carrier != npc && radiation.RodCrossing(npc, source.Rod, hull)),
+                radiation.KnownRods(npc).Any(rod => radiation.RodCrossing(npc, rod, hull)),
                 ignoreClosedGaps: npc.IsEscorted);
             if (refuge == null) { continue; }
             avoidance.Move(npc, refuge, room, AvoidanceMode.SubmarineRod);
@@ -73,9 +71,10 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
             byRoom[room].Any(source => source.Carrier is { } carrier && carrier != npc &&
                 radiation.KnowsRodAt(npc, source.Rod, room));
 
-        foreach (var (npc, task) in cleanups.ToArray())
+        foreach (var task in cleanupAssignments.InOutposts(false).ToArray())
         {
             var job = task.Job;
+            Character npc = job.Responder;
             Item rod = job.Rod;
             if (task.Abandon || !CanDoResponseWork(npc) || !ResponseEligibility.CanWork(npc) || npc.BothHandsDisabled ||
                 npc.CurrentHull?.Submarine != task.Submarine ||
@@ -87,7 +86,6 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
                           source.Room.FireSources.Count == 0 && !HasOtherCarrier(npc, source.Room))))
             {
                 task.Cancel();
-                cleanups.Remove(npc);
                 if (job.Failed || job.FailedDestination != null || !CanDoResponseWork(npc) ||
                     !ResponseEligibility.CanWork(npc) || npc.BothHandsDisabled)
                 {
@@ -112,7 +110,7 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
             var candidates = Character.CharacterList.Where(npc => npc.CurrentHull?.Submarine == sub &&
                     CanDoResponseWork(npc) && ResponseEligibility.CanWork(npc) && npc.AIController is HumanAIController &&
                     !npc.BothHandsDisabled && radiation.KnowsRodAt(npc, hazard.Rod, hazard.Room) &&
-                    !cleanups.ContainsKey(npc) &&
+                    !cleanupAssignments.IsResponding(npc) &&
                     !HasOtherCarrier(npc, npc.CurrentHull) && !HasOtherCarrier(npc, hazard.Room))
                 .OrderBy(npc => FirefighterPreference.HasFireWork(((HumanAIController)npc.AIController).ObjectiveManager))
                 .ThenByDescending(EngineerCleanup.IsTechnician)
@@ -121,26 +119,19 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
                 .ThenBy(npc => Vector2.DistanceSquared(npc.WorldPosition, hazard.Rod.WorldPosition)).ToArray();
             if (candidates.Length == 0) { continue; }
             var assignment = cleanupAssignments.Assign(hazard.Rod, sub, candidates,
-                () => Item.ItemList.Where(item => !item.Removed && OutpostEquipment.IsInSubmarine(item, sub) &&
-                    !firefighterPreference.IsSuitReserved(item)).ToArray(), now);
+                () => Item.ItemList.Where(item => !item.Removed && OutpostEquipment.IsInSubmarine(item, sub)).ToArray(), now);
             if (assignment is { } selected)
             {
-                var (responder, job) = selected;
-                var manager = ((HumanAIController)responder.AIController).ObjectiveManager;
-                var objective = new CleanupObjective(responder, manager, job, sub, cleanupAssignments);
-                cleanups.Add(responder, objective);
-                manager.AddObjective(objective);
-                manager.SortObjectives();
+                cleanupAssignments.Start(selected.Job, sub);
             }
-            retryAt[hazard.Rod] = now + 3;
+            else { retryAt[hazard.Rod] = now + 3; }
         }
     }
 
     internal void Reset()
     {
         avoidance.Reset(AvoidanceMode.SubmarineRod);
-        foreach (var task in cleanups.Values) { task.Cancel(); }
-        cleanups.Clear();
+        foreach (var task in cleanupAssignments.InOutposts(false).ToArray()) { task.Cancel(); }
         retryAt.Clear();
         firefighterPreference.Reset(FireScope.Submarine);
         untilUpdate = 0;
@@ -181,87 +172,4 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
 
     private static bool CanDoResponseWork(Character npc) => !npc.IsEscorted && CanRespond(npc);
 
-    private sealed class CleanupObjective : AIObjective
-    {
-        private AIObjectiveGoTo? movement;
-        private MovementProgress progress = new();
-        private double nextAction;
-        private bool released;
-        private readonly CleanupAssignments assignments;
-
-        internal CleanupObjective(Character npc, AIObjectiveManager manager, EngineerCleanup job, Submarine sub,
-            CleanupAssignments assignments)
-            : base(npc, manager, priorityModifier: 1)
-        {
-            Job = job;
-            Submarine = sub;
-            this.assignments = assignments;
-        }
-
-        internal EngineerCleanup Job { get; }
-        internal Submarine Submarine { get; }
-        public override Identifier Identifier { get; set; } = "enhancedreactorai.cleanuprod".ToIdentifier();
-        public override bool KeepDivingGearOn => true;
-
-        protected override float GetPriority() =>
-            Priority = IsAllowed && !Abandon && !character.IsEscorted && !FirefighterPreference.HasFireWork(objectiveManager)
-                ? (AIObjectiveManager.HighestOrderPriority + AIObjectiveManager.EmergencyObjectivePriority) / 2
-                : 0;
-
-        protected override bool CheckObjectiveState() => false;
-
-        protected override void Act(float deltaTime)
-        {
-            if (Abandon || (Job.Rod.GetRootInventoryOwner() is Character carrier
-                ? carrier.CurrentHull : (Job.Rod.RootContainer ?? Job.Rod).CurrentHull)?.FireSources.Count > 0)
-            {
-                return;
-            }
-            double now = Timing.TotalTimeUnpaused;
-            if (now >= nextAction)
-            {
-                nextAction = now + UpdateInterval;
-                if (movement is { Abandon: true, IsCompleted: false } ||
-                    movement is { Abandon: false, IsCompleted: false } && progress.IsStalled(character, movement.Target, true, now))
-                {
-                    Job.MarkMovementFailed(movement.Target);
-                    Cancel();
-                    return;
-                }
-                if (!Job.IsClosingCrate && Job.Rod.ParentInventory != null && Job.Rod.GetRootInventoryOwner() != character ||
-                    !assignments.Continue(Job, now, Move, () => movement = null))
-                {
-                    Cancel();
-                    return;
-                }
-            }
-            movement?.TryComplete(deltaTime);
-        }
-
-        private void Move(ISpatialEntity target)
-        {
-            if (movement is { Abandon: false, IsCompleted: false } && movement.Target == target) { return; }
-            if (movement?.Target != target) { progress = new MovementProgress(); }
-            movement = new AIObjectiveGoTo(target, character, objectiveManager, getDivingGearIfNeeded: false)
-            {
-                AllowGoingOutside = false,
-                SpeakIfFails = false
-            };
-        }
-
-        public override void OnDeselected()
-        {
-            Cancel();
-            base.OnDeselected();
-        }
-
-        internal void Cancel()
-        {
-            Abandon = true;
-            if (released) { return; }
-            released = true;
-            movement = null;
-            assignments.Release(Job);
-        }
-    }
 }

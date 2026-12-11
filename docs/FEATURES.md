@@ -6,12 +6,13 @@ This addon addresses a gap in NPC behavior. NPCs can be exposed to radiation and
 
 An exposed active fuel rod is a hazard, including a spent rod that still emits radiation. Tongs help with handling, but nearby NPCs still react. NPCs treat rods inside a reactor or a closed shielded container as contained. When someone carries an exposed rod, the hazard moves with them, including during cleanup by an engineer.
 
-NPCs can spot an exposed rod on the floor, in someone's hands or tongs, or in an open crate. A witness can report it without a Geiger counter. A hidden source requires a counter reading. Both kinds of observation update the same NPC memory and use the same reporting rules. A reading that identifies an already known rod updates that rod's record.
+NPCs can spot an exposed rod on the floor, in someone's hands or tongs, or in an open crate. They can also find a rod when inspecting an ordinary unshielded container. They remember the rod after closing the container and discover newly added contents on their next inspection. A source they cannot inspect or see requires a counter reading. Both kinds of observation update the same NPC memory and use the same reporting rules. A reading that identifies an already known rod updates that rod's record.
 
 ## Witnesses and radiation alerts
 
 - NPCs can hear the Enhanced Reactors counter in someone's hands or directly in their inventory, including a player's counter. A silent, switched-off, depleted, dropped, or nested counter does not raise an alert in the supported ER version. New alerts start at the medium reading. Nearby NPCs identify the item, character, or area producing the reading. An unidentified reading marks the measurement point.
-- Outpost residents share alerts and all-clears across the station. Submarine NPCs share them over local speech or compatible equipped radios. Each witness learns independently and a report updates the recipients' last known location. Idle NPCs avoid known hazards, while orders, work, firefighting, and rescue take priority.
+- Outpost residents share alerts and all-clears across the station. Submarine NPCs share them over local speech or compatible equipped radios. Each witness learns independently and a report updates the recipients' last known location. NPCs can share updates during a chat cooldown and while following player orders.
+- A feasible explicit player order takes precedence over addon tasks, including retreat, cleanup, preferred firefighting and arrests. The interrupted NPC frees its equipment and any held rod so another eligible NPC can take over. Native emergency work follows the game's own priorities.
 - Retreats and idle detours avoid compartments with radiation known to the NPC. NPCs can start rod cleanup after seeing the rod or receiving a report that identifies it. Shielding or removing a rod ends its hazard response.
 - After reaching safety, NPCs can keep wandering along safe routes. If the idle route crosses a compartment with a known source, they take a safe detour or wait away from the ladder or stairs. Orders and emergency work still take priority.
 - Brief movements of a portable source across a hatch or ladder do not reverse the retreat. A sustained move changes the danger compartment. Fire, flooding, low oxygen, lethal pressure, and visible hostiles invalidate a refuge, and emergency work takes priority over withdrawal.
@@ -23,7 +24,7 @@ NPCs can spot an exposed rod on the floor, in someone's hands or tongs, or in an
 
 - Outposts give a charged counter to engineers and guards with free inventory space and top up accessible cabinets to two charged counters where space permits. On submarines and outposts, engineers, medics and guards can collect a charged counter from the floor or a shared cabinet. Pickup yields to orders and emergency work.
 - NPCs periodically scan for radiation. Reactor rooms, rod crates and visible hazmat clothing make scans longer and more frequent. Personal nausea, visible vomiting or a badly damaged reactor can trigger an immediate scan. These cues prompt a measurement. Reports still require an Enhanced Reactors reading.
-- An NPC keeps the counter on near a visible exposed rod or a known source or last known location. It keeps measuring briefly after leaving or hearing an all-clear. NPCs can verify known locations along their normal route. They continue to avoid radiation and do not receive a separate order to investigate.
+- An NPC keeps the counter on near a visible exposed rod or a known source or last known location. It keeps measuring briefly after leaving or hearing an all-clear. NPCs can verify known locations along their normal route. A feasible explicit player order ends an automatic scan and releases the switch if the addon enabled it. A manually enabled counter keeps its setting.
 - Idle NPCs show an automatic scan by holding the counter in a free hand. At the end of the scan or when work arrives, they stow it or switch it off and drop it if their inventory is full. Collecting a counter from the floor or a cabinet requires ordinary inventory space.
 
 ## Decontamination
@@ -56,13 +57,13 @@ Engineers and mechanics are preferred for cleanup at both locations. Another NPC
 
 If the tongs reject a rod or lose it in transit, the NPC tries picking the rod up directly. Another NPC can take over if pickup or movement fails.
 
-The assigned worker announces the start and successful completion of cleanup.
+The assigned worker announces the start and confirmed completion of cleanup. Confirmation clears that rod's alert for the NPCs who knew about it. Other sources and readings without a known source retain their independent alerts.
 
 NPCs remove protection the addon equipped after the hazard is resolved and they have been safe for five seconds. They return it to an accessible cabinet in the current compartment or set it down for someone else to use. Clothing they equipped on their own stays under vanilla control.
 
 When a rod cannot go into a reactor, NPCs look for a shielded crate with room, then an available deconstructor. At an outpost, the last resort is to release the rod through the outer hatch of a suitable airlock. The NPC chooses the disposal method before picking up the rod. For airlock disposal, they try to get a reinforced hazmat suit and can switch from a standard suit before carrying the rod. They can still release it from inside the airlock without a suit. If no disposal method is available, the rod stays in the game and NPCs continue treating it as a hazard.
 
-The responder finishes crate disposal after the lid closes and the crate shields the rod. If the chosen crate becomes unusable before the transfer, the responder can try another destination or resume normal work until a destination is available.
+Crate disposal succeeds after the lid closes and the crate shields the rod. Deconstructor disposal succeeds when the machine processes the rod. If the deconstructor stops while the rod is inside, the alert stays active. Reactor storage succeeds after transfer into a reactor that can contain the rod's radiation. Airlock disposal succeeds once the rod is outside, and the worker closes any hatch they opened. If a chosen destination becomes unusable, a responder can try another one when available.
 
 When a compartment with a rod catches fire, firefighting takes precedence over cleanup. An engineer who already has protection or can get a suit gets first priority. That lets the engineer keep the protection for cleanup after the fire. Dead, incapacitated, arrested, or immobilized NPCs give up cleanup and firefighting assignments so another eligible NPC can take over. Unprotected NPCs hold back from automatically joining while the assigned firefighter is putting on a suit or a protected NPC is actively fighting the fire. Vanilla firefighting resumes when no protected responder can take over. Explicit firefighting orders remain in effect.
 

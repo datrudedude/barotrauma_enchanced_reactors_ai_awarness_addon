@@ -4,11 +4,12 @@
     <Version>0.4.1</Version>
   </PropertyGroup>
   <ItemGroup>
-    <AssemblyMetadata Include="GameVersion" Value="1.15.34.1" />
+    <AssemblyMetadata Include="GameVersion" Value="1.15.38.1" />
     <Compile Include="$(MSBuildThisFileDirectory)Shared/**/*.cs" Link="Shared/%(RecursiveDir)%(Filename)%(Extension)" />
     <BarotraumaReference Include="$(BarotraumaDir)/$(BarotraumaAssembly).dll" />
     <BarotraumaReference Include="$(BarotraumaDir)/BarotraumaCore.dll" />
     <BarotraumaReference Include="$(BarotraumaDir)/XNATypes.dll" />
+    <BarotraumaReference Include="$(BarotraumaDir)/System.Collections.Immutable.dll" />
     <Reference Include="@(BarotraumaReference)" Private="false" />
   </ItemGroup>
 
