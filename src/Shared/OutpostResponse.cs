@@ -478,7 +478,7 @@ internal sealed class OutpostResponse
         {
             var job = objective.Job;
             var npc = job.Responder;
-            if (objective.Abandon || !staff.Contains(npc) || npc.IsEscorted ||
+            if (objective.Abandon || !staff.Contains(npc) ||
                 firefighterPreference.HasFireWork(npc) || !job.IsConfirming &&
                 ExposedRod.GetRoom(job.Rod)?.FireSources.Count > 0)
             {
@@ -496,26 +496,18 @@ internal sealed class OutpostResponse
             {
                 continue;
             }
-            var candidates = staff.Where(npc => !npc.IsEscorted && ResponseEligibility.CanWork(npc) &&
+            var candidates = staff.Where(npc => ResponseEligibility.CanWork(npc) &&
                     radiation.KnowsRodAt(npc, rod, ExposedRod.GetRoom(rod)) && !cleanupAssignments.IsResponding(npc) && !npc.BothHandsDisabled &&
                     !firefighterPreference.HasFireWork(npc) &&
                     npc.AIController is HumanAIController ai &&
                     !ai.ObjectiveManager.Objectives.Any(goal => goal is AIObjectiveCombat &&
-                        !goal.Abandon && !goal.IsCompleted) &&
-                    (!npc.IsSecurity || suspects.Count == 0))
-                .OrderBy(npc => npc == incident.LastCleanupResponder)
-                .ThenByDescending(EngineerCleanup.IsTechnician)
-                .ThenBy(npc => npc.IsSecurity || IsMerchant(npc))
-                .ThenByDescending(OutpostEquipment.HasSuit)
-                .ThenByDescending(npc => npc.HasJob("engineer"))
-                .ThenBy(npc => Vector2.DistanceSquared(npc.WorldPosition, rod.WorldPosition));
+                        !goal.Abandon && !goal.IsCompleted));
             incident.RetryAt = now + 1;
             var assignment = cleanupAssignments.Assign(rod, station, candidates, () => items, now, allowOcean: true);
             if (assignment is { } selected)
             {
                 SuspendMerchantOrder(selected.Responder);
                 cleanupAssignments.Start(selected.Job, station);
-                incident.LastCleanupResponder = selected.Responder;
             }
         }
     }
@@ -529,7 +521,6 @@ internal sealed class OutpostResponse
         internal double? WarnedAt;
         internal double LastWitnessed;
         internal double RetryAt;
-        internal Character? LastCleanupResponder;
         internal ThreatIncident Responsibility { get; } = responsibility;
     }
 

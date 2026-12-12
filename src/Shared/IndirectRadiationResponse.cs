@@ -46,10 +46,16 @@ internal sealed class IndirectRadiationResponse
                 .Select(known => known.Threat.Key.Entity).OfType<Character>()
             : Enumerable.Empty<Character>();
 
-    internal bool BlocksTreatmentRoute(Character npc, Hull room, Character target) =>
-        listeners.TryGetValue(npc, out var listener) && listener.Known.Values.Any(known =>
-            known.Threat.Key.Entity != target && IsDangerFor(npc, known) &&
-            (known.PlanningPlace.Room == room || known.Movement.Crossing(room, Timing.TotalTimeUnpaused)));
+    internal RadiationThreat[] PlanningKnowledge(Character npc, Submarine? taskScope)
+    {
+        var scope = Scope(npc.CurrentHull) ?? taskScope;
+        if (!listeners.TryGetValue(npc, out var listener) || listener.Scope != scope)
+        {
+            return Array.Empty<RadiationThreat>();
+        }
+        return listener.Known.Values.Where(known => !known.ClearedLocation && !known.PlanningPlace.Room.Removed)
+            .Select(known => known.LastSeen with { Place = known.PlanningPlace }).ToArray();
+    }
 
     internal Hull? KnownRodRoom(Character npc, Item rod) =>
         KnownRodPlace(npc, rod)?.Room;

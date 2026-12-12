@@ -32,8 +32,9 @@ public sealed class Plugin : IBarotraumaPlugin
         radiationResponse = new IndirectRadiationResponse(events, threats, avoidance);
         protection = new ProtectionGear(tasks, radiationResponse.InspectInventory, NeedsProtection, HasNearbyRadiation);
         firefighting = new FirefighterPreference(protection, threats, tasks);
-        cleanup = new CleanupAssignments(protection, events, tasks, radiationResponse.InspectInventory);
-        decontamination = new Decontamination(radiationResponse, protection, cleanup, tasks);
+        var planner = new RadiationRoutePlanner(radiationResponse);
+        cleanup = new CleanupAssignments(protection, events, tasks, radiationResponse.InspectInventory, planner);
+        decontamination = new Decontamination(radiationResponse, protection, cleanup, tasks, planner);
         radiationResponse.IsAwaitingSelfTreatment = decontamination.IsAwaitingSelfTreatment;
         npcCounters = new NpcGeigerCounters(radiationResponse, cleanup, tasks);
         avoidance.IsKnownDanger = radiationResponse.IsKnownDanger;

@@ -29,9 +29,9 @@ NPCs can spot an exposed rod on the floor, in someone's hands or tongs, or in an
 
 ## Decontamination
 
-- NPCs compare safe routes to available showers, including both legs of a trip to pick up a separate Deconsol tank. They check the remaining route for newly known radiation and environmental hazards while travelling. If the route becomes unsafe, they try a safe detour or release the assignment so they can select another plan. Their own contamination is excluded from the route check.
-- NPCs can use a sprayer on a known contaminated NPC or corpse. Engineers are preferred when available. A hostile target or a patient already going to a shower is excluded. The worker tries to equip a hazmat suit first and can proceed if one is unavailable.
-- Orders, firefighting, combat, rescue, and escape from a separate hazard take priority. Decontaminating another NPC takes priority over waiting because of one's own contamination.
+- NPCs compare routes to available showers and spray equipment, including trips to fetch a separate Deconsol tank. They can cross a known irradiated compartment when the expected exposure stays within the task's limit. If a new hazard changes the remaining route, they can detour, switch supplies, or release the assignment.
+- An informed NPC can use a sprayer on a friendly contaminated NPC or corpse. The worker with the lowest subjective threat and a viable route gets the assignment. The patient's radiation, protective clothing, medication, health and role can change the choice. The worker can fetch a hazmat suit if it improves the plan.
+- Orders, firefighting, combat, rescue, and immediate environmental danger take priority. A treatment with a viable exposure plan takes priority over autonomous radiation retreat or waiting because of contamination.
 - NPCs replace empty tanks and cartridges for other substances, setting the old cartridge down beside the device. They use any remaining Deconsol and fetch a refill when it runs out. If supplies run out, unfinished treatment can resume when more Deconsol becomes available, even below the threshold for a fresh Geiger alert.
 - NPCs announce the start of spraying and successful treatment. Confirmed completion clears that character's radiation alert. Spraying also clears the radiation emitted by a treated corpse. Workers try to put borrowed gear away after treatment.
 
@@ -47,13 +47,13 @@ NPCs can spot an exposed rod on the floor, in someone's hands or tongs, or in an
 ## Submarines
 
 - Friendly NPCs try to leave compartments with known radiation. Avoidance has low priority so NPCs can still follow orders and handle urgent work.
-- Mission passengers can report radiation, leave their assigned compartment to avoid it, use a shower reached safely, and receive spray treatment from the crew. The addon assigns rod cleanup, spraying other NPCs, and preferred firefighting to crew responders.
-- Cleaning up a rod on the floor has high priority and can interrupt routine work. Crew first try to load a rod with usable fuel into an accessible reactor that has a free slot and would contain its radiation. Spent rods already inside stay in place. A spent rod from the floor goes to a shielded crate or deconstructor, as does a fueled rod when no suitable reactor is available.
+- Mission passengers can report and avoid radiation, receive treatment, and take cleanup or spray assignments. Their role makes a given hazard count more heavily when the addon compares workers. Preferred firefighting retains separate crew rules.
+- Cleaning up a rod on the floor has high priority and can interrupt routine work. An accessible reactor with a free slot and adequate shielding is one option for a rod with usable fuel. Spent rods already inside stay in place.
 - Idle NPCs generally avoid choosing the reactor room as a place to wander or wait. They can still pass through, enter on assignment, or remain there when a scenario requires it. This keeps the room clearer for reactor maintenance.
 
 ## Cleanup and firefighting
 
-Engineers and mechanics are preferred for cleanup at both locations. Another NPC can take over if they are busy or unavailable. The assigned NPC tries to get suitable protection and tongs before picking up the rod. Cleanup can proceed without protective gear. A usable suit needs oxygen, and availability depends on the item's condition and whether the NPC can reach it.
+The informed NPC with the lowest subjective threat and a viable route gets the cleanup assignment. The NPC compares going directly with fetching a suit, tongs or both. A usable suit needs oxygen. Tongs reduce the carrier's assessed risk from the rod in their grip. Other nearby sources continue to affect the carrier.
 
 If the tongs reject a rod or lose it in transit, the NPC tries picking the rod up directly. Another NPC can take over if pickup or movement fails.
 
@@ -61,7 +61,7 @@ The assigned worker announces the start and confirmed completion of cleanup. Con
 
 NPCs remove protection the addon equipped after the hazard is resolved and they have been safe for five seconds. They return it to an accessible cabinet in the current compartment or set it down for someone else to use. Clothing they equipped on their own stays under vanilla control.
 
-When a rod cannot go into a reactor, NPCs look for a shielded crate with room, then an available deconstructor. At an outpost, the last resort is to release the rod through the outer hatch of a suitable airlock. The NPC chooses the disposal method before picking up the rod. For airlock disposal, they try to get a reinforced hazmat suit and can switch from a standard suit before carrying the rod. They can still release it from inside the airlock without a suit. If no disposal method is available, the rod stays in the game and NPCs continue treating it as a hazard.
+NPCs compare available destinations, including a shielded crate, a deconstructor, an eligible reactor aboard a submarine, and a suitable airlock at an outpost. They choose the lowest-cost plan within their exposure limit. An outpost responder releases the rod from inside the airlock and may collect a reinforced suit when it improves the plan. If no disposal route fits the limit, the rod stays in the game and NPCs continue treating it as a hazard.
 
 Crate disposal succeeds after the lid closes and the crate shields the rod. Deconstructor disposal succeeds when the machine processes the rod. If the deconstructor stops while the rod is inside, the alert stays active. Reactor storage succeeds after transfer into a reactor that can contain the rod's radiation. Airlock disposal succeeds once the rod is outside, and the worker closes any hatch they opened. If a chosen destination becomes unusable, a responder can try another one when available.
 

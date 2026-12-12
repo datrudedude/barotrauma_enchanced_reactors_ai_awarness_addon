@@ -16,9 +16,9 @@ internal sealed class OutpostOceanDisposal(Gap exit, Hull airlock, WayPoint appr
     internal ISpatialEntity Approach { get; } = approach;
     internal Hull Airlock { get; } = airlock;
 
-    internal static OutpostOceanDisposal? Find(Character npc, Submarine station, Item rod, IEnumerable<Hull> reserved)
+    internal static IEnumerable<OutpostOceanDisposal> Find(Character npc, Submarine station, Item rod, IEnumerable<Hull> reserved)
     {
-        if (npc.CurrentHull is not { } room || npc.AIController is not HumanAIController ai) { return null; }
+        if (npc.CurrentHull is not { } room || npc.AIController is not HumanAIController ai) { yield break; }
         var connected = room.GetConnectedHulls(includingThis: true);
         foreach (Gap exit in Gap.GapList.Where(gap => gap.Submarine == station && !gap.IsRoomToRoom &&
                      gap.ConnectedDoor != null)
@@ -34,13 +34,9 @@ internal sealed class OutpostOceanDisposal(Gap exit, Hull airlock, WayPoint appr
             var approach = WayPoint.WayPointList.Where(point => point.CurrentHull == airlock &&
                 Vector2.DistanceSquared(point.WorldPosition, exit.WorldPosition) < 110 * 110)
                 .OrderBy(point => Vector2.DistanceSquared(point.WorldPosition, exit.WorldPosition))
-                .FirstOrDefault(point => room == airlock || !ai.PathSteering.PathFinder.FindPath(npc.SimPosition,
-                    Submarine.GetRelativeSimPosition(npc, point), station, startHull: room,
-                    nodeFilter: node => node.Waypoint.CurrentHull?.Submarine == station,
-                    endNodeFilter: node => node.Waypoint.CurrentHull == airlock).Unreachable);
-            if (approach != null) { return new OutpostOceanDisposal(exit, airlock, approach); }
+                .ThenBy(point => point.ID).FirstOrDefault();
+            if (approach != null) { yield return new OutpostOceanDisposal(exit, airlock, approach); }
         }
-        return null;
     }
 
     internal bool CanUse(Character npc) => CanUse(exit, Airlock, npc) &&
