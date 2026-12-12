@@ -2,12 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Barotrauma;
+using Barotrauma.Items.Components;
+using Microsoft.Xna.Framework;
 
 namespace EnhancedReactorAI;
 
 // Keep reservations for the lifetime of the job, including travel and gear preparation.
 internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents events, ResponseTasks tasks,
-    Action<Character, Inventory?> inspect)
+    Action<Character, Inventory?> inspect, RadiationRoutePlanner planner)
 {
     private readonly Dictionary<Item, EngineerCleanup> jobs = new();
     private readonly Dictionary<Character, CleanupObjective> active = new();
@@ -28,7 +30,6 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
         IEnumerable<Character> candidates, Func<Item[]> getItems, double now, bool allowOcean = false)
     {
         if (IsAssigned(rod)) { return null; }
-        Item[]? items = null;
         foreach (var key in failed.Keys.Where(key => key.Rod.Removed || key.Responder.Removed || failed[key] <= now).ToArray())
         {
             failed.Remove(key);
@@ -40,27 +41,111 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
         }
         var responders = candidates.Where(responder => ResponseEligibility.CanWork(responder) &&
             tasks.CanStart(responder, ResponseTaskKind.RodCleanup) &&
-            !failed.ContainsKey((rod, responder))).ToArray();
-        var assignment = (!submarine.Info.IsOutpost && rod.ParentInventory == null && ExposedRod.HasFuel(rod)
-            ? TryAssign(ocean: false, reactorOnly: true) : null) ?? TryAssign(ocean: false);
-        return assignment ?? (allowOcean ? TryAssign(ocean: true) : null);
-
-        (Character, EngineerCleanup)? TryAssign(bool ocean, bool reactorOnly = false)
+            !ThreatAvoidance.HasEmergencyWork(responder) &&
+            !failed.ContainsKey((rod, responder)))
+            .OrderBy(npc => planner.Rank(npc, rod, ExposedRod.GetRoom(rod),
+                npc.GetEquippedItem(OutpostEquipment.Tongs))).ThenBy(npc => npc.ID);
+        Item[]? items = null;
+        foreach (Character responder in responders)
         {
-            foreach (Character responder in responders)
+            items ??= getItems().Where(item => !tasks.IsReserved(item) &&
+                !failedDestinations.ContainsKey((rod, item))).ToArray();
+            if (FindPlan(responder, rod, submarine, items, allowOcean) is not { } selected) { continue; }
+            var job = new EngineerCleanup(responder, rod, submarine, selected.Choice, now)
             {
-                items ??= getItems().Where(item => !tasks.IsReserved(item) &&
-                    !failedDestinations.ContainsKey((rod, item))).ToArray();
-                var job = EngineerCleanup.TryCreate(responder, rod, submarine, items, jobs.Values, now, ocean, reactorOnly);
-                if (job == null) { continue; }
-                job.Protection = protection;
-                job.Inspect = inspect;
-                if (!tasks.Reserve(job, job.Destination, job.Suit, job.Tongs, job.Airlock)) { continue; }
-                jobs.Add(rod, job);
-                return (responder, job);
-            }
-            return null;
+                Protection = protection,
+                Inspect = inspect,
+                Route = selected.Plan
+            };
+            if (!tasks.Reserve(job, selected.Choice.Resources)) { continue; }
+            jobs.Add(rod, job);
+            return (responder, job);
         }
+        return null;
+    }
+
+    private (EngineerCleanup.Choice Choice, RadiationPlan Plan)? FindPlan(Character npc, Item rod, Submarine submarine,
+        Item[] items, bool allowOcean, EngineerCleanup? job = null)
+    {
+        var available = items.Where(item => OutpostEquipment.IsAvailableTo(item, npc)).ToArray();
+        var choices = available.Where(item => (!submarine.Info.IsOutpost || item.GetComponent<Reactor>() == null) &&
+                EngineerCleanup.CanReceive(item, rod, npc))
+            .OrderBy(item => Vector2.DistanceSquared(item.WorldPosition, rod.WorldPosition)).ThenBy(item => item.ID)
+            .Select(item => new EngineerCleanup.Choice(item, null, null, null)).ToList();
+        if (allowOcean)
+        {
+            var reserved = jobs.Values.Where(other => other != job).Select(other => other.Airlock).OfType<Hull>();
+            choices.AddRange(OutpostOceanDisposal.Find(npc, submarine, rod, reserved)
+                .Where(ocean => !tasks.IsReserved(ocean.Airlock, job))
+                .Select(ocean => new EngineerCleanup.Choice(null, ocean, null, null)));
+        }
+        var suit = OutpostEquipment.FindSuits(available, npc).FirstOrDefault(item => !npc.HasEquippedItem(item));
+        var pressure = OutpostEquipment.FindSuits(available, npc).FirstOrDefault(item =>
+            item.Prefab.Identifier == OutpostEquipment.PressureSuit && !npc.HasEquippedItem(item));
+        var tongs = available.Where(item => item.Prefab.Identifier == OutpostEquipment.Tongs &&
+                (job?.UsesTongs(item) == true || item.OwnInventory?.CanBePut(rod) == true))
+            .OrderByDescending(item => npc.HasEquippedItem(item))
+            .ThenBy(item => Vector2.DistanceSquared(item.WorldPosition, npc.WorldPosition))
+            .ThenBy(item => item.ID).FirstOrDefault();
+        if (tongs != null && npc.HasEquippedItem(tongs))
+        {
+            for (int index = 0; index < choices.Count; index++) { choices[index] = choices[index] with { Tongs = tongs }; }
+        }
+        var groups = choices.GroupBy(choice => (choice.Ocean != null,
+            choice.Destination?.GetComponent<Reactor>() != null,
+            choice.Destination?.Prefab.Identifier == OutpostEquipment.Crate)).ToArray();
+        var primary = groups.Select(group => group.First()).ToArray();
+        var alternates = groups.SelectMany(group => group.Skip(1)).ToArray();
+        var ordered = primary.Concat(primary.SelectMany(Gear)).Concat(alternates.SelectMany(choice => Gear(choice).Prepend(choice)));
+        if (job?.IsCarrying == true)
+        {
+            ordered = choices.Select(choice => choice with { Tongs = tongs != null && job.UsesTongs(tongs) ? tongs : null });
+        }
+        return Evaluate(npc, rod, submarine, ordered, job);
+
+        IEnumerable<EngineerCleanup.Choice> Gear(EngineerCleanup.Choice choice)
+        {
+            var protection = choice.Ocean == null ? suit : pressure ?? suit;
+            if (protection != null) { yield return choice with { Suit = protection }; }
+            if (tongs != null && choice.Tongs == null)
+            {
+                yield return choice with { Tongs = tongs };
+                if (protection != null) { yield return choice with { Suit = protection, Tongs = tongs }; }
+            }
+        }
+    }
+
+    private (EngineerCleanup.Choice Choice, RadiationPlan Plan)? Evaluate(Character npc, Item rod, Submarine submarine,
+        IEnumerable<EngineerCleanup.Choice> choices, EngineerCleanup? job) =>
+        planner.Choose(npc, rod, submarine, RouteProfile.Cleanup,
+            choices.Select(choice => job?.AvailableGear(choice, Timing.TotalTimeUnpaused) ?? choice).Distinct().Select(choice =>
+            new RadiationRoutePlanner.Variant<EngineerCleanup.Choice>(choice,
+                job?.Remaining(choice) ?? EngineerCleanup.Travel(npc, rod, choice), choice.Tongs)),
+            room => room.Submarine == submarine && room.FireSources.Count == 0 &&
+                !((HumanAIController)npc.AIController).UnsafeHulls.Contains(room), job?.IsCarrying == true);
+
+    private bool ReviewRoute(EngineerCleanup job, double now)
+    {
+        var current = job.CurrentChoice;
+        var station = active[job.Responder].Submarine;
+        if (!job.CanChangeChoice) { return true; }
+        if (job.CanUseChoice && Evaluate(job.Responder, job.Rod, station, new[] { current }, job) is { } plan)
+        {
+            job.Route = plan.Plan;
+            return true;
+        }
+        if (current.Destination is { } unavailable && !job.CanUseChoice)
+        {
+            failedDestinations[(job.Rod, unavailable)] = now + 12;
+        }
+        var items = Item.ItemList.Where(item => OutpostEquipment.IsInSubmarine(item, station) &&
+            !tasks.IsReserved(item, job) && !failedDestinations.ContainsKey((job.Rod, item))).ToArray();
+        if (FindPlan(job.Responder, job.Rod, station, items, station.Info.IsOutpost, job) is not { } replacement ||
+            !tasks.Reserve(job, replacement.Choice.Resources)) { return false; }
+        foreach (var item in current.Resources.Except(replacement.Choice.Resources)) { tasks.ReleaseResource(job, item); }
+        job.ChangeChoice(replacement.Choice, now);
+        job.Route = replacement.Plan;
+        return true;
     }
 
     internal void Start(EngineerCleanup job, Submarine sub)
@@ -88,13 +173,18 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
     }
 
     internal bool Continue(EngineerCleanup job, double now, Action<ISpatialEntity> move, Action stop) =>
-        ResponseEligibility.CanWork(job.Responder) && job.Continue(now, move, stop, () =>
+        ResponseEligibility.CanWork(job.Responder) && !ThreatAvoidance.HasEmergencyWork(job.Responder) &&
+        ReviewRoute(job, now) && job.Continue(now, move, stop, () =>
         {
             if (ExposedRod.GetRoom(job.Rod) is { } room)
             {
                 events.Publish(new RodCleanupStarted(job.Rod, job.Responder, room));
             }
         });
+
+    internal bool CheckNativePath(EngineerCleanup job, HumanAIController ai, RadiationRoute route) =>
+        planner.CheckNativePath(ai, job.Responder, job.Rod, RouteProfile.Cleanup, job.Route!, route, job.IsCarrying,
+            job.Tongs is { } tongs && job.UsesTongs(tongs));
 
     internal void Release(CleanupObjective objective)
     {

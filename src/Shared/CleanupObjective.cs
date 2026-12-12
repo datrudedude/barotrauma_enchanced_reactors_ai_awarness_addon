@@ -1,3 +1,4 @@
+using System.Linq;
 using Barotrauma;
 
 namespace EnhancedReactorAI;
@@ -6,6 +7,7 @@ internal sealed class CleanupObjective(EngineerCleanup job, Submarine submarine,
     CleanupAssignments assignments) : AIObjective(job.Responder, ai.ObjectiveManager, priorityModifier: 1)
 {
     private AIObjectiveGoTo? movement;
+    private RadiationRoute? approved;
     private MovementProgress progress = new();
     private double nextAction = Timing.TotalTimeUnpaused + (submarine.Info.IsOutpost ? 0.25 : 0);
     private bool released;
@@ -19,7 +21,7 @@ internal sealed class CleanupObjective(EngineerCleanup job, Submarine submarine,
     protected override bool AllowInAnySub => true;
 
     protected override float GetPriority() =>
-        Priority = IsAllowed && !Abandon && !character.IsEscorted && !ResponseTasks.HasPlayerOrder(character) &&
+        Priority = IsAllowed && !Abandon && !ResponseTasks.HasPlayerOrder(character) &&
             !FirefighterPreference.HasFireWork(objectiveManager)
             ? IsOutpost
                 ? AIObjectiveManager.MaxObjectivePriority
@@ -55,10 +57,17 @@ internal sealed class CleanupObjective(EngineerCleanup job, Submarine submarine,
             }
         }
         movement?.TryComplete(deltaTime);
+        if (movement is { IsCompleted: false, Abandon: false } && approved != null &&
+            !assignments.CheckNativePath(Job, ai, approved))
+        {
+            nextAction = now;
+        }
     }
 
     private void Move(ISpatialEntity target)
     {
+        approved = Job.Route?.Routes.FirstOrDefault(route => route.Travel.Target == target);
+        if (approved != null) { RadiationRoutePlanner.Install(ai, character, approved); }
         if (movement is { Abandon: false, IsCompleted: false } && movement.Target == target) { return; }
         if (movement?.Target != target) { progress = new MovementProgress(); }
         movement = new AIObjectiveGoTo(target, character, objectiveManager, getDivingGearIfNeeded: false)

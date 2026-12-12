@@ -9,7 +9,7 @@ using Microsoft.Xna.Framework;
 namespace EnhancedReactorAI;
 
 internal sealed partial class Decontamination(IndirectRadiationResponse radiation, ProtectionGear protection,
-    CleanupAssignments cleanup, ResponseTasks tasks)
+    CleanupAssignments cleanup, ResponseTasks tasks, RadiationRoutePlanner planner)
 {
     internal static readonly Identifier ShowerId = "deconshower".ToIdentifier();
     internal static readonly Identifier SprayerId = "sprayer".ToIdentifier();
@@ -17,6 +17,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
     private static readonly Identifier Deconsol = "deconsol".ToIdentifier();
     private readonly ProtectionGear protection = protection;
     private readonly CleanupAssignments cleanup = cleanup;
+    private readonly RadiationRoutePlanner planner = planner;
     private readonly Dictionary<Character, Episode> episodes = new();
     private readonly Dictionary<Character, Treatment> jobs = new();
     private readonly Dictionary<(Character Worker, Item Device), double> retries = new();
@@ -35,11 +36,10 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
         double now = Timing.TotalTimeUnpaused;
         foreach (var job in jobs.Values.ToArray())
         {
-            if (job.Abandon || job.IsCompleted || !job.CanContinue || job.Manager.CurrentObjective != job &&
-                job.Manager.CurrentObjective is not AIObjectiveIdle && job.Manager.CurrentObjective is not ThreatAvoidanceMovement
-                    { Mode: AvoidanceMode.ContaminatedWait or AvoidanceMode.GeigerIdle or AvoidanceMode.Geiger })
+            if (job.Abandon || job.IsCompleted || !job.CanContinue)
             {
                 if (!job.IsCompleted && !job.Target.Removed) { job.ObserveTreatment(); }
+                if (!job.Abandon && !job.IsCompleted && TryReplacePlan(job)) { continue; }
                 Stop(job, retry: job.Abandon);
             }
         }
@@ -77,29 +77,18 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
         }
         if (episodes.Count == 0) { return; }
 
-        // Self-treatment gets first choice of supplies.
-        foreach (var episode in episodes.Values)
+        foreach (var episode in episodes.Values.OrderBy(episode => episode.Target.ID))
         {
-            var npc = episode.Target;
-            if (Knows(npc, episode) && CanAssign(npc, selfTreatment: true) && RadiationSources.Contamination(npc) > 1 &&
-                FindPlan(npc, episode.Target, shower: true) is { } plan)
+            var target = episode.Target;
+            if (jobs.Values.Any(job => job.Target == target)) { continue; }
+            var workers = episode.Informed.Where(npc => Knows(npc, episode) && CanAssign(npc) &&
+                    (npc == target ? !target.IsDead && RadiationSources.Contamination(target) > 1 : IsFriendly(npc, target)))
+                .OrderBy(npc => planner.Rank(npc, target, target.CurrentHull)).ThenBy(npc => npc.ID);
+            foreach (var worker in workers)
             {
-                var helper = jobs.Values.FirstOrDefault(job => job.Target == npc && !job.Shower);
-                if (helper != null) { Stop(helper); }
-                Assign(npc, episode, plan, shower: true);
+                bool shower = worker == target;
+                if (FindPlan(worker, target, shower) is { } plan && Assign(worker, episode, plan, shower)) { break; }
             }
-        }
-        var workers = episodes.Values.SelectMany(episode => episode.Informed).Distinct()
-            .Where(npc => CanAssign(npc, selfTreatment: false))
-            .OrderByDescending(npc => npc.HasJob("engineer")).ThenBy(npc => npc.ID).ToArray();
-        foreach (var worker in workers)
-        {
-            var chosen = episodes.Values.Where(episode => episode.Target != worker && Knows(worker, episode) &&
-                    IsFriendly(worker, episode.Target) && !jobs.Values.Any(job => job.Target == episode.Target))
-                .OrderBy(episode => Vector2.DistanceSquared(episode.Target.WorldPosition, worker.WorldPosition))
-                .Select(episode => (Episode: episode, Plan: FindPlan(worker, episode.Target, shower: false)))
-                .FirstOrDefault(candidate => candidate.Plan != null);
-            if (chosen.Plan is { } plan) { Assign(worker, chosen.Episode, plan, shower: false); }
         }
     }
 
@@ -115,59 +104,84 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
     private bool Knows(Character npc, Episode episode) =>
         episode.Informed.Contains(npc) && (episode.Partial || radiation.KnownContamination(npc).Contains(episode.Target));
 
-    private bool CanAssign(Character npc, bool selfTreatment) => !jobs.ContainsKey(npc) &&
+    private bool CanAssign(Character npc) => !jobs.ContainsKey(npc) &&
         tasks.CanStart(npc, ResponseTaskKind.Treatment) &&
-        (selfTreatment || !npc.IsEscorted) && ResponseEligibility.CanWork(npc) &&
+        ResponseEligibility.CanWork(npc) &&
         npc.CurrentHull != null && !ThreatAvoidance.HasEmergencyWork(npc) && !cleanup.IsResponding(npc) &&
-        npc.AIController is HumanAIController ai && !ResponseTasks.IsFeasible(ai.ObjectiveManager.CurrentOrder) &&
-        (ai.ObjectiveManager.CurrentObjective is null or
-            ThreatAvoidanceMovement { Mode: AvoidanceMode.ContaminatedWait or AvoidanceMode.GeigerIdle or AvoidanceMode.Geiger } ||
-         ai.ObjectiveManager.CurrentObjective is AIObjectiveIdle idle &&
-            (idle.Behavior != AIObjectiveIdle.BehaviorType.StayInHull || npc.IsEscorted && selfTreatment));
+        npc.AIController is HumanAIController ai && !ResponseTasks.IsFeasible(ai.ObjectiveManager.CurrentOrder);
 
-    private Plan? FindPlan(Character npc, Character target, bool shower)
+    private Plan? FindPlan(Character npc, Character target, bool shower, Treatment? current = null)
     {
-        if (target.CurrentHull == null || !shower && !Safe(npc, target.CurrentHull, target)) { return null; }
+        if (target.CurrentHull == null || !shower && !ThreatAvoidance.IsSafeFor(npc, target.CurrentHull)) { return null; }
         var supplies = Item.ItemList.Where(item => (IsChargedTank(item) || (shower ?
-                 item.Prefab.Identifier == ShowerId : item.Prefab.Identifier == SprayerId)) && !IsReserved(item) &&
+                 item.Prefab.Identifier == ShowerId : item.Prefab.Identifier == SprayerId)) && !IsReserved(item, current) &&
             OutpostEquipment.IsAvailableTo(item, npc)).ToArray();
         var tanks = supplies.Where(item => IsChargedTank(item) && IsLooseTank(item)).ToArray();
-        Plan? best = null;
-        foreach (var device in supplies.Where(item => !retries.ContainsKey((npc, item)) &&
-                     (shower ? CanUseShower(npc, item) : IsSprayer(item))))
-        {
-            float? onward = shower ? 0 : RouteLength(npc, AccessPoint(device), target, target);
-            if (onward is null) { continue; }
-            if (LoadedTank(device) is { } loaded)
-            {
-                Consider(loaded, RouteLength(npc, npc, AccessPoint(device), target));
-                continue;
-            }
-            foreach (var tank in tanks)
-            {
-                var pickup = RouteLength(npc, npc, AccessPoint(tank), target);
-                if (pickup is null || pickup >= best?.Cost) { continue; }
-                var delivery = RouteLength(npc, AccessPoint(tank), AccessPoint(device), target);
-                if (delivery is { } distance) { Consider(tank, pickup + distance); }
-            }
-
-            void Consider(Item tank, float? cost)
-            {
-                if (cost + onward is { } distance && (best == null || distance < best.Value.Cost))
-                {
-                    best = new Plan(device, tank, distance);
-                }
-            }
-        }
-        return best;
+        var suits = OutpostEquipment.FindSuits(Item.ItemList, npc)
+            .Where(item => !IsReserved(item, current) && !npc.HasEquippedItem(item)).Take(2).ToArray();
+        var devices = supplies.Where(item => !retries.ContainsKey((npc, item)) &&
+            (shower ? CanUseShower(npc, item) : IsSprayer(item))).OrderBy(item =>
+            Vector2.DistanceSquared(AccessPoint(item).WorldPosition, npc.WorldPosition)).ThenBy(item => item.ID);
+        var choices = devices.SelectMany(device => (LoadedTank(device) is { } loaded && !IsReserved(loaded, current)
+                ? new[] { loaded }
+                : tanks.OrderBy(tank => Vector2.DistanceSquared(AccessPoint(tank).WorldPosition, npc.WorldPosition))
+                    .ThenBy(tank => tank.ID).Take(4))
+            .Select(tank => new Plan(device, tank, null))).ToArray();
+        if (choices.Length == 0) { return null; }
+        var ordered = choices.Take(1).Concat(suits.Select(suit => choices[0] with { Suit = suit }))
+            .Concat(choices.Skip(1)).Concat(suits.SelectMany(suit => choices.Skip(1).Select(choice => choice with { Suit = suit })));
+        return Evaluate(npc, target, shower, ordered)?.Choice;
     }
 
-    private Item? FindRefill(Treatment job) => Item.ItemList.Where(item => IsChargedTank(item) && IsLooseTank(item) &&
-            !IsReserved(item, job) && OutpostEquipment.IsAvailableTo(item, job.Worker))
-        .Select(item => (Item: item, Pickup: RouteLength(job.Worker, job.Worker, AccessPoint(item), job.Target),
-            Delivery: RouteLength(job.Worker, AccessPoint(item), AccessPoint(job.Device), job.Target)))
-        .Where(candidate => candidate.Pickup.HasValue && candidate.Delivery.HasValue)
-        .OrderBy(candidate => candidate.Pickup + candidate.Delivery).Select(candidate => candidate.Item).FirstOrDefault();
+    private bool TryReplacePlan(Treatment job)
+    {
+        var npc = job.Worker;
+        if (!job.CanWork || !NeedsTreatment(job.Target) || FindPlan(npc, job.Target, job.Shower, job) is not { } replacement ||
+            replacement == job.CurrentPlan || !tasks.Reserve(job, replacement.Device, replacement.Tank, replacement.Suit))
+        {
+            return false;
+        }
+        var previous = job.CurrentPlan;
+        if (previous.Device != replacement.Device) { job.Release(); }
+        foreach (var item in new[] { previous.Device, previous.Tank, previous.Suit })
+        {
+            if (item != replacement.Device && item != replacement.Tank && item != replacement.Suit)
+            {
+                tasks.ReleaseItem(job, item);
+            }
+        }
+        job.ReplacePlan(replacement);
+        return true;
+    }
+
+    private Item? FindRefill(Treatment job) => Evaluate(job.Worker, job.Target, job.Shower,
+        Item.ItemList.Where(item => IsChargedTank(item) && IsLooseTank(item) && !IsReserved(item, job) &&
+            OutpostEquipment.IsAvailableTo(item, job.Worker))
+        .OrderBy(item => Vector2.DistanceSquared(AccessPoint(item).WorldPosition, job.Worker.WorldPosition))
+        .ThenBy(item => item.ID).Select(item => new Plan(job.Device, item, null)))?.Choice.Tank;
+
+    private (Plan Choice, RadiationPlan Plan)? Evaluate(Character npc, Character target, bool shower,
+        IEnumerable<Plan> choices) => planner.Choose(npc, target, npc.CurrentHull?.Submarine,
+        shower ? RouteProfile.Shower : RouteProfile.Spray, choices.Select(choice =>
+            new RadiationRoutePlanner.Variant<Plan>(choice, Steps(choice, npc, target, shower).ToArray())),
+        room => ThreatAvoidance.IsSafeFor(npc, room));
+
+    private static IEnumerable<RadiationTravel> Steps(Plan choice, Character worker, Character target, bool shower)
+    {
+        if (choice.Suit is { } suit && !worker.HasEquippedItem(suit))
+        {
+            yield return new RadiationTravel(AccessPoint(suit), SuitAfter: suit);
+        }
+        if (LoadedTank(choice.Device) == null && choice.Tank.GetRootInventoryOwner() != worker)
+        {
+            yield return new RadiationTravel(AccessPoint(choice.Tank));
+        }
+        yield return new RadiationTravel(AccessPoint(choice.Device));
+        if (!shower)
+        {
+            yield return new RadiationTravel(target, CloseEnough: choice.Device.GetComponent<RepairTool>()?.Range * 0.45f ?? 0);
+        }
+    }
 
     private bool IsReserved(Item item, Treatment? except = null) => tasks.IsReserved(item, except);
 
@@ -185,39 +199,11 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
     private static Hull? Room(Entity entity) =>
         entity is Character npc ? npc.CurrentHull : ((Item)entity).CurrentHull;
 
-    private bool Safe(Character npc, Hull room, Character target) =>
-        ThreatAvoidance.IsSafeFor(npc, room) && !radiation.BlocksTreatmentRoute(npc, room, target);
-
-    private float? RouteLength(Character npc, Entity from, Entity to, Character target)
-    {
-        Hull? start = Room(from);
-        Hull? end = Room(to);
-        if (start == null || end == null || !Safe(npc, start, target) || !Safe(npc, end, target)) { return null; }
-        if (start == end) { return Vector2.Distance(from.WorldPosition, to.WorldPosition); }
-        var ai = (HumanAIController)npc.AIController;
-        if (ai.UnreachableHulls.Contains(end)) { return null; }
-        var path = ai.PathSteering.PathFinder.FindPath(Relative(from), Relative(to), start.Submarine, startHull: start,
-            nodeFilter: node => node.Waypoint.CurrentHull is { } room && Safe(npc, room, target),
-            endNodeFilter: node => node.Waypoint.CurrentHull == end);
-        if (path.Unreachable) { return null; }
-        var last = from.WorldPosition;
-        float length = 0;
-        foreach (var point in path.Nodes)
-        {
-            length += Vector2.Distance(last, point.WorldPosition);
-            last = point.WorldPosition;
-        }
-        return length + Vector2.Distance(last, to.WorldPosition);
-
-        Vector2 Relative(Entity entity) => Submarine.GetRelativeSimPositionFromWorldPosition(
-            entity.WorldPosition, start.Submarine, entity.Submarine);
-    }
-
-    private void Assign(Character npc, Episode episode, Plan plan, bool shower)
+    private bool Assign(Character npc, Episode episode, Plan plan, bool shower)
     {
         var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
         var job = new Treatment(this, npc, manager, episode, plan, shower);
-        if (!tasks.Reserve(job, plan.Device, plan.Tank)) { return; }
+        if (!tasks.Reserve(job, plan.Device, plan.Tank, plan.Suit)) { return false; }
         if (!tasks.TryStart(npc, ResponseTaskKind.Treatment, job, () =>
             {
                 if (!job.IsCompleted && !job.Target.Removed) { job.ObserveTreatment(); }
@@ -225,11 +211,12 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
             }, () => job.CanContinue))
         {
             tasks.Release(job);
-            return;
+            return false;
         }
         jobs.Add(npc, job);
         manager.AddObjective(job);
         manager.SortObjectives();
+        return true;
     }
 
     private void Stop(Treatment job, bool retry = false)
@@ -282,5 +269,5 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
         internal bool Partial;
     }
 
-    private readonly record struct Plan(Item Device, Item Tank, float Cost);
+    private readonly record struct Plan(Item Device, Item Tank, Item? Suit);
 }

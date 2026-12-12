@@ -6,7 +6,7 @@ using Barotrauma;
 namespace EnhancedReactorAI;
 
 // Higher priorities may replace an existing addon task. Native emergencies and orders are evaluated separately.
-internal enum ResponseTaskKind { ProtectionReturn, CounterPickup, GeigerAvoidance, Treatment, RodAvoidance, RodCleanup, Arrest, Firefighting }
+internal enum ResponseTaskKind { ProtectionReturn, CounterPickup, GeigerAvoidance, RodAvoidance, Treatment, RodCleanup, Arrest, Firefighting }
 
 internal sealed class ResponseTasks
 {
@@ -68,7 +68,9 @@ internal sealed class ResponseTasks
         }
     }
 
-    internal void ReleaseItem(object owner, Item? item)
+    internal void ReleaseItem(object owner, Item? item) => ReleaseResource(owner, item);
+
+    internal void ReleaseResource(object owner, Entity? item)
     {
         if (item != null && reservations.TryGetValue(item, out var reserved) && ReferenceEquals(owner, reserved))
         {

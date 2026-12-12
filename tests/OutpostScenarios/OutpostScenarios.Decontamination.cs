@@ -10,6 +10,96 @@ internal sealed partial class OutpostScenarios
     private static readonly Identifier SprayerId = "sprayer".ToIdentifier();
     private static readonly Identifier DeconsolId = "deconsoltank".ToIdentifier();
 
+    private void RadiationPlannerModel()
+    {
+        var type = ModAssembly.GetType("EnhancedReactorAI.RadiationRoutePlanner", throwOnError: true)!;
+        const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+        var combine = type.GetMethod("CombineThreat", flags)!;
+        var protection = type.GetMethod("ProtectionFactor", flags)!;
+        double Threat(double environment, double task, double tool) =>
+            (double)combine.Invoke(null, new object[] { environment, task, tool })!;
+        double factor = (double)protection.Invoke(null, new object[] { 0.6, 0.25, 0.6, 1.0 })!;
+        Check(Math.Abs(Threat(50, 100, 0.5) * factor - 75) < 0.00001,
+            "The example from the subjective threat specification did not produce 75.");
+        Check(Threat(50, 0, 1) == 50 && Threat(0, 100, 0) == 100 && Threat(0, 0, 0.5) == 0,
+            "A task tool reduced unrelated exposure or introduced exposure without a source.");
+
+        var source = SpawnItem(SpentRodId, 0);
+        var nearby = SpawnItem(SpentRodId, 20);
+        var second = SpawnItem(SpentRodId, 40);
+        var otherRoom = GetSubmarineRoom();
+        var distant = SpawnItem(SpentRodId, 0, otherRoom);
+        var threatType = ModAssembly.GetType("EnhancedReactorAI.RadiationThreat", throwOnError: true)!;
+        var keyType = ModAssembly.GetType("EnhancedReactorAI.ThreatKey", throwOnError: true)!;
+        var placeType = ModAssembly.GetType("EnhancedReactorAI.ThreatPlace", throwOnError: true)!;
+        var kindType = ModAssembly.GetType("EnhancedReactorAI.RadiationThreatKind", throwOnError: true)!;
+        var levelType = ModAssembly.GetType("EnhancedReactorAI.RadiationLevel", throwOnError: true)!;
+        var known = Array.CreateInstance(threatType, 4);
+        known.SetValue(NewThreat(source, room, "High"), 0);
+        known.SetValue(NewThreat(nearby, room, "Low"), 1);
+        known.SetValue(NewThreat(second, room, "Medium"), 2);
+        known.SetValue(NewThreat(distant, otherRoom, "Extreme"), 3);
+        var fieldType = type.GetNestedType("ThreatField", BindingFlags.NonPublic)!;
+        var field = Activator.CreateInstance(fieldType, BindingFlags.Instance | BindingFlags.NonPublic, null,
+            new object[] { known, source }, null);
+        var level = fieldType.GetMethod("Level", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        double LevelAt(Hull? location, bool carried = false, bool withTongs = false) =>
+            (double)level.Invoke(field, new object?[] { location, carried, withTongs })!;
+        Check(LevelAt(room) == 6 && LevelAt(otherRoom) == 8 && LevelAt(null) == 0,
+            "Threats were summed within an exposure category or counted outside their known compartment.");
+        Check(LevelAt(otherRoom, carried: true, withTongs: true) == 10 && LevelAt(null, carried: true, withTongs: true) == 2,
+            "A carried source was omitted from a new compartment or from the exterior.");
+
+        object? NewThreat(Entity emitter, Hull location, string severity)
+        {
+            var key = Activator.CreateInstance(keyType, new object?[]
+                { Enum.Parse(kindType, "ExposedRod"), emitter, null, Point.Zero });
+            var place = Activator.CreateInstance(placeType, new object[] { location, Vector2.Zero });
+            return Activator.CreateInstance(threatType, new[] { key, place, 750f, Enum.Parse(levelType, severity) });
+        }
+    }
+
+    private void ProtectedPassengerTreatment(bool withRod)
+    {
+        RemoveDecontaminationSupplies();
+        var compartment = GetSubmarineRoom();
+        var passenger = SpawnCharacter("assistant", -75, compartment: compartment);
+        var patient = SpawnCharacter("assistant", 70, compartment: compartment);
+        var engineer = SpawnCharacter("engineer", -125, compartment: compartment);
+        passenger.IsEscorted = true;
+        passenger.TeamID = CharacterTeamType.FriendlyNPC;
+        foreach (var npc in new[] { passenger, patient, engineer }) { HoldPosition(npc); }
+        var suit = SpawnItem(SuitId, -75, compartment);
+        Check(passenger.Inventory.TryPutItem(suit, passenger, new[] { InvSlotType.OuterClothes }),
+            "Could not equip the passenger's protective suit.");
+        var sprayer = SpawnItem(SprayerId, -75, compartment);
+        var tank = SpawnItem(DeconsolId, -75, compartment);
+        Check(sprayer.OwnInventory.TryPutItem(tank, user: null), "Could not load the test sprayer.");
+        var observer = SpawnCharacter("assistant", -85, player: true, compartment: compartment);
+        var counter = CarryCounter(observer);
+        Contaminate(patient, 40);
+        Item? rod = null;
+        if (withRod)
+        {
+            var carrier = SpawnCharacter("captain", -130, player: true, compartment: compartment);
+            carrier.GodMode = true;
+            rod = SpawnItem(SpentRodId, -130, compartment);
+            rod.AddTag(Active);
+            Check(carrier.Inventory.TryPutItem(rod, carrier, Hands), "Could not equip the separate source.");
+        }
+        Until(() => Knows(passenger, patient) && Knows(engineer, patient), 6,
+            "The candidates did not learn about the same patient.");
+        if (rod != null) { Until(() => Knows(passenger, rod), 5, "The passenger did not learn about the carried rod."); }
+        counter.Remove();
+        ((HumanAIController)engineer.AIController).ObjectiveManager.ClearForcedOrder();
+        ((HumanAIController)passenger.AIController).ObjectiveManager.ClearForcedOrder();
+        Until(() => Property(TreatmentOf(passenger), "Target") == patient, 8,
+            "The protected passenger did not get the treatment assignment.");
+        Check(TreatmentOf(engineer) == null, "The unprotected engineer was assigned instead of the passenger.");
+        Until(() => tank.Condition < tank.MaxCondition && ContaminationOf(patient) < 40, 20,
+            "The passenger did not deliver treatment.");
+    }
+
     private void ShowerDecontamination()
     {
         RemoveDecontaminationSupplies();
@@ -85,14 +175,12 @@ internal sealed partial class OutpostScenarios
         {
             var decon = Field(ModUpdate.Target, "decontamination")!;
             var getPlan = decon.GetType().GetMethod("FindPlan", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            var route = decon.GetType().GetMethod("RouteLength", BindingFlags.Instance | BindingFlags.NonPublic)!;
             var canAssign = decon.GetType().GetMethod("CanAssign", BindingFlags.Instance | BindingFlags.NonPublic)!;
             var canUseShower = decon.GetType().GetMethod("CanUseShower", BindingFlags.Static | BindingFlags.NonPublic)!;
             Check(false, $"The passenger did not reserve the tank while its route was safe. " +
-                $"Can assign={canAssign.Invoke(decon, new object[] { passenger, true })}, " +
+                $"Can assign={canAssign.Invoke(decon, new object[] { passenger })}, " +
                 $"shower={canUseShower.Invoke(null, new object[] { passenger, shower })}, " +
-                $"route={route.Invoke(decon, new Entity[] { passenger, passenger, tank, passenger })}, " +
-                $"plan={getPlan.Invoke(decon, new object[] { passenger, passenger, true })}, " +
+                $"plan={getPlan.Invoke(decon, new object?[] { passenger, passenger, true, null })}, " +
                 $"objective={ai.ObjectiveManager.CurrentObjective?.GetType().Name}, " +
                 $"unreachable={ai.UnreachableHulls.Contains(tankRoom)}, tracks={DescribeRadiationTracks()}, " +
                 $"rooms={string.Join(", ", FindPath(tankRoom).Nodes.Select(node => node.CurrentHull).Distinct().Select(hull =>
@@ -146,12 +234,11 @@ internal sealed partial class OutpostScenarios
             "The passenger and the crew member did not receive the same contamination warning.");
         counter.Remove();
         ((HumanAIController)passenger.AIController).ObjectiveManager.ClearForcedOrder();
-        Advance(2);
-        Check(TreatmentOf(passenger) == null, "The escorted engineer was assigned to spray another passenger.");
-        ((HumanAIController)crew.AIController).ObjectiveManager.ClearForcedOrder();
-        Until(() => Property(TreatmentOf(crew), "Target") == patient, 5, "The crew did not accept the passenger for treatment.");
+        Until(() => Property(TreatmentOf(passenger), "Target") == patient, 5,
+            "The available passenger did not accept the other passenger for treatment.");
+        Check(TreatmentOf(crew) == null, "The crew member ignored a forced order to spray.");
         Until(() => tank.Condition < tank.MaxCondition && ContaminationOf(patient) < 40, 20,
-            "The crew did not deliver a treatment dose to the passenger.");
+            "The passenger did not deliver a treatment dose to the other passenger.");
     }
 
     private void SprayDecontamination()
@@ -290,15 +377,16 @@ internal sealed partial class OutpostScenarios
         observer.Remove();
         ((HumanAIController)engineer.AIController).ObjectiveManager.ClearForcedOrder();
         ((HumanAIController)helper.AIController).ObjectiveManager.ClearForcedOrder();
-        Until(() => TreatmentOf(engineer) != null, 5, "The available engineer did not get the treatment assignment.");
-        Check(TreatmentOf(helper) == null, "Two responders accepted the same treatment.");
-        HoldPosition(engineer);
-        Until(() => TreatmentOf(engineer) == null && TreatmentOf(helper) != null, 8,
-            "The assistant did not take over when the engineer received an order.");
+        Until(() => Property(TreatmentOf(helper), "Target") == subject, 5,
+            "The assistant with lower subjective threat did not get the treatment assignment.");
+        Check(TreatmentOf(engineer) == null, "Two responders accepted the same treatment.");
+        HoldPosition(helper);
+        Until(() => TreatmentOf(helper) == null && Property(TreatmentOf(engineer), "Target") == subject, 8,
+            "The engineer did not take over when the assistant received an order.");
         var fire = new FireSource(RoomCenter(room), room) { DamagesCharacters = false, DamagesItems = false };
         try
         {
-            Until(() => TreatmentOf(helper) == null, 2, "Fire did not interrupt the assistant's treatment.");
+            Until(() => TreatmentOf(engineer) == null, 2, "Fire did not interrupt the engineer's treatment.");
             Check(ContaminationOf(subject) > 0, "An interrupted treatment was reported as completed.");
         }
         finally { fire.Remove(); }

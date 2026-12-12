@@ -31,7 +31,7 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
         var byRoom = hazards.ToLookup(source => source.Room);
         firefighterPreference.Update(FireScope.Submarine, byRoom.Select(group => group.Key).OfType<Hull>()
             .Where(room => room.FireSources.Count != 0).ToHashSet(), Character.CharacterList.Where(CanDoResponseWork));
-        AssignCleanups(hazards, byRoom, Timing.TotalTimeUnpaused);
+        AssignCleanups(hazards, Timing.TotalTimeUnpaused);
 
         bool HasRod(Hull hull, Character npc)
         {
@@ -65,28 +65,23 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
         }
     }
 
-    private void AssignCleanups(ExposedRod[] hazards, ILookup<Hull?, ExposedRod> byRoom, double now)
+    private void AssignCleanups(ExposedRod[] hazards, double now)
     {
-        bool HasOtherCarrier(Character npc, Hull? room) =>
-            byRoom[room].Any(source => source.Carrier is { } carrier && carrier != npc &&
-                radiation.KnowsRodAt(npc, source.Rod, room));
-
         foreach (var task in cleanupAssignments.InOutposts(false).ToArray())
         {
             var job = task.Job;
             Character npc = job.Responder;
             Item rod = job.Rod;
-            if (task.Abandon || !CanDoResponseWork(npc) || !ResponseEligibility.CanWork(npc) || npc.BothHandsDisabled ||
+            if (task.Abandon || !CanRespond(npc) || !ResponseEligibility.CanWork(npc) || npc.BothHandsDisabled ||
                 npc.CurrentHull?.Submarine != task.Submarine ||
-                HasOtherCarrier(npc, npc.CurrentHull) ||
                 (job.IsClosingCrate
                     ? ExposedRod.GetRoom(rod)?.FireSources.Count > 0
                     : (rod.ParentInventory != null && rod.GetRootInventoryOwner() != npc) ||
                       !hazards.Any(source => source.Rod == rod && source.Room?.Submarine == task.Submarine &&
-                          source.Room.FireSources.Count == 0 && !HasOtherCarrier(npc, source.Room))))
+                          source.Room.FireSources.Count == 0)))
             {
                 task.Cancel();
-                if (job.Failed || job.FailedDestination != null || !CanDoResponseWork(npc) ||
+                if (job.Failed || job.FailedDestination != null || !CanRespond(npc) ||
                     !ResponseEligibility.CanWork(npc) || npc.BothHandsDisabled)
                 {
                     retryAt.Remove(rod);
@@ -108,15 +103,10 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
                 continue;
             }
             var candidates = Character.CharacterList.Where(npc => npc.CurrentHull?.Submarine == sub &&
-                    CanDoResponseWork(npc) && ResponseEligibility.CanWork(npc) && npc.AIController is HumanAIController &&
+                    CanRespond(npc) && ResponseEligibility.CanWork(npc) && npc.AIController is HumanAIController &&
                     !npc.BothHandsDisabled && radiation.KnowsRodAt(npc, hazard.Rod, hazard.Room) &&
                     !cleanupAssignments.IsResponding(npc) &&
-                    !HasOtherCarrier(npc, npc.CurrentHull) && !HasOtherCarrier(npc, hazard.Room))
-                .OrderBy(npc => FirefighterPreference.HasFireWork(((HumanAIController)npc.AIController).ObjectiveManager))
-                .ThenByDescending(EngineerCleanup.IsTechnician)
-                .ThenByDescending(OutpostEquipment.HasSuit)
-                .ThenByDescending(npc => npc.HasJob("engineer"))
-                .ThenBy(npc => Vector2.DistanceSquared(npc.WorldPosition, hazard.Rod.WorldPosition)).ToArray();
+                    !FirefighterPreference.HasFireWork(((HumanAIController)npc.AIController).ObjectiveManager)).ToArray();
             if (candidates.Length == 0) { continue; }
             var assignment = cleanupAssignments.Assign(hazard.Rod, sub, candidates,
                 () => Item.ItemList.Where(item => !item.Removed && OutpostEquipment.IsInSubmarine(item, sub)).ToArray(), now);

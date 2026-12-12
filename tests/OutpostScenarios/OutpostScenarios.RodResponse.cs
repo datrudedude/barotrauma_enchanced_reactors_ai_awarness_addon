@@ -273,14 +273,12 @@ internal sealed partial class OutpostScenarios
         var crate = SpawnItem(CrateId, 85, compartment);
         var rod = SpawnItem(SpentRodId, 20, compartment);
         rod.AddTag(Active);
-        Until(() => Knows(passenger, rod) && RodAvoidance(passenger) != null, 2,
-            "The passenger stayed in the assigned room after seeing the rod.");
-        Check(CleanupObjective(passenger) == null, "An eligible passenger was assigned the cleanup.");
-        Check(rod.ParentInventory == null && rod.DontCleanUp, "Vanilla tidying could take the exposed rod before the crew response.");
-        var crew = SpawnCharacter("assistant", -35, compartment: compartment);
-        Until(() => CleanupObjective(crew) != null || rod.ParentInventory?.Owner == crate, 4,
-            "The available crew member did not take over cleanup.");
-        Check(CleanupObjective(passenger) == null, "The passenger took the cleanup job from the crew member.");
+        Until(() => Knows(passenger, rod) && CleanupObjective(passenger) != null, 2,
+            "The informed passenger did not accept the floor cleanup.");
+        Check(rod.DontCleanUp, "Vanilla tidying could take the exposed rod before the passenger response.");
+        Until(() => rod.GetRootInventoryOwner() == passenger, 5, "The passenger did not collect the rod.");
+        Until(() => rod.ParentInventory?.Owner == crate && crate.HasTag(Shielding), 20,
+            "The passenger did not shield the rod in the crate.");
     }
 
     private void ReactorCleanup(string setup)
@@ -294,7 +292,7 @@ internal sealed partial class OutpostScenarios
             var engineer = SpawnCharacter("engineer", 0, compartment: compartment);
             engineer.GodMode = true;
             var reactor = SpawnItem("reactor1".ToIdentifier(), 65, compartment);
-            var crate = SpawnItem(CrateId, -65, compartment);
+            var crate = SpawnItem(CrateId, setup == "closer crate" ? 20 : -65, compartment);
             var tongs = SpawnItem(TongsId, 0, compartment);
             Check(engineer.Inventory.TryPutItem(tongs, engineer, Hands), "Could not equip cleanup tongs.");
             Item? oldRod = null;
@@ -303,7 +301,7 @@ internal sealed partial class OutpostScenarios
                 oldRod = SpawnItem(setup == "spent inside" ? SpentRodId : RodId, 65, compartment);
                 Check(reactor.OwnInventory.TryPutItem(oldRod, user: null), "Could not fill the reactor fixture.");
             }
-            if (setup == "fills during cleanup")
+            if (setup is "fills during cleanup" or "fills during transport")
             {
                 oldRod = SpawnItem(RodId, -65, compartment);
                 Check(crate.OwnInventory.TryPutItem(oldRod, user: null), "Could not stage the spare fuel in the shielded crate.");
@@ -315,20 +313,24 @@ internal sealed partial class OutpostScenarios
             var assignments = Field(ModUpdate.Target, "cleanup")!;
             var jobs = (IDictionary)Field(assignments, "jobs")!;
             RunPluginUpdate();
-            if (setup == "fills during cleanup")
+            if (setup is "fills during cleanup" or "fills during transport")
             {
                 var job = jobs[rod];
                 Check(Property(job, "Reactor") == reactor && rod.ParentInventory == null,
                     "The reactor was not reserved before pickup.");
-                Check(reactor.OwnInventory.TryPutItem(oldRod!, user: null), "Could not fill a reserved reactor.");
+                bool carrying = setup == "fills during transport";
+                var objective = CleanupObjective(engineer);
+                if (carrying)
+                {
+                    Check(tongs.OwnInventory.TryPutItem(rod, engineer), "Could not simulate a rod carried in the reserved tongs.");
+                }
+                Check(reactor.OwnInventory.TryPutItem(oldRod!, user: null), "Could not fill the reserved reactor.");
                 var stepJob = assignments.GetType().GetMethod("Continue", BindingFlags.Instance | BindingFlags.NonPublic)!;
                 Check(stepJob.Invoke(assignments, new object[] { job!, Timing.TotalTimeUnpaused,
-                        (Action<ISpatialEntity>)(_ => { }), (Action)(() => { }) }) is false &&
-                    Property(job, "FailedDestination") == reactor,
-                    "The reserved job did not reject the now-occupied reactor.");
-                var objective = CleanupObjective(engineer)!;
-                objective.GetType().GetMethod("Cancel", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(objective, null);
-                RunPluginUpdate();
+                        (Action<ISpatialEntity>)(_ => { }), (Action)(() => { }) }) is true &&
+                    ReferenceEquals(jobs[rod], job) && objective != null && ReferenceEquals(CleanupObjective(engineer), objective) &&
+                    Property(job, "Reactor") == null && (carrying ? rod.ParentInventory?.Owner == tongs : rod.ParentInventory == null),
+                    $"Cleanup did not preserve the assignment and pickup state when the reactor {setup}.");
             }
             Item expected = setup is "empty" or "spent inside" ? reactor : crate;
             // Check the reserved route before vanilla travel or evacuation can change the scene.
@@ -370,8 +372,8 @@ internal sealed partial class OutpostScenarios
         if (onOutpost) { RemoveEmergencyGear(); }
         Hull compartment = onOutpost ? room : GetSubmarineRoom();
         float edge = Math.Min(185, compartment.WorldRect.Width / 2f - 35);
-        var primary = SpawnCharacter("engineer", -edge, compartment: compartment);
-        var backup = SpawnCharacter("assistant", edge - 55, compartment: compartment);
+        var primary = SpawnCharacter("assistant", -edge, compartment: compartment);
+        var backup = SpawnCharacter("engineer", edge - 55, compartment: compartment);
         backup.GodMode = true;
         Vector2 primaryStart = RoomCenter(compartment) - new Vector2(edge, 0);
         SuspendNativeEvacuation(primary);
@@ -379,7 +381,7 @@ internal sealed partial class OutpostScenarios
         var crate = SpawnItem(CrateId, edge - 30, compartment);
         var rod = SpawnItem(SpentRodId, edge, compartment);
         rod.AddTag(Active);
-        Until(() => ReferenceEquals(Assigned(), primary), 2, "The engineer did not get the initial cleanup assignment.");
+        Until(() => ReferenceEquals(Assigned(), primary), 2, "The assistant with lower subjective threat did not get the initial cleanup assignment.");
         Until(() =>
         {
             primary.TeleportTo(primaryStart);

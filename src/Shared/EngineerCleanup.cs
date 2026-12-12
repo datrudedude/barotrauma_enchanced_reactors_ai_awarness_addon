@@ -15,14 +15,14 @@ internal sealed class EngineerCleanup
 
     private readonly Character engineer;
     private readonly Submarine submarine;
-    private readonly Item? destination;
-    private readonly OutpostOceanDisposal? ocean;
-    private readonly Item? suit;
-    private readonly Item? tongs;
-    private readonly Deconstructor? deconstructor;
-    private readonly ItemContainer? crate;
-    private readonly Controller? crateController;
-    private readonly double gearDeadline;
+    private Item? destination;
+    private OutpostOceanDisposal? ocean;
+    private Item? suit;
+    private Item? tongs;
+    private Deconstructor? deconstructor;
+    private ItemContainer? crate;
+    private Controller? crateController;
+    private double gearDeadline;
     private readonly double deadline;
     private bool suppliesReady;
     private bool crateReady;
@@ -34,32 +34,20 @@ internal sealed class EngineerCleanup
     private double? crateCloseUntil;
     private double? processingUntil;
 
-    private EngineerCleanup(Character engineer, Item rod, Submarine submarine,
-        Item? destination, OutpostOceanDisposal? ocean, Item? suit, Item? tongs, double now)
+    internal EngineerCleanup(Character engineer, Item rod, Submarine submarine, Choice choice, double now)
     {
         this.engineer = engineer;
         Rod = rod;
         this.submarine = submarine;
-        this.destination = destination;
-        Reactor = destination?.GetComponent<Reactor>() != null ? destination : null;
-        this.ocean = ocean;
-        this.suit = suit;
-        this.tongs = tongs;
-        deconstructor = destination?.GetComponent<Deconstructor>();
-        if (destination?.Prefab.Identifier == OutpostEquipment.Crate)
-        {
-            crate = destination.GetComponent<ItemContainer>();
-            crateController = destination.GetComponent<Controller>();
-        }
-        gearDeadline = now + (ocean == null ? 5 : 8);
-        deadline = now + (ocean == null ? 40 : 75);
+        ChangeChoice(choice, now);
+        deadline = now + (submarine.Info.IsOutpost ? 75 : 40);
     }
 
     internal Item Rod { get; }
     internal Character Responder => engineer;
     internal bool Failed { get; private set; }
     internal bool Completed { get; private set; }
-    internal Item? Reactor { get; }
+    internal Item? Reactor => destination?.GetComponent<Reactor>() != null ? destination : null;
     internal Item? FailedDestination { get; private set; }
     internal bool IsClosingCrate => crateCloseUntil.HasValue;
     internal bool IsConfirming => IsClosingCrate || processingUntil.HasValue;
@@ -70,6 +58,12 @@ internal sealed class EngineerCleanup
     internal ProtectionGear? Protection { get; set; }
     internal Action<Character, Inventory?>? Inspect { get; set; }
     internal bool UsesOcean => ocean != null;
+    internal Choice CurrentChoice => new(destination, ocean, suit, tongs);
+    internal bool IsCarrying => Rod.GetRootInventoryOwner() == engineer;
+    internal bool CanChangeChoice => !IsConfirming && crateOpenUntil == null;
+    internal bool CanUseChoice => (destination == null || CanReceive(destination, Rod, engineer)) &&
+        (ocean == null || ocean.CanUse(engineer));
+    internal RadiationPlan? Route { get; set; }
     internal void MarkFailed()
     {
         if (Reactor != null) { FailedDestination = Reactor; }
@@ -85,41 +79,86 @@ internal sealed class EngineerCleanup
         else { MarkFailed(); }
     }
 
-    internal static bool IsTechnician(Character npc) => npc.HasJob("engineer") || npc.HasJob("mechanic");
-
-    internal static EngineerCleanup? TryCreate(Character engineer, Item rod, Submarine submarine,
-        Item[] items, IEnumerable<EngineerCleanup> existing, double now, bool allowOcean = false,
-        bool reactorOnly = false)
+    internal readonly record struct Choice(Item? Destination, OutpostOceanDisposal? Ocean, Item? Suit, Item? Tongs)
     {
-        var reserved = existing.SelectMany(job => new[] { job.destination, job.suit, job.tongs }).ToHashSet();
-        Item[] available = items.Where(item => !reserved.Contains(item) &&
-            OutpostEquipment.IsAvailableTo(item, engineer)).ToArray();
-        var destination = available.Where(item => (item.GetComponent<Reactor>() != null) == reactorOnly &&
-                CanReceive(item, rod, engineer))
-            .OrderBy(item => item.Prefab.Identifier != OutpostEquipment.Crate)
-            .ThenBy(item => Vector2.DistanceSquared(item.WorldPosition, rod.WorldPosition) +
-                Vector2.DistanceSquared(engineer.WorldPosition, item.WorldPosition) * 0.25f)
-            .FirstOrDefault();
-        var ocean = destination == null && allowOcean
-            ? OutpostOceanDisposal.Find(engineer, submarine, rod, existing.Select(job => job.ocean?.Airlock).OfType<Hull>())
-            : null;
-        if (destination == null && ocean == null) { return null; }
-        bool hasPressureSuit = engineer.GetEquippedItem(OutpostEquipment.PressureSuit) is { } worn &&
-            OutpostEquipment.IsUsableSuit(worn);
-        Item? suit = ocean == null && OutpostEquipment.HasSuit(engineer) || hasPressureSuit
-            ? null
-            : OutpostEquipment.FindSuits(available, engineer)
-                .Where(item => ocean == null || item.Prefab.Identifier == OutpostEquipment.PressureSuit ||
-                    !OutpostEquipment.HasSuit(engineer))
-                .OrderBy(item => ocean != null && item.Prefab.Identifier != OutpostEquipment.PressureSuit)
-                .FirstOrDefault(item => IsNear(engineer, item, ocean == null ? 500 : 900) &&
-                    (!IsNear(rod, item, 350) || ocean != null && item.Prefab.Identifier == OutpostEquipment.PressureSuit));
-        var tongs = available.Where(item => item.Prefab.Identifier == OutpostEquipment.Tongs &&
-                item.OwnInventory?.CanBePut(rod) == true &&
-                (item.GetRootInventoryOwner() == engineer || IsNear(engineer, item, 700)))
-            .OrderBy(item => Vector2.DistanceSquared(engineer.WorldPosition, item.WorldPosition))
-            .FirstOrDefault();
-        return new EngineerCleanup(engineer, rod, submarine, destination, ocean, suit, tongs, now);
+        internal Entity?[] Resources => new Entity?[] { Destination, Ocean?.Airlock, Suit, Tongs };
+    }
+
+    internal void ChangeChoice(Choice choice, double now)
+    {
+        if (ocean != choice.Ocean) { ocean?.CloseExit(); }
+        if (destination != choice.Destination)
+        {
+            DeselectCrate();
+            if (destination?.GetRootInventoryOwner() == engineer) { destination.Drop(engineer); }
+            crateReady = false;
+        }
+        destination = choice.Destination;
+        ocean = choice.Ocean;
+        suit = choice.Suit;
+        tongs = choice.Tongs;
+        deconstructor = destination?.GetComponent<Deconstructor>();
+        crate = destination?.Prefab.Identifier == OutpostEquipment.Crate ? destination.GetComponent<ItemContainer>() : null;
+        crateController = crate == null ? null : destination?.GetComponent<Controller>();
+        suppliesReady = IsCarrying;
+        gearDeadline = now + (ocean == null ? 5 : 8);
+    }
+
+    internal bool UsesTongs(Item item) => IsCarrying && Rod.ParentInventory == item.OwnInventory &&
+        item.Prefab.Identifier == OutpostEquipment.Tongs;
+
+    internal Choice AvailableGear(Choice choice, double now)
+    {
+        if (choice.Suit is { } newSuit && (!OutpostEquipment.IsUsableSuit(newSuit) ||
+            !OutpostEquipment.IsAvailableTo(newSuit, engineer) || newSuit == suit && now >= gearDeadline))
+        {
+            choice = choice with { Suit = null };
+        }
+        if (choice.Tongs is { } grip && !(IsCarrying ? UsesTongs(grip) :
+                !tongsRejected && !pickedUpWithTongs && OutpostEquipment.IsAvailableTo(grip, engineer) &&
+                grip.OwnInventory?.CanBePut(Rod) == true &&
+                (engineer.HasEquippedItem(grip) || grip != tongs || !suppliesReady && now < gearDeadline + 4)))
+        {
+            choice = choice with { Tongs = null };
+        }
+        return choice;
+    }
+
+    internal RadiationTravel[] Remaining(Choice choice) =>
+        Travel(engineer, Rod, choice, suppliesReady && choice == CurrentChoice, crateReady && destination == choice.Destination);
+
+    internal static RadiationTravel[] Travel(Character npc, Item rod, Choice choice, bool ready = false, bool crateReady = false)
+    {
+        var steps = new List<RadiationTravel>();
+        bool carrying = rod.GetRootInventoryOwner() == npc;
+        if (!carrying && !ready)
+        {
+            if (choice.Suit is { } suit && !npc.HasEquippedItem(suit) && OutpostEquipment.IsUsableSuit(suit))
+            {
+                steps.Add(new RadiationTravel(RadiationRoutePlanner.AccessPoint(suit), SuitAfter: suit));
+            }
+            if (choice.Tongs is { Removed: false } tongs && !npc.HasEquippedItem(tongs))
+            {
+                steps.Add(new RadiationTravel(RadiationRoutePlanner.AccessPoint(tongs)));
+            }
+        }
+        var destination = choice.Destination;
+        bool stageCrate = !carrying && !crateReady && destination?.Prefab.Identifier == OutpostEquipment.Crate &&
+            (destination.ParentInventory != null || !IsNear(destination, rod, 150));
+        if (stageCrate && destination!.GetRootInventoryOwner() != npc)
+        {
+            steps.Add(new RadiationTravel(RadiationRoutePlanner.AccessPoint(destination)));
+        }
+        if (!carrying)
+        {
+            steps.Add(new RadiationTravel(RadiationRoutePlanner.AccessPoint(rod), CarrySourceAfter: true));
+        }
+        if (choice.Ocean is { } ocean) { steps.Add(new RadiationTravel(ocean.Approach)); }
+        else if (!stageCrate && destination != null)
+        {
+            steps.Add(new RadiationTravel(RadiationRoutePlanner.AccessPoint(destination)));
+        }
+        return steps.ToArray();
     }
 
     internal bool Continue(double now, Action<ISpatialEntity> move, Action stop, Action onStart)
@@ -153,7 +192,6 @@ internal sealed class EngineerCleanup
         if (!suppliesReady)
         {
             if (now < gearDeadline && suit != null &&
-                (ocean != null || !OutpostEquipment.HasSuit(engineer)) &&
                 OutpostEquipment.IsUsableSuit(suit) &&
                 !TryGetEquipment(suit, move, InvSlotType.OuterClothes))
             {
@@ -366,7 +404,7 @@ internal sealed class EngineerCleanup
         {
             Inspect?.Invoke(engineer, item.ParentInventory);
             if (!Equip() &&
-                ocean != null && item == suit &&
+                item == suit &&
                 engineer.Inventory.GetItemInLimbSlot(InvSlotType.OuterClothes) is { } previousSuit)
             {
                 previousSuit.Drop(engineer);
@@ -417,7 +455,7 @@ internal sealed class EngineerCleanup
         return pickedUp;
     }
 
-    private static bool CanReceive(Item destination, Item rod, Character engineer)
+    internal static bool CanReceive(Item destination, Item rod, Character engineer)
     {
         if (!OutpostEquipment.IsAvailableTo(destination, engineer)) { return false; }
         if (destination.GetComponent<Reactor>() != null)

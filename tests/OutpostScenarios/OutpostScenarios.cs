@@ -62,7 +62,7 @@ internal sealed partial class OutpostScenarios
             ("later reactor leak preserves a confirmed rod dose", LaterReactorLeak),
             ("crew avoid exposed rods aboard a submarine", CrewAvoidsRods),
             ("crew prioritize firefighting over rod avoidance", () => CrewPrioritizesFire(cleanup: false)),
-            ("engineer prioritizes deck cleanup and fetches gear", CrewCleansUpRod),
+            ("engineer prioritizes deck cleanup and follows the gear plan", CrewCleansUpRod),
             ("crew closes a floor crate after loading a depleted rod", () => CrewUsesCrate(onShelf: false)),
             ("crew retrieves and closes a stowed fuel rod crate", () => CrewUsesCrate(onShelf: true)),
             ("crew releases its assignment when the crate stays open", () => CrewUsesCrate(onShelf: false, closeTimesOut: true)),
@@ -86,8 +86,8 @@ internal sealed partial class OutpostScenarios
             ("merchant leaves the hazard and resumes the original trade post order", MerchantAvoidsRod),
             ("another resident cleans up without an outpost technician", () => FallbackCleanup(onOutpost: true)),
             ("another crew member cleans up without a submarine technician", () => FallbackCleanup(onOutpost: false)),
-            ("outpost engineer disposes of a rod through an airlock without a suit", () => OceanCleanup(upgradeSuit: false)),
-            ("outpost engineer upgrades the suit before collecting a rod for ocean disposal", () => OceanCleanup(upgradeSuit: true)),
+            ("outpost engineer disposes of a rod through an airlock without a suit", () => OceanCleanup(offerPressureSuit: false)),
+            ("outpost engineer keeps the more protective suit for indoor ocean disposal", () => OceanCleanup(offerPressureSuit: true)),
             ("Geiger counter sound depends on the actual ER inventory and switch state", GeigerCounterSignal),
             ("outpost reports an emitting item and a single unlocated Geiger pulse", OutpostRadiationItems),
             ("outpost Geiger alarms, independent all-clear and repeated alarm", OutpostRadiationAlerts),
@@ -109,10 +109,12 @@ internal sealed partial class OutpostScenarios
             ("submarine cleanup replaces an immobile responder without a false finish report", () => CleanupHandoff(onOutpost: false)),
             ("outpost firefighting replaces a dead specialist", () => FirefighterHandoff(onOutpost: true)),
             ("submarine firefighting replaces an arrested specialist", () => FirefighterHandoff(onOutpost: false)),
-            ("reactor cleanup prefers a safe empty reactor", () => ReactorCleanup("empty")),
+            ("a closer crate wins over a safe empty reactor", () => ReactorCleanup("closer crate")),
+            ("reactor cleanup selects the closer safe empty reactor", () => ReactorCleanup("empty")),
             ("reactor cleanup retains spent fuel already in the reactor", () => ReactorCleanup("spent inside")),
             ("reactor cleanup falls back if the reactor contains fuel", () => ReactorCleanup("fuel inside")),
             ("reactor cleanup switches destinations when the reactor fills during the job", () => ReactorCleanup("fills during cleanup")),
+            ("reactor cleanup replans while the worker carries the rod", () => ReactorCleanup("fills during transport")),
             ("reactor cleanup falls back for a spent floor rod", () => ReactorCleanup("spent outside")),
             ("reactor cleanup falls back if loading the reactor would cause a leak", () => ReactorCleanup("damaged")),
             ("outpost counters stock available slots without duplicating supplies", GeigerStock),
@@ -124,12 +126,15 @@ internal sealed partial class OutpostScenarios
             ("decontamination sprayer drops foreign and depleted tanks before resuming", SprayDecontamination),
             ("decontamination stops radiation from a treated corpse", CorpseDecontamination),
             ("decontamination lets two infected NPCs treat each other", MutualDecontamination),
-            ("decontamination prefers an engineer and yields to orders and fire", DecontaminationHandoff),
+            ("decontamination selects the lower-risk assistant and yields to orders and fire", DecontaminationHandoff),
+            ("radiation planning applies task tools separately from environmental exposure", RadiationPlannerModel),
+            ("an informed protected passenger can spray a contaminated NPC", () => ProtectedPassengerTreatment(withRod: false)),
+            ("decontamination can proceed in a compartment with a known carried rod", () => ProtectedPassengerTreatment(withRod: true)),
             ("decontamination stocks the device and tank independently", DecontaminationStock),
             ("NPC Geiger scans discover sources and confirm quiet on their own", AutonomousGeiger),
-            ("an escorted passenger withdraws and leaves floor cleanup to the crew", PassengerRodResponse),
+            ("an informed escorted passenger cleans up a floor rod", PassengerRodResponse),
             ("an escorted passenger reroutes shower treatment when a tank route becomes unsafe", PassengerShowerRoute),
-            ("an escorted passenger can receive spray treatment but will not be assigned to spray", PassengerSprayTreatment),
+            ("an informed escorted passenger sprays another passenger", PassengerSprayTreatment),
             ("outpost shares a floor rod sighting only after a witness sees it", () => FloorRodWitness(onOutpost: true)),
             ("submarine shares a floor rod sighting locally or over compatible radios", () => FloorRodWitness(onOutpost: false)),
             ("a hidden rod can be heard on a Geiger counter and then seen as the same source", HiddenRodWitness),
@@ -272,22 +277,38 @@ internal sealed partial class OutpostScenarios
             Entity.Spawner.Update(createNetworkEvents: false);
         }
         Item crate = SpawnItem(CrateId, -100);
-        Character engineer = SpawnCharacter("engineer", 165);
+        SpawnCharacter("engineer", 165);
         Item rod = SpawnItem(SpentRodId, -175);
         Check(rod.HasTag(Active), "The spent fuel rod did not emit radiation.");
-        if (suit != null)
-        {
-            Until(() => engineer.HasEquippedItem(suit, InvSlotType.OuterClothes), 6,
-                "The engineer did not equip the available suit.");
-        }
-        if (tongs != null)
-        {
-            Until(() => engineer.HasEquippedItem(tongs, predicate: CharacterInventory.IsHandSlotType), 10,
-                "The engineer did not equip the available tongs.");
-        }
+        CheckPlannedPickup(rod, suit, tongs);
         Until(() => rod.ParentInventory?.Owner == crate && crate.HasTag(Shielding),
-            25, "The engineer did not leave the rod in a closed crate.");
+            25, "The assigned worker did not leave the rod in a closed crate.");
         Check(reputation.Value == before, "An unattended rod changed reputation.");
+    }
+
+    private void CheckPlannedPickup(Item rod, Item? suit, Item? tongs)
+    {
+        var jobs = (System.Collections.IDictionary)Field(Field(ModUpdate.Target, "cleanup"), "jobs")!;
+        Until(() => rod.GetRootInventoryOwner() is Character, 20, "No worker picked up the loose rod.");
+        var worker = (Character)rod.GetRootInventoryOwner();
+        var job = jobs[rod];
+        Check(Property(job, "Responder") == worker, "Someone other than the assigned worker collected the rod.");
+        Check(Property(Property(job, "Route"), "Exposure") is double exposure && exposure is >= 0 and <= 45,
+            "The pickup plan exceeded the cleanup exposure budget.");
+        if (Property(job, "Suit") is Item plannedSuit)
+        {
+            Check(plannedSuit == suit && worker.HasEquippedItem(plannedSuit, InvSlotType.OuterClothes),
+                "The worker collected the rod without the planned suit.");
+        }
+        if (Property(job, "Tongs") is Item grip)
+        {
+            Check(grip == tongs && worker.HasEquippedItem(grip, predicate: CharacterInventory.IsHandSlotType) &&
+                rod.ParentInventory?.Owner == grip, "The worker did not use the planned tongs.");
+        }
+        else
+        {
+            Check(rod.ParentInventory?.Owner == worker, "The worker did not pick up the rod by hand.");
+        }
     }
 
     private void FullCrate()
@@ -323,11 +344,12 @@ internal sealed partial class OutpostScenarios
         var rod = SpawnItem(SpentRodId, 10);
         Check(worker.Inventory.TryPutItem(tongs, worker, Hands), "Could not equip the test tongs.");
         var type = ModAssembly.GetType("EnhancedReactorAI.EngineerCleanup", throwOnError: true)!;
-        const BindingFlags privateStatic = BindingFlags.NonPublic | BindingFlags.Static;
         const BindingFlags privateInstance = BindingFlags.NonPublic | BindingFlags.Instance;
         double now = Timing.TotalTimeUnpaused;
-        var job = type.GetMethod("TryCreate", privateStatic)!.Invoke(null,
-            new object[] { worker, rod, outpost, new[] { tongs, crate }, Array.CreateInstance(type, 0), now, false, false });
+        var choice = Activator.CreateInstance(type.GetNestedType("Choice", BindingFlags.NonPublic)!,
+            new object?[] { crate, null, null, tongs });
+        var job = Activator.CreateInstance(type, privateInstance, binder: null,
+            new[] { worker, rod, outpost, choice, now }, culture: null);
         Check(job != null, "Could not reserve the test tongs and destination.");
         var advance = type.GetMethod("Continue", privateInstance)!;
         // Isolate pickup and transport from crate placement to control the loss of the grip.
@@ -588,10 +610,7 @@ internal sealed partial class OutpostScenarios
         Until(() => manager.CurrentObjective == CleanupObjective(engineer) &&
             manager.CurrentObjective?.Priority > routine.Priority, 3,
             "Rod cleanup did not preempt a routine task at order priority.");
-        Until(() => engineer.HasEquippedItem(suit, InvSlotType.OuterClothes), 6,
-            "The engineer did not equip the available suit aboard the submarine.");
-        Until(() => engineer.HasEquippedItem(tongs, predicate: CharacterInventory.IsHandSlotType), 9,
-            "The engineer did not equip the available tongs aboard the submarine.");
+        CheckPlannedPickup(rod, suit, tongs);
         Until(() => rod.ParentInventory?.Owner == crate && crate.HasTag(Shielding), 25,
             "The engineer did not put the loose rod in a closed crate aboard the submarine.");
         Until(() => manager.CurrentObjective == routine, 3, "The routine task did not resume after cleanup.");
@@ -1086,7 +1105,7 @@ internal sealed partial class OutpostScenarios
             "A non-technician did not put away the exposed rod.");
     }
 
-    private void OceanCleanup(bool upgradeSuit)
+    private void OceanCleanup(bool offerPressureSuit)
     {
         RemoveEmergencyGear();
         var exit = Gap.GapList.First(gap => gap.Submarine == outpost && !gap.IsRoomToRoom &&
@@ -1099,20 +1118,20 @@ internal sealed partial class OutpostScenarios
         {
             foreach (var entry in deconstructors) { entry.Item.Condition = 0; }
             var worker = SpawnCharacter("engineer", 30, compartment: airlock);
-            Item? pressureSuit = null;
-            if (upgradeSuit)
+            Item? ordinary = null;
+            if (offerPressureSuit)
             {
-                Item ordinary = SpawnChargedSuit(SuitId, 25);
+                ordinary = SpawnChargedSuit(SuitId, 25);
                 Check(worker.Inventory.TryPutItem(ordinary, worker, new[] { InvSlotType.OuterClothes }),
                     "Could not equip the original hazmat suit.");
-                pressureSuit = SpawnChargedSuit("hazmatsuit2".ToIdentifier(), 40);
+                SpawnChargedSuit("hazmatsuit2".ToIdentifier(), 40);
             }
             Item rod = SpawnItem(SpentRodId, -45, airlock);
             Until(() => rod.GetRootInventoryOwner() == worker, 15, "The ocean disposal job did not pick up the rod.");
-            if (pressureSuit != null)
+            if (ordinary != null)
             {
-                Check(worker.HasEquippedItem(pressureSuit, InvSlotType.OuterClothes),
-                    "The worker collected the rod before upgrading the hazmat suit.");
+                Check(worker.HasEquippedItem(ordinary, InvSlotType.OuterClothes),
+                    "The indoor pickup discarded the more protective suit.");
             }
             Until(() => !rod.Removed && rod.ParentInventory == null && rod.CurrentHull == null &&
                 Vector2.DistanceSquared(rod.WorldPosition, exit.WorldPosition) < 300 * 300,

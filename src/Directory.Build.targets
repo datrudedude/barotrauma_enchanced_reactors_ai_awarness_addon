@@ -9,6 +9,7 @@
     <BarotraumaReference Include="$(BarotraumaDir)/$(BarotraumaAssembly).dll" />
     <BarotraumaReference Include="$(BarotraumaDir)/BarotraumaCore.dll" />
     <BarotraumaReference Include="$(BarotraumaDir)/XNATypes.dll" />
+    <BarotraumaReference Include="$(BarotraumaDir)/Farseer.NetStandard.dll" />
     <BarotraumaReference Include="$(BarotraumaDir)/System.Collections.Immutable.dll" />
     <Reference Include="@(BarotraumaReference)" Private="false" />
   </ItemGroup>

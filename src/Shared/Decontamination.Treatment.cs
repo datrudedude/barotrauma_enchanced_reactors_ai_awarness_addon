@@ -12,15 +12,17 @@ internal sealed partial class Decontamination
         Episode episode, Plan plan, bool shower) : AIObjective(worker, manager, priorityModifier: 1)
     {
         private static readonly InvSlotType[] Hands = { InvSlotType.LeftHand | InvSlotType.RightHand };
-        private readonly Item? origin = plan.Device.ParentInventory?.Owner as Item;
-        private readonly bool borrowed = plan.Device.GetRootInventoryOwner() != worker;
-        private readonly Controller? controller = shower ? plan.Device.GetComponent<Controller>() : null;
+        private Item? origin = plan.Device.ParentInventory?.Owner as Item;
+        private bool borrowed = plan.Device.GetRootInventoryOwner() != worker;
+        private Controller? controller = shower ? plan.Device.GetComponent<Controller>() : null;
         private AIObjectiveGoTo? travel;
+        private RadiationRoute? approved;
+        private RadiationPlan? approvedPlan;
         private MovementProgress progress = new();
-        private bool lookedForSuit;
+        private double nextTravelReview;
         private bool usedDevice;
         private bool announcedSpray;
-        private double suitDeadline;
+        private double suitDeadline = Timing.TotalTimeUnpaused + 6;
         private double? noProgressSince;
         private float? previousContamination;
         private float? previousCharge;
@@ -29,21 +31,45 @@ internal sealed partial class Decontamination
         internal Character Worker => character;
         internal Character Target => episode.Target;
         internal AIObjectiveManager Manager => objectiveManager;
-        internal Item Device { get; } = plan.Device;
+        internal Item Device { get; private set; } = plan.Device;
         internal Item? Tank { get; private set; } = plan.Tank;
-        internal Item? Suit { get; private set; }
+        internal Item? Suit { get; private set; } = plan.Suit;
         internal bool Shower => shower;
-        internal bool CanContinue => ResponseEligibility.CanWork(character) && !Target.Removed &&
-            !Device.Removed && Device.Condition > 0 && character.CurrentHull is { } room &&
-            coordinator.Safe(character, room, Target) && !ResponseTasks.IsFeasible(objectiveManager.CurrentOrder) &&
+        internal bool CanWork => ResponseEligibility.CanWork(character) && !Target.Removed &&
+            character.CurrentHull is { } room &&
+            ThreatAvoidance.IsSafeFor(character, room) && !ResponseTasks.IsFeasible(objectiveManager.CurrentOrder) &&
             !ResponseTasks.HasPlayerOrder(character) &&
-            !ThreatAvoidance.HasEmergencyWork(character) && !coordinator.cleanup.IsResponding(character) &&
+            !ThreatAvoidance.HasEmergencyWork(character) && !coordinator.cleanup.IsResponding(character);
+        internal bool CanContinue => CanWork && !Device.Removed && Device.Condition > 0 &&
             OutpostEquipment.IsAvailableTo(Device, character) &&
             (Shower
                 ? CanUseShower(character, Device) && Device.CurrentHull is { } showerRoom &&
-                  coordinator.Safe(character, showerRoom, Target)
-                : !character.IsEscorted && IsFriendly(character, Target)) &&
-            Target.CurrentHull is { } targetRoom && coordinator.Safe(character, targetRoom, Target);
+                  ThreatAvoidance.IsSafeFor(character, showerRoom)
+                : IsFriendly(character, Target)) &&
+            Target.CurrentHull is { } targetRoom && ThreatAvoidance.IsSafeFor(character, targetRoom);
+
+        internal Plan CurrentPlan => new(Device, Tank ?? plan.Tank, Suit);
+
+        internal void ReplacePlan(Plan replacement)
+        {
+            if (Device != replacement.Device)
+            {
+                Device = replacement.Device;
+                origin = Device.ParentInventory?.Owner as Item;
+                borrowed = Device.GetRootInventoryOwner() != character;
+                controller = Shower ? Device.GetComponent<Controller>() : null;
+                previousTank = null;
+                noProgressSince = null;
+            }
+            Tank = replacement.Tank;
+            Suit = replacement.Suit;
+            suitDeadline = Timing.TotalTimeUnpaused + 6;
+            travel = null;
+            approved = null;
+            approvedPlan = null;
+            nextTravelReview = 0;
+            HumanAIController.PathSteering.ResetPath();
+        }
 
         public override Identifier Identifier { get; set; } = ("enhancedreactorai.decon." + (shower ? "shower" : "spray")).ToIdentifier();
         public override bool AllowAutomaticItemUnequipping => false;
@@ -60,7 +86,11 @@ internal sealed partial class Decontamination
 
         protected override void Act(float deltaTime)
         {
-            if (!CanContinue) { Abandon = true; return; }
+            if (!CanContinue)
+            {
+                if (!coordinator.TryReplacePlan(this)) { Abandon = true; }
+                return;
+            }
             ObserveTreatment();
             if (IsCompleted || Abandon) { return; }
             if (!NeedsTreatment(Target) || Shower && RadiationSources.Contamination(Target) <= 1)
@@ -68,7 +98,7 @@ internal sealed partial class Decontamination
                 Abandon = true;
                 return;
             }
-            if (!Shower && PrepareSuit(deltaTime)) { return; }
+            if (PrepareSuit(deltaTime)) { return; }
             if (!LoadDevice(deltaTime)) { return; }
             if (Shower) { UseShower(deltaTime); }
             else { Spray(deltaTime); }
@@ -111,18 +141,9 @@ internal sealed partial class Decontamination
 
         private bool PrepareSuit(float deltaTime)
         {
-            if (OutpostEquipment.HasSuit(character)) { ReleaseSuit(); lookedForSuit = true; return false; }
-            if (!lookedForSuit)
-            {
-                lookedForSuit = true;
-                suitDeadline = Timing.TotalTimeUnpaused + 6;
-                Suit = OutpostEquipment.FindSuits(Item.ItemList, character).FirstOrDefault(item =>
-                    !coordinator.IsReserved(item, this) &&
-                    coordinator.RouteLength(character, character, AccessPoint(item), Target).HasValue);
-                if (Suit != null && !coordinator.Reserve(this, Suit)) { Suit = null; }
-            }
             if (Suit is not { } suit) { return false; }
-            if (Timing.TotalTimeUnpaused >= suitDeadline || !OutpostEquipment.IsAvailableTo(suit, character))
+            if (Timing.TotalTimeUnpaused >= suitDeadline || !OutpostEquipment.IsUsableSuit(suit) ||
+                !OutpostEquipment.IsAvailableTo(suit, character))
             {
                 ReleaseSuit();
                 return false;
@@ -156,7 +177,7 @@ internal sealed partial class Decontamination
             noProgressSince = null;
             if (Tank is not { } tank || !IsChargedTank(tank) || !OutpostEquipment.IsAvailableTo(tank, character) ||
                 !IsLooseTank(tank) || coordinator.IsReserved(tank, this) || Room(AccessPoint(tank)) is not { } tankRoom ||
-                !coordinator.Safe(character, tankRoom, Target))
+                !ThreatAvoidance.IsSafeFor(character, tankRoom))
             {
                 if (coordinator.FindRefill(this) is not { } replacement || !SetTank(replacement))
                 {
@@ -292,27 +313,39 @@ internal sealed partial class Decontamination
             if (travel?.Target != destination)
             {
                 progress = new MovementProgress();
+                nextTravelReview = 0;
                 travel = new AIObjectiveGoTo(destination, character, objectiveManager,
                     minimumCloseEnoughDistance: closeEnough, getDivingGearIfNeeded: false)
                 {
                     AllowGoingOutside = false,
                     SpeakIfFails = false,
-                    ExtraNodeFilter = node => node.Waypoint.CurrentHull is { } room && coordinator.Safe(character, room, Target)
+                    ExtraNodeFilter = node => node.Waypoint.CurrentHull is { } room && ThreatAvoidance.IsSafeFor(character, room)
                 };
             }
-            if (HumanAIController.PathSteering.CurrentPath is { } path &&
-                path.Nodes.Skip(path.CurrentIndex).Any(point => point.CurrentHull is not { } room ||
-                    !coordinator.Safe(character, room, Target)))
+            if (Timing.TotalTimeUnpaused >= nextTravelReview)
             {
-                HumanAIController.PathSteering.ResetPath();
-                if (coordinator.RouteLength(character, character, destination, Target) == null)
+                nextTravelReview = Timing.TotalTimeUnpaused + 0.25;
+                var plan = Tank == null ? null : coordinator.Evaluate(character, Target, Shower,
+                    new[] { new Plan(Device, Tank, Suit) });
+                if (plan == null)
                 {
+                    HumanAIController.PathSteering.ResetPath();
                     travel = null;
+                    if (!optional && coordinator.TryReplacePlan(this)) { return false; }
                     if (!optional) { Abandon = true; }
                     return false;
                 }
+                approvedPlan = plan.Value.Plan;
+                approved = approvedPlan.Routes.FirstOrDefault(leg => leg.Travel.Target == destination);
+                if (approved != null) { RadiationRoutePlanner.Install(HumanAIController, character, approved); }
             }
             travel.TryComplete(deltaTime);
+            if (!travel.IsCompleted && !travel.Abandon && approved != null && approvedPlan != null &&
+                !coordinator.planner.CheckNativePath(HumanAIController, character, Target,
+                    Shower ? RouteProfile.Shower : RouteProfile.Spray, approvedPlan, approved))
+            {
+                nextTravelReview = Timing.TotalTimeUnpaused;
+            }
             if (!travel.Abandon && !progress.IsStalled(character, destination, active: true, Timing.TotalTimeUnpaused))
             {
                 return true;
