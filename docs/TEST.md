@@ -178,9 +178,15 @@ The model fixture drives a separate coordinator from the packaged assembly with 
 
 The simulation cases check two real rods using one crate, a carrier releasing a rod to fight a fire and resuming cleanup afterwards, simultaneous firefighters with independent interruption, and a remote fire report without any known rod. The report check distinguishes separate fire episodes in the same room and verifies that both members of a team share a task ID. The preferred-firefighter setup supplies separate fire and rod observations when the target compartment is out of sight. The former role-only handoff fixtures could select a nearby backup before the intended worker started. The cleanup handoff places both candidates outside pickup range and gives the intended first worker the shorter trip. The player-order and spray handoffs keep the candidates at their starting positions until assignment. These setups preserve the original interruption and completion checks.
 
+### Submarine cleanup handoff investigation
+
+With `ENHANCED_REACTOR_SCENARIO_FILTER` set to `submarine cleanup replaces an immobile`, `ENHANCED_REACTOR_SCENARIO_REPEAT=25`, `ENHANCED_REACTOR_RESPONSE_TRACE=1` and `ERAI_DIAGNOSTICS=Detailed`, the original fixture missed the initial assistant assignment twice on main (`ac52291`) and once with the movement changes (`b6d7f81`). On repetition 14 both workers learned about the rod at 63.27 seconds and bid at 63.48 seconds. The assistant ranked first at 2.4 versus 2.8, but the engineer had the cheaper trip in both runs (4.651 versus 5.425 on main and 5.411 versus 5.425 in the PR). The planner correctly selected the engineer before the fixture could test paralysis and transfer.
+
+The submarine case now holds both candidates at their original starting positions until the first assignment. The planner still chooses the worker. The outpost setup, deadlines, paralysis, backup pickup, delivery and announcement checks are unchanged.
+
 ## Reading the results
 
-- A successful full run prints `PASS` for each scenario and ends with `Outpost scenarios: 96/96 passed.` A failure returns a nonzero exit code so the CI check fails.
+- A successful full run prints `PASS` for each scenario and ends with `Outpost scenarios: 164/164 passed.` A failure returns a nonzero exit code so the CI check fails.
 - If the run fails before the first `PASS`, check the resolved paths, the game version, the dependency manifest, and the `Enabled packages` line. When package loading fails, the runner reports available manifest errors and plugin messages.
 - If a scenario fails, start with the `FAIL` line. The following output includes NPC compartments, coordinates, current objectives, condition, and inventory, as well as item owners and shielding. Compare this information with the setup in the scenario. Run it again if the game simulation may have affected the setup.
 - Add checks to the group whose behavior changes. When changing scenario setup, keep the assertion about the observable result. Update the table when coverage changes.
