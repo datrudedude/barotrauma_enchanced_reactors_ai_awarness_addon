@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Barotrauma;
 using Barotrauma.Items.Components;
@@ -12,10 +13,14 @@ internal sealed partial class Decontamination
         Episode episode, Plan plan, bool shower) : AIObjective(worker, manager, priorityModifier: 1)
     {
         private static readonly InvSlotType[] Hands = { InvSlotType.LeftHand | InvSlotType.RightHand };
-        private Item? origin = plan.Device.ParentInventory?.Owner as Item;
         private bool borrowed = plan.Device.GetRootInventoryOwner() != worker;
         private Controller? controller = shower ? plan.Device.GetComponent<Controller>() : null;
         private AIObjectiveGoTo? travel;
+        private const float SpraySpacing = 90;
+        private WayPoint? landing;
+        private readonly Dictionary<WayPoint, Vector2> missedLandings = new();
+        private bool ladderApproach;
+        private bool retryLanding;
         private RadiationRoute? approved;
         private RadiationPlan? approvedPlan;
 #if CLIENT && DEBUG
@@ -31,6 +36,15 @@ internal sealed partial class Decontamination
         private float? previousCharge;
         private Item? previousTank;
         private double nextSprayTrace;
+        private double nextAdjustment;
+        private int aimIndex;
+        private int crossDirection;
+        private LimbType contactLimb;
+        private bool loggedDose;
+        private Vector2 aimCorrection;
+        private bool corpseContact;
+        private bool recordedDeath;
+        private static readonly LimbType[] AimPoints = { LimbType.Torso, LimbType.Waist, LimbType.Head };
 
         internal Character Worker => character;
         internal Character Target => episode.Target;
@@ -40,7 +54,8 @@ internal sealed partial class Decontamination
         internal Item? Suit { get; private set; } = plan.Suit;
         internal bool Shower => shower;
         internal bool RouteRejected { get; private set; }
-        internal bool CanWork => ResponseEligibility.CanWork(character) && !Target.Removed &&
+        internal bool NoSprayPosition { get; private set; }
+        internal bool CanWork => IsNpc(character) && ResponseEligibility.CanWork(character) && !Target.Removed &&
             character.CurrentHull is { } room &&
             ThreatAvoidance.IsSafeFor(character, room) && !ResponseTasks.IsFeasible(objectiveManager.CurrentOrder) &&
             !ResponseTasks.HasPlayerOrder(character) &&
@@ -60,7 +75,6 @@ internal sealed partial class Decontamination
             if (Device != replacement.Device)
             {
                 Device = replacement.Device;
-                origin = Device.ParentInventory?.Owner as Item;
                 borrowed = Device.GetRootInventoryOwner() != character;
                 controller = Shower ? Device.GetComponent<Controller>() : null;
                 previousTank = null;
@@ -69,6 +83,10 @@ internal sealed partial class Decontamination
             Tank = replacement.Tank;
             Suit = replacement.Suit;
             suitDeadline = Timing.TotalTimeUnpaused + 6;
+            landing = null;
+            missedLandings.Clear();
+            ladderApproach = false;
+            retryLanding = false;
             travel = null;
             approved = null;
             approvedPlan = null;
@@ -91,6 +109,7 @@ internal sealed partial class Decontamination
 
         protected override void Act(float deltaTime)
         {
+            coordinator.ReviewPickups(character);
             if (!CanContinue)
             {
                 if (!coordinator.TryReplacePlan(this)) { Abandon = true; }
@@ -126,13 +145,21 @@ internal sealed partial class Decontamination
             float remaining = RadiationSources.Contamination(Target);
             bool consumed = previousTank?.Condition < previousCharge;
             bool reduced = remaining < previousContamination;
-            bool hitCorpse = !Shower && Target.IsDead && Target.LastDamageSource == Device;
+            bool hitCorpse = corpseContact && Target.IsDead;
+            corpseContact = false;
+            if (!Shower && consumed && (!loggedDose || remaining <= 0 || Timing.TotalTimeUnpaused >= nextSprayTrace))
+            {
+                LogSpray($"ray=#{Target.ID}/{contactLimb} dose {previousCharge:F2}->{previousTank?.Condition:F2}, " +
+                    $"contamination {previousContamination:F2}->{remaining:F2}, progress={hitCorpse || reduced}", force: true);
+                loggedDose = true;
+            }
             previousTank = null;
             previousContamination = null;
             previousCharge = null;
-            if (consumed && (reduced || hitCorpse))
+            if (consumed && (reduced || hitCorpse && remaining <= 0))
             {
                 usedDevice = true;
+                nextAdjustment = 0;
                 if (reduced) { episode.Partial = true; }
                 noProgressSince = null;
                 if (hitCorpse && remaining <= 0 && Entity.Spawner is { } spawner)
@@ -152,7 +179,8 @@ internal sealed partial class Decontamination
             }
             else if (noProgressSince is { } since && Timing.TotalTimeUnpaused - since >= 5)
             {
-                Abandon = true;
+                if (Shower) { Abandon = true; }
+                else { DeferSpray(); }
             }
         }
 
@@ -160,12 +188,12 @@ internal sealed partial class Decontamination
         {
             if (Suit is not { } suit) { return false; }
             if (Timing.TotalTimeUnpaused >= suitDeadline || !OutpostEquipment.IsUsableSuit(suit) ||
-                !OutpostEquipment.IsAvailableTo(suit, character))
+                !OutpostEquipment.CanAccess(suit, character, coordinator.protection.Tasks))
             {
                 ReleaseSuit();
                 return false;
             }
-            if (!OutpostEquipment.CanReachItem(character, suit))
+            if (!OutpostEquipment.CanReachItem(character, suit, tasks: coordinator.protection.Tasks))
             {
                 if (GoTo(AccessPoint(suit), deltaTime, optional: true)) { return true; }
             }
@@ -295,15 +323,36 @@ internal sealed partial class Decontamination
                 return;
             }
             if (Device.GetComponent<RepairTool>() is not { } nozzle) { Abandon = true; return; }
-            var aim = Target.AnimController.GetLimb(LimbType.Torso)?.WorldPosition ?? Target.WorldPosition;
+            if (Target.IsDead && !recordedDeath)
+            {
+                recordedDeath = true;
+                aimCorrection = Vector2.Zero;
+                crossDirection = 0;
+                loggedDose = false;
+                aimIndex = 0;
+                nextAdjustment = 0;
+                noProgressSince = null;
+                LogSpray("corpse", force: true);
+            }
+            var aim = Target.AnimController.GetLimb(AimPoints[aimIndex])?.WorldPosition ??
+                Target.AnimController.GetLimb(LimbType.Torso)?.WorldPosition ?? Target.WorldPosition;
             var from = character.AnimController.AimSourceWorldPos;
             Vector2 offset = aim - from;
             // Approach the planned working distance. At the edge of the cone the tool can
             // spend Deconsol on an intervening character without treating the patient.
             float approach = nozzle.Range * SprayApproachFraction;
-            float reach = approach + 30;
-            if (character.CurrentHull != Target.CurrentHull || offset.LengthSquared() > reach * reach ||
-                !character.CanSeeTarget(Target))
+            bool prone = !Target.IsClimbing && (Target.IsDead || Target.IsUnconscious);
+            float reach = prone ? nozzle.Range * 0.8f : approach + 30;
+            bool inReach = character.CurrentHull == Target.CurrentHull && offset.LengthSquared() <= reach * reach &&
+                (prone || character.CanSeeTarget(Target));
+            if (character.IsClimbing || (Target.IsClimbing && !inReach))
+            {
+                MoveToLanding(aim, reach, deltaTime);
+                return;
+            }
+            landing = null;
+            retryLanding = false;
+            if (!inReach)
             {
 #if CLIENT && DEBUG
                 coordinator.DebugStep(character, "Approach patient");
@@ -311,7 +360,42 @@ internal sealed partial class Decontamination
                 GoTo(Target, deltaTime, closeEnough: approach);
                 return;
             }
-            if (Math.Abs(offset.X) < 90 && !character.InWater && !character.IsClimbing)
+            // After a climb the hands can settle at a different height. Leave room for the
+            // barrel offset without backing out of range of a high target.
+            double now = Timing.TotalTimeUnpaused;
+            episode.Misses.RemoveAll(miss => now >= miss.Until ||
+                Vector2.DistanceSquared(miss.Patient, Target.WorldPosition) > 30 * 30);
+            if (crossDirection == 0 && episode.Misses.Any(miss =>
+                Vector2.DistanceSquared(miss.Worker, character.WorldPosition) < 35 * 35))
+            {
+                if (Target.IsClimbing || character.InWater || episode.Misses.Any(miss =>
+                    (miss.Worker.X - Target.WorldPosition.X) * offset.X > 0))
+                {
+                    DeferSpray();
+                    return;
+                }
+                crossDirection = offset.X >= 0 ? 1 : -1;
+            }
+            if (crossDirection != 0)
+            {
+                if (crossDirection * offset.X > -SpraySpacing)
+                {
+                    noProgressSince ??= now;
+                    SteeringManager.SteeringManual(deltaTime, new Vector2(crossDirection, 0));
+                    return;
+                }
+                crossDirection = 0;
+                nextAdjustment = 0;
+            }
+            float spacing = SpraySpacing;
+            if (Target.IsClimbing || ladderApproach ||
+                noProgressSince is { } since && Timing.TotalTimeUnpaused - since >= 0.5)
+            {
+                float available = HorizontalRangeSquared(reach, offset.Y);
+                if (available >= spacing * spacing) { spacing = Math.Min(125, MathF.Sqrt(available)); }
+                else if (Target.IsClimbing) { DeferSpray(); return; }
+            }
+            if (Math.Abs(offset.X) < spacing && !character.InWater)
             {
 #if CLIENT && DEBUG
                 coordinator.DebugStep(character, "Adjust spray distance");
@@ -322,20 +406,49 @@ internal sealed partial class Decontamination
                 return;
             }
             SteeringManager.Reset();
-            character.CursorPosition = aim - (character.Submarine?.Position ?? Vector2.Zero);
+            character.CursorPosition = aim + aimCorrection - (character.Submarine?.Position ?? Vector2.Zero);
             character.SetInput(InputType.Aim, false, true);
             var barrel = Device.WorldPosition + nozzle.TransformedBarrelPos;
             var direction = Device.body.Rotation + (Device.body.Dir < 0 ? MathF.PI : 0);
             var forward = new Vector2(MathF.Cos(direction), MathF.Sin(direction));
-            var line = aim - barrel;
-            if (ResponseTrace.Enabled && Timing.TotalTimeUnpaused >= nextSprayTrace)
+            noProgressSince ??= now;
+            // A resting ragdoll disables its limb fixtures. Reactivate only the nearby patient.
+            if (Target.IsDead && (Target.AnimController.BodyInRest ||
+                Target.AnimController.GetLimb(LimbType.Torso)?.body.PhysEnabled == false))
             {
-                nextSprayTrace = Timing.TotalTimeUnpaused + 0.5;
-                ResponseTrace.Write($"spray npc={character.ID} offset={offset} line={line} forward={forward} charge={Tank?.Condition} contamination={RadiationSources.Contamination(Target)}");
+                Target.AnimController.BodyInRest = false;
             }
-            noProgressSince ??= Timing.TotalTimeUnpaused;
-            if (line.LengthSquared() < 1 || Vector2.Dot(Vector2.Normalize(line), forward) < 0.985f)
+            if (nextAdjustment == 0) { nextAdjustment = now + 0.5; }
+            if (now >= nextAdjustment)
             {
+                nextAdjustment = now + 0.5;
+                aimCorrection = Vector2.Zero;
+                aimIndex = (aimIndex + 1) % AimPoints.Length;
+                if (aimIndex == 0)
+                {
+                    episode.Misses.Add((character.WorldPosition, Target.WorldPosition, now + 5));
+                    LogSpray("no progress at three aim points, change side", force: true);
+                }
+                else { LogSpray("no progress, change aim", force: true); }
+                return;
+            }
+            var hit = FirstContact(barrel, forward, nozzle);
+            // Distant NPCs use a single character collider instead of individual limbs.
+            var contact = hit is Limb limb ? limb.character : hit as Character;
+            if (contact != Target)
+            {
+                // Correct the lateral error measured at the patient's depth, including the nozzle offset.
+                var line = aim - barrel;
+                float depth = Vector2.Dot(line, forward);
+                if (depth > 0 && depth * depth > line.LengthSquared() * 0.90f)
+                {
+                    aimCorrection = Vector2.Clamp(aimCorrection + (line - depth * forward) * 0.15f,
+                        new Vector2(-35), new Vector2(35));
+                }
+                if (now >= nextSprayTrace)
+                {
+                    LogSpray(contact != null ? $"blocked by #{contact.ID}" : $"ray={hit?.GetType().Name ?? "clear"} line={line} forward={forward}");
+                }
 #if CLIENT && DEBUG
                 coordinator.DebugStep(character, "Aim sprayer");
 #endif
@@ -345,9 +458,125 @@ internal sealed partial class Decontamination
             coordinator.DebugStep(character, "Spray patient");
 #endif
             if (!announcedSpray) { announcedSpray = Say(character, "spray.started", Target); }
+            contactLimb = (hit as Limb)?.type ?? LimbType.None;
             RememberDose();
-            character.SetInput(InputType.Shoot, false, true);
+            // Use once. A second input-driven use could fire after the patient has moved.
             Device.Use(deltaTime, character);
+            corpseContact = Target.IsDead && Target.LastDamageSource == Device;
+        }
+
+        private object? FirstContact(Vector2 barrel, Vector2 forward, RepairTool nozzle)
+        {
+            var start = Submarine.GetRelativeSimPositionFromWorldPosition(barrel, character.Submarine, null);
+            var end = start + FarseerPhysics.ConvertUnits.ToSimUnits(forward * nozzle.Range);
+            var mask = Physics.CollisionCharacter | Physics.CollisionWall | Physics.CollisionRepairableWall |
+                Physics.CollisionLevel | Physics.CollisionItem | Physics.CollisionItemBlocking | Physics.CollisionPlatform;
+            return Submarine.PickBody(start, end, null, mask, ignoreSensors: true,
+                customPredicate: fixture => fixture.Body.UserData switch
+                {
+                    Limb part => part.character != character && !part.IsSevered,
+                    Character other => other != character,
+                    Item item => item != Device && item.GetRootInventoryOwner() != character &&
+                        (nozzle.HitItems || item.GetComponent<Door>() != null),
+                    PhysicsBody or Gap or string or null => false,
+                    _ => true
+                }, allowInsideFixture: true)?.UserData;
+        }
+
+        private void LogSpray(string message, bool force = false)
+        {
+            double now = Timing.TotalTimeUnpaused;
+            if (!force && now < nextSprayTrace) { return; }
+            nextSprayTrace = now + 0.5;
+            if (ResponseTrace.Enabled)
+            {
+                ResponseTrace.Write($"spray npc={character.ID} target={Target.ID} aim={AimPoints[aimIndex]} offset={Target.WorldPosition - character.WorldPosition} {message}");
+            }
+#if CLIENT && DEBUG
+            DebugTelemetry.Current?.Log(character, Target, $"Spray {PatientState(Target)} aim={AimPoints[aimIndex]} pos={character.Position} {message}");
+#endif
+        }
+
+        private sealed class TreatmentTravel : AIObjectiveGoTo
+        {
+            internal TreatmentTravel(Entity destination, Character npc, AIObjectiveManager manager, float closeEnough = 0)
+                : base(destination, npc, manager, minimumCloseEnoughDistance: closeEnough, getDivingGearIfNeeded: false)
+            {
+                AllowGoingOutside = false;
+                IgnoreIfTargetDead = false;
+                SpeakIfFails = false;
+                ExtraNodeFilter = node => node.Waypoint.CurrentHull is { } room && ThreatAvoidance.IsSafeFor(npc, room);
+                if (destination is WayPoint point)
+                {
+                    endNodeFilter = node => node.Waypoint == point;
+                    CloseEnough = 20;
+                }
+            }
+        }
+
+        private static float HorizontalRangeSquared(float reach, float height) =>
+            (reach - 10) * (reach - 10) - height * height;
+
+        private void MoveToLanding(Vector2 aim, float reach, float deltaTime)
+        {
+#if CLIENT && DEBUG
+            coordinator.DebugStep(character, "Move off ladder");
+#endif
+            ladderApproach = true;
+            noProgressSince = null;
+            if (retryLanding && Timing.TotalTimeUnpaused < nextTravelReview) { return; }
+            if (landing == null || travel?.Target != landing || Timing.TotalTimeUnpaused >= nextTravelReview)
+            {
+                nextTravelReview = Timing.TotalTimeUnpaused + 0.25;
+                // Reaching a waypoint does not guarantee a clear shot from the worker's actual position.
+                if (landing != null && travel?.Target == landing && travel.IsCompleted && !character.IsClimbing)
+                {
+                    missedLandings[landing] = aim;
+                }
+                var selected = landing != null && IsSuitable(landing) ? Choose(new[] { landing }) : null;
+                selected ??= Choose(WayPoint.WayPointList.Where(IsSuitable)
+                    .OrderBy(point => Vector2.DistanceSquared(character.WorldPosition, point.WorldPosition)));
+                if (selected == null)
+                {
+                    // The native path's start node can change as the worker grabs the ladder.
+                    // Confirm a failed search on the next review before releasing the kit.
+                    if (retryLanding) { DeferSpray(); }
+                    retryLanding = true;
+                    return;
+                }
+                retryLanding = false;
+                if (landing != selected.Value.Choice || travel?.Target != landing)
+                {
+                    landing = selected.Value.Choice;
+                    travel = new TreatmentTravel(landing, character, objectiveManager);
+                    progress = new MovementProgress();
+                    HumanAIController.PathSteering.ResetPath();
+                }
+                Approve(selected.Value.Plan, landing);
+            }
+            if (!Follow(travel, landing, deltaTime)) { DeferSpray(); }
+
+            bool IsSuitable(WayPoint point) => !point.Removed && point.CurrentHull == Target.CurrentHull &&
+                point.SpawnType == SpawnType.Path && ThreatAvoidance.IsGroundWaypoint(point) &&
+                (!missedLandings.TryGetValue(point, out var missed) || Vector2.DistanceSquared(missed, aim) > 30 * 30) &&
+                (!Target.IsClimbing || HorizontalRangeSquared(reach, aim.Y - point.WorldPosition.Y) >= SpraySpacing * SpraySpacing) &&
+                Vector2.DistanceSquared(point.WorldPosition, aim) <= reach * reach &&
+                Submarine.CheckVisibility(point.SimPosition,
+                    Submarine.GetRelativeSimPositionFromWorldPosition(aim, point.Submarine, null)) == null;
+
+            (WayPoint Choice, RadiationPlan Plan)? Choose(IEnumerable<WayPoint> points) =>
+                coordinator.planner.Choose(character, Target, character.CurrentHull?.Submarine, RouteProfile.Spray,
+                    points.Select(point => new RadiationRoutePlanner.Variant<WayPoint>(point,
+                        new[] { new RadiationTravel(point) })), room => ThreatAvoidance.IsSafeFor(character, room));
+        }
+
+        private void DeferSpray()
+        {
+            SteeringManager.Reset();
+            HumanAIController.PathSteering.ResetPath();
+            LogSpray("no reachable position", force: true);
+            NoSprayPosition = true;
+            Abandon = true;
         }
 
         private void RememberDose()
@@ -364,13 +593,7 @@ internal sealed partial class Decontamination
             {
                 progress = new MovementProgress();
                 nextTravelReview = 0;
-                travel = new AIObjectiveGoTo(destination, character, objectiveManager,
-                    minimumCloseEnoughDistance: closeEnough, getDivingGearIfNeeded: false)
-                {
-                    AllowGoingOutside = false,
-                    SpeakIfFails = false,
-                    ExtraNodeFilter = node => node.Waypoint.CurrentHull is { } room && ThreatAvoidance.IsSafeFor(character, room)
-                };
+                travel = new TreatmentTravel(destination, character, objectiveManager, closeEnough);
             }
             if (Timing.TotalTimeUnpaused >= nextTravelReview)
             {
@@ -391,25 +614,32 @@ internal sealed partial class Decontamination
                     }
                     return false;
                 }
-                approvedPlan = plan.Value.Plan;
-                if (ResponseTrace.Enabled) { ResponseTrace.Write($"move npc={character.ID} room={character.CurrentHull?.ID} target={destination.ID} exposure={approvedPlan.Exposure}"); }
-                approved = approvedPlan.Routes.FirstOrDefault(leg => leg.Travel.Target == destination);
-                if (approved != null) { RadiationRoutePlanner.Install(HumanAIController, character, approved); }
+                Approve(plan.Value.Plan, destination);
             }
-            travel.TryComplete(deltaTime);
-            if (!travel.IsCompleted && !travel.Abandon && approved != null && approvedPlan != null &&
+            if (Follow(travel, destination, deltaTime)) { return true; }
+            travel = null;
+            if (!optional) { Abandon = true; }
+            return false;
+        }
+
+        private void Approve(RadiationPlan route, Entity destination)
+        {
+            approvedPlan = route;
+            if (ResponseTrace.Enabled) { ResponseTrace.Write($"move npc={character.ID} room={character.CurrentHull?.ID} target={destination.ID} exposure={approvedPlan.Exposure}"); }
+            approved = approvedPlan.Routes.FirstOrDefault(leg => leg.Travel.Target == destination);
+            if (approved != null) { RadiationRoutePlanner.Install(HumanAIController, character, approved); }
+        }
+
+        private bool Follow(AIObjectiveGoTo movement, Entity destination, float deltaTime)
+        {
+            movement.TryComplete(deltaTime);
+            if (!movement.IsCompleted && !movement.Abandon && approved != null && approvedPlan != null &&
                 !coordinator.planner.CheckNativePath(HumanAIController, character, Target,
                     Shower ? RouteProfile.Shower : RouteProfile.Spray, approvedPlan, approved))
             {
                 nextTravelReview = Timing.TotalTimeUnpaused;
             }
-            if (!travel.Abandon && !progress.IsStalled(character, destination, active: true, Timing.TotalTimeUnpaused))
-            {
-                return true;
-            }
-            travel = null;
-            if (!optional) { Abandon = true; }
-            return false;
+            return !movement.Abandon && !progress.IsStalled(character, destination, active: true, Timing.TotalTimeUnpaused);
         }
 
         private void LeaveShower()
@@ -424,17 +654,7 @@ internal sealed partial class Decontamination
             LeaveShower();
             if (character.Removed || character.IsDead || Device.Removed || Shower ||
                 Device.GetRootInventoryOwner() != character) { return; }
-            if (borrowed && character.CurrentHull is { } room && ResponseEligibility.CanWork(character))
-            {
-                if (TryStore(origin) || Item.ItemList.Any(item => item != origin && TryStore(item))) { return; }
-                Device.Drop(character);
-                return;
-
-                bool TryStore(Item? storage) => storage is { Removed: false, ParentInventory: null } &&
-                    storage.CurrentHull == room && (storage == origin || OutpostEquipment.StoragePriority(storage) > 0) &&
-                    storage.GetComponent<ItemContainer>() is { Locked: false } container &&
-                    OutpostEquipment.CanReachItem(character, storage) && container.Inventory.TryPutItem(Device, character);
-            }
+            if (borrowed) { return; }
             if (!character.Inventory.TryPutItem(Device, character, new[] { InvSlotType.Any }) &&
                 character.HeldItems.Contains(Device))
             {

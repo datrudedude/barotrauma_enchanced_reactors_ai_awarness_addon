@@ -91,6 +91,7 @@ internal sealed class CleanupObjective(EngineerCleanup job, Submarine submarine,
         if (movement?.Target != target) { progress = new MovementProgress(); }
         movement = new AIObjectiveGoTo(target, character, objectiveManager, getDivingGearIfNeeded: false)
         {
+            IgnoreIfTargetDead = false,
             AllowGoingOutside = false,
             SpeakIfFails = false
         };

@@ -12,6 +12,11 @@ internal sealed class ResponseTasks
 {
     private readonly Dictionary<Character, Assignment> active = new();
     private readonly Dictionary<Entity, object> reservations = new();
+    private readonly Dictionary<Item, Pickup> pickups = new();
+    private sealed record Pickup(Character Worker, Character Holder, bool CanDrop);
+    private readonly Dictionary<Item, Character> borrowed = new();
+    internal Func<Character, bool> HasKnownThreat { get; set; } = _ => false;
+    internal Func<Character, Item, bool> UsesCounter { get; set; } = (_, _) => false;
     private readonly HashSet<Character> changed = new();
     private double nextReview;
 
@@ -88,18 +93,141 @@ internal sealed class ResponseTasks
     internal bool IsReservedForOther(Item item, Character npc) =>
         IsReserved(item, active.GetValueOrDefault(npc)?.Owner);
 
-    internal bool Reserve(object owner, params Entity?[] resources)
+    // A conscious donor keeps control of their inventory. Only the committed job can request a drop.
+    internal bool CanPlan(Item item, Character worker)
+    {
+        return item.GetRootInventoryOwner() is Character holder && holder != worker &&
+            !holder.IsDead && !holder.IsUnconscious ? CanGive(item, holder, worker) :
+            OutpostEquipment.CanAccess(item, worker, this);
+    }
+
+    internal bool CanSpareSuit(Character holder) => !HasKnownThreat(holder) &&
+        (holder.IsUnconscious || !ThreatAvoidance.HasEmergencyWork(holder) &&
+            (!active.TryGetValue(holder, out var task) || task.Kind is ResponseTaskKind.CounterPickup or ResponseTaskKind.ProtectionReturn));
+
+    private bool CanGive(Item item, Character holder, Character worker) =>
+        holder.IsBot && !holder.IsPlayer && ResponseEligibility.CanWork(holder) &&
+        OutpostEquipment.CanShare(item, holder, worker) && OutpostEquipment.ContainersAccessible(item, holder) &&
+        (!OutpostEquipment.WornByLiving(item, holder) || CanSpareSuit(holder)) &&
+        !InUse(holder, item);
+
+    private bool InUse(Character holder, Item item)
+    {
+        if (holder.AIController is not HumanAIController ai || UsesCounter(holder, item) ||
+            GeigerCounter.IsCharged(item) && GeigerCounter.IsSwitchedOn(item) ||
+            holder.PickingItem == item || holder.IsAnySelectedItem(item) ||
+            holder.HeldItems.Contains(item) && (holder.IsKeyDown(InputType.Use) ||
+                holder.IsKeyDown(InputType.Aim) || holder.IsKeyDown(InputType.Shoot))) { return true; }
+        var manager = ai.ObjectiveManager;
+        return Needs(manager.CurrentObjective) || Needs(manager.ForcedOrder) ||
+            manager.CurrentOrders.Any(order => Needs(order.Objective));
+
+        bool Needs(AIObjective? goal) => goal is { Abandon: false, IsCompleted: false } &&
+            (goal is AIObjectiveGetItem get && get.TargetItem == item ||
+             goal is AIObjectiveContainItem contain && contain.ItemToContain == item ||
+             goal is AIObjectiveOperateItem operate && (operate.OperateTarget == item || operate.Component?.Item == item) ||
+             goal.SubObjectives.Any(Needs));
+    }
+
+    // Track only gear acquired for work. A sprayer keeps its installed tank.
+    internal void ReleaseUnusedEquipment()
+    {
+        if (borrowed.Count == 0) { return; }
+        foreach (var (item, worker) in borrowed.ToArray())
+        {
+            if (!item.Removed && !worker.Removed && !worker.IsDead && IsReserved(item)) { continue; }
+            if (item.Removed || worker.Removed || worker.IsDead || worker.IsPlayer || !worker.IsBot ||
+                item.GetRootInventoryOwner() != worker || item.ParentInventory?.Owner is Item device &&
+                Decontamination.IsSprayer(device))
+            {
+                borrowed.Remove(item);
+                continue;
+            }
+            if (active.ContainsKey(worker) || !ResponseEligibility.CanWork(worker) || InUse(worker, item) ||
+                !Decontamination.IsSprayer(item) && item.OwnInventory?.AllItems.Any() == true) { continue; }
+            item.Drop(worker);
+            borrowed.Remove(item);
+        }
+    }
+
+    internal bool Reserve(Character worker, object owner, params Entity?[] resources)
     {
         if (resources.Any(resource => resource != null && IsReserved(resource, owner))) { return false; }
         foreach (var resource in resources)
         {
+            if (resource is Item gear && gear.GetRootInventoryOwner() != worker &&
+                (Decontamination.IsSprayer(gear) || Decontamination.IsChargedTank(gear) ||
+                 gear.Prefab.Identifier == OutpostEquipment.Tongs || gear.Prefab.Identifier == OutpostEquipment.Crate))
+            {
+                borrowed[gear] = worker;
+            }
+            if (resource is Item item && item.GetRootInventoryOwner() is Character holder && holder != worker &&
+                !pickups.ContainsKey(item) &&
+                !(item.ParentInventory?.Owner is Item device && Decontamination.IsSprayer(device)))
+            {
+                pickups[item] = new(worker, holder, holder.IsBot && !holder.IsDead);
+                TracePickup(worker, item, holder, "Reserved equipment");
+            }
             if (ResponseTrace.Enabled && resource != null) { ResponseTrace.Write($"reserve {resource.ID} for {owner.GetType().Name}"); }
             if (resource != null) { reservations[resource] = owner; }
 #if CLIENT && DEBUG
             if (resource != null) { DebugTelemetry.Current?.Resource(owner, resource, true); }
 #endif
         }
+        // Replans and firefighting may reserve gear after the job has started.
+        if (active.TryGetValue(worker, out var current) && ReferenceEquals(current.Owner, owner))
+        {
+            ReviewPickups(worker);
+        }
         return true;
+    }
+
+    internal bool RequestNearbySuit(Character worker, Item suit)
+    {
+        if (!active.TryGetValue(worker, out var task) || IsReserved(suit) ||
+            !Reserve(worker, task.Owner, suit)) { return false; }
+        ReleaseItem(task.Owner, suit);
+        return suit.ParentInventory == null;
+    }
+
+    // Native objectives can run before the post-update hook sees a newly conscious holder.
+    internal void ReviewPickups(Character worker)
+    {
+        if (pickups.Count == 0 || !active.TryGetValue(worker, out var task)) { return; }
+        foreach (var (item, pickup) in pickups.ToArray())
+        {
+            if (pickup.Worker != worker || !ReferenceEquals(reservations.GetValueOrDefault(item), task.Owner)) { continue; }
+            var holder = pickup.Holder;
+            if (!item.Removed && !holder.Removed && item.GetRootInventoryOwner() == holder &&
+                (holder.IsDead || holder.IsUnconscious)) { continue; }
+            pickups.Remove(item);
+            if (item.Removed || holder.Removed) { continue; }
+            if (item.GetRootInventoryOwner() == worker)
+            {
+                TracePickup(worker, item, holder, "Collected equipment");
+                continue;
+            }
+            if (item.GetRootInventoryOwner() == holder && pickup.CanDrop &&
+                ResponseEligibility.CanWork(worker) && !HasPlayerOrder(worker) &&
+                CanGive(item, holder, worker))
+            {
+                item.Drop(holder);
+                if (item.ParentInventory == null)
+                {
+                    TracePickup(worker, item, holder, "Awake NPC dropped reserved equipment");
+                    continue;
+                }
+            }
+            TracePickup(worker, item, holder, "Equipment access changed");
+        }
+    }
+
+    private static void TracePickup(Character worker, Item item, Character holder, string action)
+    {
+#if CLIENT && DEBUG
+        DebugTelemetry.Current?.Log(worker, item, $"{action}, holder #{holder.ID}");
+#endif
+        if (ResponseTrace.Enabled) { ResponseTrace.Write($"{action} npc={worker.ID} item={item.ID} holder={holder.ID}"); }
     }
 
     internal void Release(object owner, Entity? keep = null)
@@ -108,6 +236,7 @@ internal sealed class ResponseTasks
             .Select(pair => pair.Key).ToArray())
         {
             reservations.Remove(resource);
+            if (resource is Item item) { pickups.Remove(item); }
 #if CLIENT && DEBUG
             DebugTelemetry.Current?.Resource(owner, resource, false);
 #endif
@@ -122,6 +251,7 @@ internal sealed class ResponseTasks
         if (item != null && reservations.TryGetValue(item, out var reserved) && ReferenceEquals(owner, reserved))
         {
             reservations.Remove(item);
+            if (item is Item gear) { pickups.Remove(gear); }
 #if CLIENT && DEBUG
             DebugTelemetry.Current?.Resource(owner, item, false);
 #endif
@@ -140,6 +270,7 @@ internal sealed class ResponseTasks
         {
             bool available = ResponseEligibility.CanWork(npc);
             bool ordered = available && HasPlayerOrder(npc);
+            if (available && !ordered) { ReviewPickups(npc); }
             if (!available || ordered ||
                 (review || affected?.Contains(npc) == true) && task.Valid?.Invoke() == false)
             {
@@ -180,6 +311,8 @@ internal sealed class ResponseTasks
     {
         foreach (var npc in active.Keys.ToArray()) { Stop(npc); }
         reservations.Clear();
+        pickups.Clear();
+        borrowed.Clear();
         changed.Clear();
         nextReview = 0;
     }

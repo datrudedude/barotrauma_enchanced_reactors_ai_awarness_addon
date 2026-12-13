@@ -75,7 +75,7 @@ internal sealed class EngineerCleanup
 
     internal void MarkMovementFailed(ISpatialEntity target)
     {
-        if (crate != null && destination != null && target == (destination.RootContainer ?? destination))
+        if (crate != null && destination != null && target == RadiationRoutePlanner.AccessPoint(destination))
         {
             FailedDestination = destination;
         }
@@ -118,12 +118,12 @@ internal sealed class EngineerCleanup
     internal Choice AvailableGear(Choice choice, double now)
     {
         if (choice.Suit is { } newSuit && (!OutpostEquipment.IsUsableSuit(newSuit) ||
-            !OutpostEquipment.IsAvailableTo(newSuit, engineer) || newSuit == suit && now >= gearDeadline))
+            Protection?.Tasks.CanPlan(newSuit, engineer) == false || newSuit == suit && now >= gearDeadline))
         {
             choice = choice with { Suit = null };
         }
         if (choice.Tongs is { } grip && !(IsCarrying ? UsesTongs(grip) :
-                !tongsRejected && !pickedUpWithTongs && OutpostEquipment.IsAvailableTo(grip, engineer) &&
+                !tongsRejected && !pickedUpWithTongs && Protection?.Tasks.CanPlan(grip, engineer) != false &&
                 grip.OwnInventory?.CanBePut(Rod) == true &&
                 (engineer.HasEquippedItem(grip) || grip != tongs || !suppliesReady && now < gearDeadline + 4)))
         {
@@ -424,7 +424,7 @@ internal sealed class EngineerCleanup
                 if (destination.ParentInventory == null) { return true; }
                 return FailCrate();
             }
-            move(destination.RootContainer ?? destination);
+            move(RadiationRoutePlanner.AccessPoint(destination));
             return false;
         }
         if (IsNear(engineer, Rod, 135) && engineer.CanSeeTarget(RodTarget))
@@ -439,8 +439,8 @@ internal sealed class EngineerCleanup
     private bool TryGetEquipment(Item item, Action<ISpatialEntity> move, params InvSlotType[] slots)
     {
         if (engineer.HasEquippedItem(item)) { return true; }
-        if (!OutpostEquipment.IsAvailableTo(item, engineer)) { return true; }
-        if (OutpostEquipment.CanReachItem(engineer, item))
+        if (!OutpostEquipment.CanAccess(item, engineer, Protection?.Tasks)) { return true; }
+        if (OutpostEquipment.CanReachItem(engineer, item, tasks: Protection?.Tasks))
         {
             Inspect?.Invoke(engineer, item.ParentInventory);
             if (!Equip() &&
@@ -459,7 +459,7 @@ internal sealed class EngineerCleanup
                 ? gear.Equip(engineer, item, new[] { Rod })
                 : engineer.Inventory.TryPutItem(item, engineer, slots);
         }
-        move(item.RootContainer ?? item);
+        move(RadiationRoutePlanner.AccessPoint(item));
         return false;
     }
 
@@ -499,7 +499,11 @@ internal sealed class EngineerCleanup
 
     internal static bool CanReceive(Item destination, Item rod, Character engineer)
     {
-        if (!OutpostEquipment.IsAvailableTo(destination, engineer)) { return false; }
+        return OutpostEquipment.IsAvailableTo(destination, engineer) && AcceptsRod(destination, rod, engineer);
+    }
+
+    internal static bool AcceptsRod(Item destination, Item rod, Character engineer)
+    {
         if (destination.GetComponent<Reactor>() != null)
         {
             return ExposedRod.HasFuel(rod) && !RadiationSources.ReactorCanLeak(destination, rod) &&
