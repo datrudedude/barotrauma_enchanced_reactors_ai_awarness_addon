@@ -130,7 +130,6 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
             GeigerCounter.FreeSlot(npc.Inventory, prefab) < 0) { return false; }
         var target = FindCounter(npc, Item.ItemList.Where(GeigerCounter.IsCharged));
         if (target == null) { retryPickupAt[npc] = now + RetryDelay; return false; }
-        var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
         var goal = PickupGoal(npc, target);
         var pickup = new Pickup(target, goal, now + PickupDeadline);
         if (!tasks.Reserve(npc, pickup, target)) { return false; }
@@ -142,8 +141,7 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
         }
         tasks.Describe(npc, target, "Collect charged counter");
         pickups.Add(npc, pickup);
-        manager.AddObjective(goal);
-        manager.SortObjectives();
+        ResponseObjectives.Activate(npc, goal);
         return true;
     }
 
@@ -153,7 +151,8 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
             CounterInInventory(npc) != null || cleanup.IsResponding(npc) || ThreatAvoidance.HasEmergencyWork(npc)) { return false; }
         var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
         if (ResponseTasks.IsFeasible(manager.CurrentOrder)) { return false; }
-        return manager.CurrentObjective is not { Abandon: false, IsCompleted: false } current || current is AIObjectiveIdle ||
+        return manager.CurrentObjective is not { Abandon: false, IsCompleted: false } current ||
+            ResponseObjectives.Background(npc, manager, current) ||
             pickups.GetValueOrDefault(npc)?.Goal == current;
     }
 
@@ -228,8 +227,7 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
         manager.Objectives.Remove(goal);
         pickup.Goal = PickupGoal(npc, item, closer: !changed);
         pickup.NextApproach = now + 0.25;
-        manager.AddObjective(pickup.Goal);
-        manager.SortObjectives();
+        ResponseObjectives.Activate(npc, pickup.Goal);
         DebugTelemetry.Approach(npc, item, changed ? "target moved" : "completed outside reach");
 
         void Stop(string reason, bool retry = false)
@@ -387,7 +385,8 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
     private static AIObjectiveGoTo PickupGoal(Character npc, Item item, bool closer = false) =>
         new PickupTravel(RadiationRoutePlanner.AccessPoint(item), npc, ((HumanAIController)npc.AIController).ObjectiveManager, closer)
         {
-            PriorityGetter = () => ResponseTasks.HasPlayerOrder(npc) ? 0f : 3f
+            PriorityGetter = () => ResponseTasks.HasPlayerOrder(npc) ? 0f :
+                ResponseObjectives.Priority(npc, ((HumanAIController)npc.AIController).ObjectiveManager, 3f)
         };
 
     private sealed class Pickup(Item item, AIObjectiveGoTo goal, double expires)

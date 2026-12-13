@@ -106,7 +106,8 @@ internal sealed partial class Decontamination
         public override bool AllowAutomaticItemUnequipping => false;
         public override bool KeepDivingGearOn => true;
         protected override bool AllowInAnySub => true;
-        protected override float GetPriority() => Priority = !CanContinue ? 0f : Shower ? 1.9f : 1.8f;
+        protected override float GetPriority() => Priority = !CanContinue ? 0f :
+            ResponseObjectives.Priority(character, objectiveManager, Shower ? 1.9f : 1.8f);
         protected override bool CheckObjectiveState() => false;
 
         public override void OnDeselected()

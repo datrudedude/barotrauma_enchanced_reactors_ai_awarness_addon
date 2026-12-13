@@ -152,6 +152,87 @@ internal sealed partial class OutpostScenarios
         needed = false;
         Tick();
         Check(attempts == 1 && personal.Count == 0, "Obsolete response started or remained queued.");
+
+        var running = Offer(30, new[] { a }, _ => 1);
+        bool reachable = true;
+        var rejected = Offer(20, new[] { a }, _ => reachable ? 1 : null);
+        var ready = Offer(10, new[] { a }, _ => 1);
+        Tick();
+        Check(Queue(a).SequenceEqual(new[] { running, rejected, ready }), "Missing fallback sequence.");
+        reachable = false;
+        obsolete.Add(running);
+        Call("End", a, owners[a]);
+        Call("Schedule");
+        Check(starts.Last() == (a, ready) && Queue(a).Single() == ready,
+            "A failed activation left a ready successor waiting for another pass.");
+    }
+
+    private void RoutineWorkRetreat(bool repair)
+    {
+        var hull = GetSubmarineRoom();
+        var worker = SpawnCharacter("engineer", -25, compartment: hull);
+        var manager = ((HumanAIController)worker.AIController).ObjectiveManager;
+        var carrier = SpawnCharacter("assistant", 0, player: true, compartment: hull);
+        var target = SpawnItem((repair ? "junctionbox" : "wrench").ToIdentifier(), 80, hull);
+        if (repair) { target.Condition = 15; }
+        var rod = SpawnItem(SpentRodId, 0, hull);
+        Check(carrier.Inventory.TryPutItem(rod, carrier, Hands), "Could not carry the rod.");
+        AIObjective routine = repair ? new AIObjectiveRepairItem(worker, target, manager) :
+            new AIObjectiveCleanupItem(target, worker, manager);
+        manager.AddObjective(routine);
+        manager.SortObjectives();
+        Check(manager.CurrentObjective == routine && routine.Priority > 2,
+            $"Expected competing autonomous work, got {manager.CurrentObjective} with routine priority {routine.Priority}.");
+        rod.AddTag(Active);
+        RunPluginUpdate();
+        Check(IsAvoidingThreat(manager.CurrentObjective, "SubmarineRod") && !routine.Abandon,
+            "Autonomous work did not yield to the rod warning.");
+    }
+
+    private void BackgroundRetreat(bool rod)
+    {
+        var hull = GetSubmarineRoom();
+        var worker = SpawnCharacter("assistant", -25, compartment: hull);
+        var ai = (HumanAIController)worker.AIController;
+        var manager = ai.ObjectiveManager;
+        var routine = new AIObjectiveGoTo(worker, worker, manager, repeat: true)
+        {
+            OverridePriority = rod ? AIObjectiveManager.HighestOrderPriority : 10
+        };
+        manager.AddObjective(routine);
+        manager.SortObjectives();
+        Check(manager.CurrentObjective == routine, "Background objective never selected.");
+        var carrier = SpawnCharacter("assistant", 0, player: true, compartment: hull);
+        string mode = rod ? "SubmarineRod" : "Geiger";
+        var path = new SteeringPath();
+        path.AddNode(WayPoint.WayPointList.First(p => p.CurrentHull == hull));
+        ai.PathSteering.SetPath(path.Nodes.Last().SimPosition, path);
+        if (rod)
+        {
+            var item = SpawnItem(SpentRodId, 0, hull);
+            Check(carrier.Inventory.TryPutItem(item, carrier, Hands), "Rod pickup failed.");
+            item.AddTag(Active);
+            Until(() => RodAvoidance(worker) != null, 2, "No rod goal.");
+        }
+        else
+        {
+            var source = SpawnCharacter("assistant", 55, player: true, compartment: hull);
+            CarryCounter(carrier);
+            Contaminate(source, 40);
+            Until(() => Knows(worker, source), 3, "No warning.");
+        }
+        Check(IsAvoidingThreat(manager.CurrentObjective, mode) && ai.PathSteering.CurrentPath != path,
+            "Retreat did not take control of background travel on activation.");
+        manager.SortObjectives();
+        Check(IsAvoidingThreat(manager.CurrentObjective, mode) && !routine.Abandon && manager.Objectives.Contains(routine),
+            "Background work reclaimed movement or was permanently discarded.");
+        if (rod) { return; }
+        var order = HoldPosition(worker);
+        RunPluginUpdate();
+        Check(manager.CurrentObjective == order, "Retreat prevented the forced order.");
+        manager.ClearForcedOrder();
+        RunPluginUpdate();
+        Check(IsAvoidingThreat(manager.CurrentObjective, mode), "Successful refuge search delayed retreat after the order.");
     }
 
     private void RodSequence()
@@ -172,8 +253,13 @@ internal sealed partial class OutpostScenarios
         Check(entries.Count(a => (bool)Field(a, "Running")!) == 1 &&
             entries.Select(a => Property(Property(Field(a, "Provider"), "Key"), "Target")).Distinct().Count() == 2,
             "Two active objectives or a duplicate rod assignment.");
+        var manager = ((HumanAIController)worker.AIController).ObjectiveManager;
         Until(() => first.ParentInventory?.Owner == crate && next.ParentInventory?.Owner == crate,
-            35, "The same worker did not finish both deliveries.");
+            35, "The same worker did not finish both deliveries.", () =>
+            {
+                Check(manager.CurrentObjective != null && manager.CurrentObjective == CleanupObjective(worker),
+                    "A background objective ran between queued deliveries.");
+            });
     }
 
     private static void ReportFire(Character worker, Hull hull)

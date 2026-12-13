@@ -357,8 +357,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
         }
         tasks.Describe(npc, episode.Target, shower ? "Prepare shower" : "Prepare sprayer");
         if (ResponseTrace.Enabled) { ResponseTrace.Write(() => $"assign npc={npc.ID} patient={job.Target.ID} tank={job.Tank?.ID}"); }
-        manager.AddObjective(job);
-        manager.SortObjectives();
+        ResponseObjectives.Activate(npc, job);
         return true;
     }
 

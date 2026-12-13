@@ -130,7 +130,11 @@ internal sealed partial class ResponseTasks
 
     private void ForgetRunning(Character worker, string reason)
     {
-        if (!sequences.TryGetValue(worker, out var queue) || queue.Count == 0 || !queue[0].Running) { return; }
+        if (!sequences.TryGetValue(worker, out var queue) || queue.Count == 0 || !queue[0].Running)
+        {
+            if (personal.Keys.Any(key => key.Worker == worker)) { reconsider = true; }
+            return;
+        }
         var old = queue[0];
         queue.RemoveAt(0);
         TraceQueue(old, reason);
@@ -318,16 +322,25 @@ internal sealed partial class ResponseTasks
         }
         foreach (var (worker, queue) in sequences.ToArray())
         {
-            if (queue.Count == 0 || cancelling.ContainsKey(worker)) { continue; }
+            if (!cancelling.ContainsKey(worker)) { ActivateHead(worker, queue); }
+        }
+        ActivatePersonal();
+    }
+
+    private void ActivateHead(Character worker, List<TaskAssignment> queue)
+    {
+        // Only advance past rejected heads. Bidding and displacement stay in the single scheduling pass.
+        while (queue.Count > 0)
+        {
             var head = queue[0];
             var task = head.Provider;
             if (sequences.Values.Count(q => q.Any(a => a.Provider.Key == task.Key)) < task.RequiredExecutors)
             {
                 if (head.Running) { Remove(head, "below minimum crew"); }
                 head.Prepared = false;
-                continue;
+                return;
             }
-            if (head.Running) { continue; }
+            if (head.Running) { return; }
             TaskPlan? fresh = head.Plan;
             if (!head.Prepared)
             {
@@ -344,7 +357,7 @@ internal sealed partial class ResponseTasks
             if (!started) { Remove(head, "activation failed"); continue; }
             head.Running = true;
             TraceQueue(head, "activated");
+            return;
         }
-        ActivatePersonal();
     }
 }

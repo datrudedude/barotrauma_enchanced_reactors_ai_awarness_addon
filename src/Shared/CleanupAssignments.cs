@@ -225,8 +225,7 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
         }
         active.Add(job.Responder, objective);
         tasks.Describe(job.Responder, job.Rod, "Prepare cleanup");
-        ai.ObjectiveManager.AddObjective(objective);
-        ai.ObjectiveManager.SortObjectives();
+        ResponseObjectives.Activate(job.Responder, objective);
     }
 
     internal void FinishDispatch()

@@ -43,6 +43,7 @@ internal sealed partial class DebugTelemetry
             contamination = RadiationSources.Contamination(c),
             objective = goal?.GetType().Name, priority = goal?.Priority, subObjective = goal?.CurrentSubObjective?.GetType().Name,
             order = manager?.CurrentOrder?.GetType().Name, forced = manager?.ForcedOrder?.GetType().Name,
+            manager?.WaitTimer, ai?.SortTimer,
             path?.CurrentIndex, path?.Unreachable, nodes = path?.Nodes.Select(p => p.ID).ToArray(),
             waypoints = full ? path?.Nodes.Select(p => new { p.ID, room = p.CurrentHull?.ID,
                 x = p.WorldPosition.X, y = p.WorldPosition.Y, ladder = p.Ladders != null,

@@ -514,9 +514,18 @@ internal sealed partial class OutpostScenarios
         SuspendNativeEvacuation(primary);
         SuspendNativeEvacuation(backup);
         var crate = SpawnItem(CrateId, edge - 30, compartment);
+        // Idle movement between detection and bidding can make the backup's trip cheaper.
+        void PositionCandidates()
+        {
+            if (onOutpost || CleanupObjective(primary) != null || CleanupObjective(backup) != null) { return; }
+            primary.TeleportTo(primaryStart);
+            backup.TeleportTo(RoomCenter(compartment) - new Vector2(edge, 0));
+        }
+        PositionCandidates();
         var rod = SpawnItem(SpentRodId, edge, compartment);
         rod.AddTag(Active);
-        Until(() => ReferenceEquals(Assigned(), primary), 2, "The assistant with lower subjective threat did not get the initial cleanup assignment.");
+        Until(() => ReferenceEquals(Assigned(), primary), 2,
+            "The assistant with lower subjective threat did not get the initial cleanup assignment.", PositionCandidates);
         Until(() =>
         {
             primary.TeleportTo(primaryStart);
