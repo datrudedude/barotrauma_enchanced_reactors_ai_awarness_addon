@@ -177,6 +177,30 @@ internal sealed partial class DebugTelemetry
             threatId, planId, data }));
     }
 
+    internal void CorpseTransition(ThreatKey key, Character body, string state) =>
+        Record("threat.corpse", null, body, new { state, room = body.CurrentHull?.ID }, threatId: ThreatId(key));
+
+    internal void RecordGeiger(Item counter, Character carrier, RadiationLevel level, string reason, double? age,
+        int checks = 0, ThreatKey[]? matches = null, Entity? nearest = null, float distanceSquared = 0, float range = 0)
+    {
+        matches ??= Array.Empty<ThreatKey>();
+        var ids = matches.Select(ThreatId).ToArray();
+        Record("geiger.match", carrier, matches.FirstOrDefault().Entity, new
+        {
+            counter = counter.ID, level = level.ToString(), reason, checks, matchCount = matches.Length,
+            sources = matches.Select(key => key.Entity?.ID).ToArray(), threatIds = ids,
+            nearest = nearest?.ID, distance = nearest == null ? (float?)null : MathF.Sqrt(distanceSquared),
+            range = nearest == null ? (float?)null : range,
+            pulse = Diagnostics.Level == LogLevel.Diagnostic ? new
+            {
+                estimatedStart = Now - start - age, duration = 0.6, carrier.WorldPosition.X, carrier.WorldPosition.Y,
+                positions = matches.Select(key => new { id = key.Entity?.ID, x = key.Entity?.WorldPosition.X,
+                    y = key.Entity?.WorldPosition.Y }).ToArray()
+            } : null
+        }, confidence: reason == "RememberedEmitter" ? "Inferred" : "Calculated",
+            threatId: ids.Length == 1 ? ids[0] : null);
+    }
+
     private int ThreatId(ThreatKey key)
     {
         if (!threats.TryGetValue(key, out int id)) { threats[key] = id = ++ids; }

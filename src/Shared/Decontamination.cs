@@ -16,6 +16,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
     internal static readonly Identifier TankId = "deconsoltank".ToIdentifier();
     private static readonly Identifier Deconsol = "deconsol".ToIdentifier();
     private const float SprayApproachFraction = 0.45f;
+    private readonly IndirectRadiationResponse radiation = radiation;
     private readonly ProtectionGear protection = protection;
     private readonly CleanupAssignments cleanup = cleanup;
     private readonly RadiationRoutePlanner planner = planner;
@@ -143,8 +144,9 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
     private static bool IsPatient(Character target) => !target.Removed && target.IsHuman &&
         (target.IsPlayer || target.IsDead || IsNpc(target));
 
-    private static bool NeedsTreatment(Character target) => !target.Removed &&
-        (RadiationSources.Contamination(target) > 0 || target.IsDead && RadiationSources.CorpseEmitters(target).Any());
+    private bool NeedsTreatment(Character target) => !target.Removed &&
+        (RadiationSources.Contamination(target) > 0 || target.IsDead &&
+            (RadiationSources.CorpseEmitters(target).Any() || radiation.AwaitingCorpseEmitter(target)));
 
     private static bool IsFriendly(Character worker, Character target) =>
         IsPatient(target) && worker.AIController is HumanAIController workerAi && workerAi.IsFriendly(target) &&
@@ -351,7 +353,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
         if (ResponseTrace.Enabled) { ResponseTrace.Write(() => $"stop npc={job.Worker.ID} room={job.Worker.CurrentHull?.ID} retry={retry} abandoned={job.Abandon} complete={job.IsCompleted}"); }
         tasks.Reason(job.Worker, job.IsCompleted ? "completed" : job.NoSprayPosition ? "No reachable spray position" :
             job.RouteRejected ? "route rejected" :
-            retry ? "abandoned, device cooldown" : "treatment conditions invalid");
+            job.FailureReason ?? (retry ? "abandoned, device cooldown" : "treatment conditions invalid"));
         // Give consecutive patients a chance to reuse the equipment before the end-of-update drop.
         if (job.IsCompleted) { nextSearch = 0; }
         tasks.End(job.Worker, job);
