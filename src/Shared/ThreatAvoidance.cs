@@ -13,6 +13,7 @@ internal sealed class ThreatAvoidance(ResponseTasks assignments)
     private readonly Dictionary<Character, Task> tasks = new();
     private readonly Dictionary<(Character Npc, Hull Refuge), double> retries = new();
     private double nextProgressCheck;
+    internal RadiationRoutePlanner Planner { private get; set; } = null!;
     internal Func<Character, bool>? NeedsTreatment { get; set; }
     internal Func<Character, Hull, bool>? IsKnownDanger { get; set; }
     internal Func<Character, Hull, bool>? IsPendingDanger { get; set; }
@@ -28,7 +29,8 @@ internal sealed class ThreatAvoidance(ResponseTasks assignments)
         tasks.Where(pair => pair.Value.Mode == mode).Select(pair => pair.Key);
 
     internal void Move(Character npc, Hull refuge, Hull? sourceRoom, AvoidanceMode mode, double until = double.PositiveInfinity,
-        WayPoint? anchor = null, Func<WayPoint, bool>? allowNode = null, bool hold = false, Action? onStarted = null)
+        WayPoint? anchor = null, Func<WayPoint, bool>? allowNode = null, bool hold = false, Action? onStarted = null,
+        RadiationRoutePlanner.RefugePlan? plan = null)
     {
         if (tasks.TryGetValue(npc, out var previous))
         {
@@ -36,6 +38,11 @@ internal sealed class ThreatAvoidance(ResponseTasks assignments)
             if (previous.Mode == mode && previous.Refuge == refuge && previous.Anchor == anchor && previous.Hold == hold &&
                 !previous.Goal.Abandon && !previous.Goal.IsCompleted)
             {
+                if (plan != null)
+                {
+                    previous.Goal.Plan = plan;
+                    previous.Goal.ReviewAt = Timing.TotalTimeUnpaused + 2;
+                }
                 tasks[npc] = previous with { SourceRoom = sourceRoom, Until = until };
                 return;
             }
@@ -49,17 +56,21 @@ internal sealed class ThreatAvoidance(ResponseTasks assignments)
             (mode == AvoidanceMode.ContaminatedWait ? NeedsTreatment?.Invoke(npc) == true :
                 sourceRoom is { Removed: false } && (IsKnownDanger?.Invoke(npc, sourceRoom) == true ||
                 IsPendingDanger?.Invoke(npc, sourceRoom) == true) &&
-                (mode is AvoidanceMode.GeigerIdle or AvoidanceMode.OutpostRod || npc.CurrentHull == sourceRoom));
+                (mode is AvoidanceMode.GeigerIdle or AvoidanceMode.OutpostRod || npc.CurrentHull == (plan?.Start ?? sourceRoom)));
 
         bool Start()
         {
             if (HasEmergencyWork(npc) || refuge.Removed || retries.ContainsKey((npc, refuge)) ||
                 npc.AIController is not HumanAIController ai || anchor?.Removed == true ||
                 mode != AvoidanceMode.ContaminatedWait && (!IsSafeFor(npc, refuge) ||
-                    IsKnownDanger?.Invoke(npc, refuge) == true || npc.CurrentHull is not { } current ||
-                    current != refuge && !HasRoute(npc, ai, current, refuge))) { return false; }
+                    (plan != null ? npc.CurrentHull != plan.Start || Planner.KnowledgeChanged(npc, plan) :
+                        IsKnownDanger?.Invoke(npc, refuge) == true || npc.CurrentHull is not { } current ||
+                        current != refuge && !HasRoute(npc, ai, current, refuge)))) { return false; }
             var manager = ai.ObjectiveManager;
-            var goal = new ThreatAvoidanceMovement(refuge, npc, manager, mode, anchor, allowNode, hold);
+            var goal = new ThreatAvoidanceMovement(refuge, npc, manager, mode, anchor, allowNode, hold,
+                room => plan != null && room == refuge ||
+                    IsKnownDanger?.Invoke(npc, room) != true && IsPendingDanger?.Invoke(npc, room) != true)
+                { Plan = plan };
             if (!assignments.TryStart(npc, kind, goal, () => Stop(npc, mode, pause: true),
                 () => !goal.Abandon && !goal.IsCompleted && !refuge.Removed &&
                     ResponseEligibility.CanWork(npc) && (mode == AvoidanceMode.ContaminatedWait || IsSafeFor(npc, refuge))))
@@ -69,6 +80,17 @@ internal sealed class ThreatAvoidance(ResponseTasks assignments)
             assignments.Describe(npc, refuge, mode.ToString());
             tasks[npc] = new(mode, refuge, sourceRoom, goal, until, new MovementProgress(), anchor, hold);
             ResponseObjectives.Activate(npc, goal);
+            if (plan != null && Diagnostics.Enabled)
+            {
+                try
+                {
+                    DebugTelemetry.Current?.Record("refuge.selected", npc, refuge, new
+                    {
+                        start = plan.Start.ID, hold, plan.Level, plan.Route.Cost, plan.Route.Exposure, RouteProfile.Refuge.Limit
+                    });
+                }
+                catch (Exception error) { Diagnostics.Fault(error); }
+            }
             onStarted?.Invoke();
             return true;
         }
@@ -121,8 +143,9 @@ internal sealed class ThreatAvoidance(ResponseTasks assignments)
         }
         foreach (var (npc, task) in tasks.ToArray())
         {
-            if (task.Mode == AvoidanceMode.ContaminatedWait || task.Hold || task.HasArrived(npc) ||
-                npc.Removed || npc.IsIncapacitated || npc.AIController is not HumanAIController ai) { continue; }
+            if (npc.Removed || npc.IsIncapacitated || npc.AIController is not HumanAIController ai) { continue; }
+            if (task.Goal.ExitingLadder || task.Mode == AvoidanceMode.ContaminatedWait || task.Hold ||
+                task.HasArrived(npc)) { continue; }
             if (!task.Goal.Abandon && !task.Progress.IsStalled(npc, (ISpatialEntity?)task.Anchor ?? task.Refuge,
                 ai.ObjectiveManager.CurrentObjective == task.Goal, now)) { continue; }
             retries[(npc, task.Refuge)] = now + 12;
@@ -159,22 +182,31 @@ internal sealed class ThreatAvoidance(ResponseTasks assignments)
 
     internal static bool IsGroundWaypoint(WayPoint point) => point.Ladders == null && point.Stairs == null;
 
-    internal Hull? FindRefuge(Character npc, Hull room, Func<Hull, bool> exposed,
-        bool ignoreClosedGaps = false, Func<Hull, float>? clearance = null)
+    internal bool ValidRefuge(Character npc, Task task) =>
+        task.Goal is { Abandon: false, IsCompleted: false, Plan: { } plan } &&
+        IsSafeFor(npc, task.Refuge) && (!task.Hold || npc.CurrentHull == task.Refuge &&
+            Timing.TotalTimeUnpaused < task.Goal.ReviewAt) &&
+        !Planner.KnowledgeChanged(npc, plan) &&
+        (task.Refuge == npc.CurrentHull || IsPendingDanger?.Invoke(npc, task.Refuge) != true) &&
+        (task.HasArrived(npc) || task.Goal.ExitingLadder || plan.Route.Path is not { } path ||
+            !path.Unreachable && path.Nodes.Skip(path.CurrentIndex).Select(p => p.Removed ? null : p.CurrentHull)
+                .Distinct().All(room => room != null && (room == npc.CurrentHull || IsSafeFor(npc, room))));
+
+    internal RadiationRoutePlanner.RefugePlan? FindRefuge(Character npc, Hull room, bool ignoreClosedGaps = false)
     {
         var ai = (HumanAIController)npc.AIController;
-        return room.GetConnectedHulls(includingThis: false, ignoreClosedGaps: ignoreClosedGaps)
-            .Where(hull => hull.Submarine == room.Submarine && IsSafeFor(npc, hull) &&
-                !ai.UnreachableHulls.Contains(hull) && !exposed(hull) && IsKnownDanger?.Invoke(npc, hull) != true &&
-                IsPendingDanger?.Invoke(npc, hull) != true && !retries.ContainsKey((npc, hull)))
-            .OrderBy(hull => clearance == null ? 0 : Math.Min(1, clearance(hull)) * -1)
-            .ThenBy(hull => Vector2.DistanceSquared(npc.WorldPosition, hull.WorldPosition))
-            .FirstOrDefault(hull =>
-            {
-                if (HasRoute(npc, ai, room, hull)) { return true; }
-                retries[(npc, hull)] = Timing.TotalTimeUnpaused + 4;
-                return false;
-            });
+        var safe = new Dictionary<Hull, bool>();
+        bool CanEnter(Hull hull)
+        {
+            if (hull == room) { return true; }
+            if (safe.TryGetValue(hull, out bool allowed)) { return allowed; }
+            return safe[hull] = hull.Submarine == room.Submarine && IsSafeFor(npc, hull);
+        }
+        var candidates = room.GetConnectedHulls(includingThis: true, ignoreClosedGaps: ignoreClosedGaps)
+            .Where(hull => hull == room ? IsSafeFor(npc, room) :
+                CanEnter(hull) && !ai.UnreachableHulls.Contains(hull) &&
+                IsPendingDanger?.Invoke(npc, hull) != true && !retries.ContainsKey((npc, hull)));
+        return Planner.ChooseRefuge(npc, room, candidates, CanEnter);
     }
 
     private static bool HasRoute(Character npc, HumanAIController ai, Hull from, Hull to) =>
@@ -201,27 +233,33 @@ internal sealed class ThreatAvoidance(ResponseTasks assignments)
                  manager.CurrentObjective == goal && (npc.CurrentHull == null || !IsSafe(npc.CurrentHull)))));
     }
 
-    internal sealed record Task(AvoidanceMode Mode, Hull Refuge, Hull? SourceRoom, AIObjective Goal, double Until,
+    internal sealed record Task(AvoidanceMode Mode, Hull Refuge, Hull? SourceRoom, ThreatAvoidanceMovement Goal, double Until,
         MovementProgress Progress, WayPoint? Anchor, bool Hold)
     {
-        internal bool HasArrived(Character npc) => npc.CurrentHull == Refuge && (Anchor == null ||
-            !npc.IsClimbing && Vector2.DistanceSquared(npc.WorldPosition, Anchor.WorldPosition) < 70 * 70);
+        internal bool HasArrived(Character npc) => npc.CurrentHull == Refuge && !npc.IsClimbing &&
+            !Goal.ExitingLadder && (Anchor == null || Vector2.DistanceSquared(npc.WorldPosition, Anchor.WorldPosition) < 70 * 70);
     }
 }
 
 // Keep a single avoidance objective per NPC and leave vanilla GoTo orders intact.
-internal sealed class ThreatAvoidanceMovement : AIObjectiveGoTo
+internal sealed partial class ThreatAvoidanceMovement : AIObjectiveGoTo
 {
     internal AvoidanceMode Mode { get; }
+    internal RadiationRoutePlanner.RefugePlan? Plan { get; set; }
+    internal double ReviewAt { get; set; } = Timing.TotalTimeUnpaused + 2;
 
     internal ThreatAvoidanceMovement(Hull refuge, Character npc, AIObjectiveManager manager, AvoidanceMode mode,
-        WayPoint? anchor, Func<WayPoint, bool>? allowNode, bool hold)
-        : base(mode == AvoidanceMode.ContaminatedWait || hold && anchor == null ? npc : (ISpatialEntity?)anchor ?? refuge,
+        WayPoint? anchor, Func<WayPoint, bool>? allowNode, bool hold, Func<Hull, bool> safeRoom)
+        : base((mode == AvoidanceMode.ContaminatedWait || hold) && anchor == null ? npc : (ISpatialEntity?)anchor ?? refuge,
             npc, manager, repeat: true, getDivingGearIfNeeded: false)
     {
         Mode = mode;
+        destination = refuge;
+        allowed = allowNode;
+        radiationSafe = safeRoom;
         AllowGoingOutside = false;
         SpeakIfFails = false;
+        IsWaitOrder = hold;
         if (allowNode != null) { ExtraNodeFilter = node => allowNode(node.Waypoint); }
         if (anchor != null) { endNodeFilter = node => node.Waypoint == anchor; }
         switch (mode)

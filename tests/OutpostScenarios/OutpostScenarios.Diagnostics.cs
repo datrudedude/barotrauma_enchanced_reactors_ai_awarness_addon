@@ -86,13 +86,106 @@ internal sealed partial class OutpostScenarios
             var fireAttempts = new Dictionary<int, HashSet<int>>();
             int id = 0;
             var codes = new HashSet<string>();
+            var symptomSources = new HashSet<int>();
+            var patients = new HashSet<int>();
+            var treatments = new HashSet<int>();
+            bool linkedTreatment = false;
+            bool observedSymptoms = false, delayedPatient = false;
+            bool excludedStart = false, rejectedRefuge = false, heldTongs = false, highBackground = false;
+            var landings = new HashSet<string>();
             while (lines.ReadLine() is { } line)
             {
                 using var doc = JsonDocument.Parse(line);
                 var e = doc.RootElement;
                 string code = e.GetProperty("code").GetString()!;
                 codes.Add(code);
+                if (code == "refuge.selected")
+                {
+                    var selected = e.GetProperty("data");
+                    double dose = selected.GetProperty("exposure").GetDouble();
+                    Check(dose <= selected.GetProperty("limit").GetDouble(), "Over-budget retreat.");
+                    if (selected.GetProperty("hold").GetBoolean())
+                    {
+                        Check(dose == 0 && selected.GetProperty("cost").GetDouble() == 0, "Nonzero stationary route.");
+                    }
+                }
+                if (code == "risk.segment" && e.GetProperty("data") is var segment &&
+                    segment.GetProperty("excluded").GetBoolean() && segment.GetProperty("excludedDose").GetDouble() > 0)
+                {
+                    Check(segment.GetProperty("contribution").GetDouble() == 0, "Starting dose counted.");
+                    excludedStart = true;
+                }
+                if (code == "refuge.candidate")
+                {
+                    rejectedRefuge |= e.GetProperty("data").GetProperty("reason").GetString() == "over limit";
+                }
+                if (code == "treatment.environment")
+                {
+                    var gate = e.GetProperty("data");
+                    heldTongs |= gate.GetProperty("tongs").GetBoolean() &&
+                        gate.GetProperty("reason").GetString() == "patient carrying exposed rod";
+                    highBackground |= gate.GetProperty("environment").GetString() == "High" &&
+                        gate.GetProperty("reason").GetString() == "patient compartment above Medium";
+                }
+                if (code == "avoidance.landing")
+                {
+                    var landing = e.GetProperty("data");
+                    string reason = landing.GetProperty("reason").GetString()!;
+                    landings.Add(reason);
+                    if (reason == "grounded")
+                    {
+                        Check(!landing.GetProperty("isClimbing").GetBoolean() && landing.GetProperty("onGround").GetBoolean(),
+                            "Reported arrival on a ladder or above the floor.");
+                    }
+                }
                 bool diagnostic = level.Equals("Diagnostic", StringComparison.OrdinalIgnoreCase);
+                if (code is "exposure.symptoms" or "exposure.contamination")
+                {
+                    Check(e.GetProperty("threatId").GetInt32() > 0 &&
+                        e.GetProperty("confidence").GetString() == "Inferred", "Missing exposure identity or provenance.");
+                    int threat = e.GetProperty("threatId").GetInt32();
+                    if (code == "exposure.symptoms")
+                    {
+                        symptomSources.Add(threat);
+                        observedSymptoms |= e.GetProperty("data").GetProperty("patientId").GetInt32() !=
+                            e.GetProperty("npcId").GetInt32();
+                    }
+                    else if (e.GetProperty("data").GetProperty("causeThreatId").ValueKind == JsonValueKind.Number &&
+                        symptomSources.Contains(e.GetProperty("data").GetProperty("causeThreatId").GetInt32()))
+                    {
+                        patients.Add(threat);
+                    }
+                    if (code == "exposure.contamination" && e.GetProperty("data").GetProperty("delayed").GetBoolean())
+                    {
+                        delayedPatient |= e.GetProperty("npcId").GetInt32() != e.GetProperty("targetId").GetInt32() &&
+                            e.GetProperty("data").GetProperty("room").ValueKind == JsonValueKind.Number;
+                    }
+                }
+                if (code == "task.created" && e.GetProperty("data").GetProperty("kind").GetString() == "Treatment" &&
+                    e.GetProperty("threatId").ValueKind == JsonValueKind.Number && patients.Contains(e.GetProperty("threatId").GetInt32()))
+                {
+                    treatments.Add(e.GetProperty("taskId").GetInt32());
+                }
+                if (code == "attempt.started" && treatments.Contains(e.GetProperty("taskId").GetInt32()))
+                {
+                    linkedTreatment = true;
+                }
+                if (code == "exposure.contact")
+                {
+                    var contact = e.GetProperty("data");
+                    Check(!level.Equals("Basic", StringComparison.OrdinalIgnoreCase) &&
+                        (contact.GetProperty("outcome").GetString() != "qualified" ||
+                        contact.GetProperty("seconds").GetDouble() >= 3 &&
+                        contact.GetProperty("level").GetString() is "Medium" or "High" or "Extreme"),
+                        "Invalid exposure qualification.");
+                }
+                if (code == "exposure.window")
+                {
+                    var window = e.GetProperty("data");
+                    Check(!level.Equals("Basic", StringComparison.OrdinalIgnoreCase) &&
+                        window.GetProperty("growth").GetDouble() > 10 && window.GetProperty("seconds").GetDouble() <= 20,
+                        "The report does not explain a qualifying dose.");
+                }
                 if (code is "pickup.travel" or "pickup.route" or "pickup.reach" or "route.excluded")
                 {
                     Check(!level.Equals("Basic", StringComparison.OrdinalIgnoreCase), "Detailed pickup leaked into Basic.");
@@ -172,6 +265,33 @@ internal sealed partial class OutpostScenarios
                 if (code == "repeat") { Check(e.GetProperty("data").GetProperty("previousEvent").GetInt32() == id, "Broken repeat."); }
                 Check(e.GetProperty("eventId").GetInt32() == ++id && readable.ReadLine()!.Contains($"#{id} {code} ") &&
                     e.GetProperty("roundId").GetString() == meta.RootElement.GetProperty("roundId").GetString(), "Broken event sequence.");
+            }
+            if (!level.Equals("Basic", StringComparison.OrdinalIgnoreCase))
+            {
+                string? filter = Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER");
+                if (filter == "refuge planning") { Check(excludedStart && rejectedRefuge, "Missing retreat budget evidence."); }
+                if (filter == "decontamination") { Check(heldTongs && highBackground, "Missing treatment blockers."); }
+            }
+            if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") == "ladder refuge")
+            {
+                Check(landings.IsSupersetOf(new[] { "local", "adjacent", "descend", "grounded" }),
+                    "Missing landing choices or confirmed arrival in the report.");
+            }
+            if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") == "player exposure")
+            {
+                Check(observedSymptoms && delayedPatient && linkedTreatment,
+                    "Missing player symptoms, last-known patient location or treatment linkage.");
+            }
+            if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") == "personal exposure")
+            {
+                Check(codes.Contains("exposure.symptoms") && codes.Contains("exposure.contamination") &&
+                    codes.Contains("queue.change") && linkedTreatment, "Missing link from symptoms to a treatment attempt.");
+                if (!level.Equals("Basic", StringComparison.OrdinalIgnoreCase))
+                {
+                    Check(codes.Contains("exposure.window") && codes.Contains("exposure.match") &&
+                        codes.Contains("exposure.contact"), "Missing dose evidence.");
+                }
+                Check(codes.Contains("speech.allowed") && codes.Contains("speech.dropped"), "Missing speech quota outcomes.");
             }
             if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") == "task planning")
             {

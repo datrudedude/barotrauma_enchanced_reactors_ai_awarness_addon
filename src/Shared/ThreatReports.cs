@@ -84,6 +84,7 @@ internal sealed class ThreatReports
         bool point = report.Observation is ThreatResolved { LocationOnly: true } ||
             entity == null || RadiationSources.IsAreaEmitter(entity);
         string line = clear ? (point ? "clear.location" : "clear.source") : (point ? "warning.location" : "warning.source");
+        if (!NpcSpeechLimiter.Allow(report.Speaker, line)) { return; }
         string source = entity switch { Character npc => npc.DisplayName, Item item => item.Name, _ => "" };
         report.Speaker.Speak(TextManager.Get("enhancedreactorai.radiation." + line).Value
             .Replace("[source]", source).Replace("[room]", place.Room.DisplayName.Value), channel);

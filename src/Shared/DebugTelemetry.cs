@@ -173,9 +173,22 @@ internal sealed partial class DebugTelemetry
         _ => $"#{entity.ID}"
     };
 
-    internal void Learn(Character npc, ThreatKey key, string method)
+    internal void Learn(Character npc, ThreatKey key, ObservationMethod origin, ThreatReported? report = null)
     {
-        if (Learned.TryGetValue((npc, key), out var last) && last.At == Now && last.Method is "Geiger" or "sighting") { return; }
+        if (Learned.TryGetValue((npc, key), out var last) && last.At == Now &&
+            last.Method is "Geiger" or "sighting" or "symptoms" or "known exposure" or
+                "player symptoms" or "player exposure") { return; }
+        string method = origin switch
+        {
+            ObservationMethod.Visual => "sighting",
+            ObservationMethod.Symptoms => "symptoms",
+            ObservationMethod.KnownExposure => "known exposure",
+            ObservationMethod.PlayerSymptoms => "player symptoms",
+            ObservationMethod.PlayerExposure => "player exposure",
+            ObservationMethod.Report when report != null =>
+                $"{(report.Radio ? "radio report" : "report")} from #{report.Speaker.ID}",
+            _ => origin.ToString()
+        };
         if (Diagnostics.Detailed) { Record("knowledge.learn", npc, key.Entity, new { method, threatId = ThreatId(key) }, true); }
         Learned[(npc, key)] = (method, Now);
     }

@@ -44,10 +44,17 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
         {
             var task = avoidance.Get(npc, AvoidanceMode.SubmarineRod)!;
             if (!CanRespond(npc) || task.Goal.Abandon || task.Goal.IsCompleted || npc.IsEscorted && task.HasArrived(npc) ||
-                task.SourceRoom is not { } source || !HasRod(source, npc) || npc.CurrentHull?.Submarine != source.Submarine ||
-                HasRod(task.Refuge, npc) || !ThreatAvoidance.IsSafeFor(npc, task.Refuge) || avoidance.IsKnownDanger?.Invoke(npc, task.Refuge) == true)
+                task.SourceRoom is not { } source || !HasRod(source, npc) || npc.CurrentHull?.Submarine != source.Submarine)
             {
                 avoidance.Stop(npc, AvoidanceMode.SubmarineRod);
+            }
+            else if (!avoidance.ValidRefuge(npc, task) && npc.CurrentHull is { } current)
+            {
+                if (avoidance.FindRefuge(npc, current, npc.IsEscorted) is { } updated)
+                {
+                    avoidance.Move(npc, updated.Destination, source, task.Mode, hold: updated.Destination == current, plan: updated);
+                }
+                else { avoidance.Stop(npc, task.Mode); }
             }
         }
         foreach (Character npc in Character.CharacterList)
@@ -55,11 +62,9 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
             if (npc.CurrentHull is not { Submarine: { } sub } room || !IsPlayerSubmarine(sub) || !CanRespond(npc) ||
                 !HasRod(room, npc) || ThreatAvoidance.HasEmergencyWork(npc) ||
                 ResponseTasks.HasPlayerOrder(npc) || npc.AIController is not HumanAIController) { continue; }
-            if (avoidance.Get(npc, AvoidanceMode.SubmarineRod)?.SourceRoom == room) { continue; }
+            if (avoidance.Get(npc, AvoidanceMode.SubmarineRod) != null) { continue; }
 
-            var refuge = avoidance.FindRefuge(npc, room, hull => HasRod(hull, npc) ||
-                radiation.KnownRods(npc).Any(rod => radiation.RodCrossing(npc, rod, hull)),
-                ignoreClosedGaps: npc.IsEscorted);
+            var refuge = avoidance.FindRefuge(npc, room, ignoreClosedGaps: npc.IsEscorted);
             if (refuge == null)
             {
                 if (Diagnostics.Enabled)
@@ -72,7 +77,8 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
                 }
                 continue;
             }
-            avoidance.Move(npc, refuge, room, AvoidanceMode.SubmarineRod);
+            avoidance.Move(npc, refuge.Destination, room, AvoidanceMode.SubmarineRod,
+                hold: refuge.Destination == room, plan: refuge);
         }
     }
 

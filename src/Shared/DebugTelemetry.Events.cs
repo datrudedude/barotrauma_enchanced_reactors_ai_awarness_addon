@@ -201,6 +201,37 @@ internal sealed partial class DebugTelemetry
             threatId: ids.Length == 1 ? ids[0] : null);
     }
 
+    internal void Symptom(Character npc, Character patient, RadiationThreat observation, RadiationAwareness.Change change)
+    {
+        int id = ThreatId(observation.Key);
+        Record("exposure.symptoms", npc, observation.Key.Entity,
+            new { patientId = patient.ID, level = observation.Level.ToString(), room = observation.Place?.Room.ID },
+            confidence: "Inferred", threatId: id);
+        if (Diagnostics.Detailed)
+        {
+            Record("exposure.window", npc, observation.Key.Entity, new
+            {
+                patientId = patient.ID, change.Strength, change.Baseline, change.Seconds, growth = change.Strength - change.Baseline,
+                change.PreviousContamination
+            }, confidence: "Calculated", threatId: id);
+        }
+        if (Diagnostics.Level == LogLevel.Diagnostic)
+        {
+            follow[npc] = Now + 3;
+            Snapshot("radiation symptoms");
+        }
+    }
+
+    internal void Exposure(Character npc, ThreatKey patient, ThreatKey cause, RadiationLevel level, string outcome,
+        ThreatPlace? place = null, bool delayed = false)
+    {
+        Record("exposure.contamination", npc, patient.Entity, new
+        {
+            outcome, level = level.ToString(), cause = cause.Entity?.ID, room = place?.Room.ID, delayed,
+            causeThreatId = threats.TryGetValue(cause, out int id) ? id : (int?)null
+        }, confidence: "Inferred", threatId: ThreatId(patient));
+    }
+
     private int ThreatId(ThreatKey key)
     {
         if (!threats.TryGetValue(key, out int id)) { threats[key] = id = ++ids; }

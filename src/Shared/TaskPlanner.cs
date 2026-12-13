@@ -96,6 +96,15 @@ internal sealed partial class ResponseTasks
     private readonly Dictionary<TaskKey, IResponseTaskProvider> offers = new();
     private readonly Dictionary<TaskKey, double> retry = new();
     private readonly HashSet<TaskKey> dirty = new();
+    private readonly HashSet<(TaskKey Task, Character Worker)> orderedCandidates = new();
+
+    internal void ReviewAfterOrder(TaskKey task, Character worker)
+    {
+        if (worker.AIController is HumanAIController ai && ai.ObjectiveManager.CurrentOrder != null)
+        {
+            orderedCandidates.Add((task, worker));
+        }
+    }
     private long nextAssignment;
     private double nextPlanning;
     private Character? evaluating;
@@ -262,6 +271,27 @@ internal sealed partial class ResponseTasks
 
     internal void Schedule()
     {
+        // A personal retreat can move an informed candidate during the normal one-second bid cooldown.
+        if (orderedCandidates.Count > 0)
+        {
+            foreach (var entry in orderedCandidates.ToArray())
+            {
+                var (key, worker) = entry;
+                if (!offers.ContainsKey(key) || worker.Removed || worker.IsDead)
+                {
+                    orderedCandidates.Remove(entry);
+                    continue;
+                }
+                if (worker.AIController is HumanAIController ai && ai.ObjectiveManager.CurrentOrder != null) { continue; }
+                orderedCandidates.Remove(entry);
+                dirty.Add(key);
+                if (Diagnostics.Detailed)
+                {
+                    try { DebugTelemetry.Current?.Record("queue.orderReleased", worker, key.Target, new { kind = key.Kind.ToString() }); }
+                    catch (Exception error) { Diagnostics.Fault(error); }
+                }
+            }
+        }
         double now = Timing.TotalTimeUnpaused;
         if (offers.Count == 0 && personal.Count == 0 && sequences.Count == 0 && cancelling.Count == 0) { return; }
         if (!reconsider && dirty.Count == 0 && now < nextPlanning) { return; }

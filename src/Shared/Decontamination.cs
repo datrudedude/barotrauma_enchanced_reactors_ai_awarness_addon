@@ -68,7 +68,9 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
             foreach (var target in radiation.KnownContamination(npc))
             {
                 bool patient = IsPatient(target);
-                bool needed = patient && NeedsTreatment(target);
+                // The entry threshold must not interrupt an active or partially completed treatment.
+                bool needed = patient && NeedsTreatment(target) &&
+                    (target.IsDead || episodes.ContainsKey(target) || RadiationSources.Contamination(target) >= RadiationSources.AlertDose);
                 if (Diagnostics.Enabled && (!needed || !episodes.ContainsKey(target)))
                 {
                     try
@@ -108,6 +110,8 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
         {
             var target = episode.Target;
             if (jobs.Values.Any(job => job.Target == target)) { continue; }
+            var key = new TaskKey(ResponseTaskKind.Treatment, target);
+            foreach (var npc in episode.Informed) { tasks.ReviewAfterOrder(key, npc); }
             if (Diagnostics.Enabled)
             {
                 try
@@ -121,6 +125,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
                 string? reason = !Knows(npc, episode) ? "no current knowledge" :
                     episode.SprayRetryAfter.GetValueOrDefault(npc) > Timing.TotalTimeUnpaused ? "No reachable spray position" :
                     AssignmentBlocker(npc) is { } blocked ? blocked :
+                    RadiationBlocker(npc, target, report: true) is { } hazard ? hazard :
                     (npc == target ? !target.IsDead && RadiationSources.Contamination(target) > 1 : IsFriendly(npc, target))
                         ? null : target.IsPlayer && npc.TeamID != target.TeamID ? "player outside crew" : "ineligible patient or faction";
                 if (Diagnostics.Enabled)
@@ -134,7 +139,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
                 return reason == null;
             })
                 .OrderBy(npc => planner.Rank(npc, target, target.CurrentHull)).ThenBy(npc => npc.ID);
-            tasks.Offer(new ResponseTask(new(ResponseTaskKind.Treatment, target),
+            tasks.Offer(new ResponseTask(key,
                 () => episode.Informed.Select(n => planner.Level(n, target)).DefaultIfEmpty().Max(),
                 () => episodes.GetValueOrDefault(target) == episode && NeedsTreatment(target),
                 () => workers, (worker, state) =>
@@ -173,6 +178,28 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
     private bool Knows(Character npc, Episode episode) =>
         episode.Informed.Contains(npc) && (episode.Partial || radiation.KnownContamination(npc).Contains(episode.Target));
 
+    private string? RadiationBlocker(Character worker, Character patient, bool report = false)
+    {
+        if (patient.Removed || patient.CurrentHull is not { } room) { return null; }
+        var held = ExposedRod.HeldBy(patient);
+        var levels = radiation.TreatmentLevels(worker, room);
+        string? reason = held != null ? "patient carrying exposed rod" :
+            levels.Environment > RadiationLevel.Medium ? "patient compartment above Medium" : null;
+        if (report && Diagnostics.Detailed)
+        {
+            try
+            {
+                DebugTelemetry.Current?.Record("treatment.environment", worker, patient, new
+                {
+                    room = room.ID, task = levels.Task.ToString(), environment = levels.Environment.ToString(),
+                    source = levels.Source?.ID, rod = held?.ID, tongs = held?.ParentInventory?.Owner is Item, reason
+                });
+            }
+            catch (System.Exception error) { Diagnostics.Fault(error); }
+        }
+        return reason;
+    }
+
     private string? AssignmentBlocker(Character npc) =>
         !IsNpc(npc) ? "not a bot" :
         !ResponseEligibility.CanWork(npc) || npc.CurrentHull == null ? "unavailable" :
@@ -182,6 +209,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
 
     private (Plan Choice, RadiationPlan Plan)? FindPlan(Character npc, Character target, bool shower, Treatment? current = null, PlanningState? state = null)
     {
+        if (RadiationBlocker(npc, target) != null) { return null; }
         if (target.CurrentHull == null || !shower && !ThreatAvoidance.IsSafeFor(npc, target.CurrentHull))
         {
             if (Diagnostics.Enabled)
@@ -322,6 +350,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
     private bool Assign(Character npc, Episode episode, Plan plan, bool shower)
     {
         var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
+        if (RadiationBlocker(npc, episode.Target) != null) { return false; }
         var job = new Treatment(this, npc, manager, episode, plan, shower);
         if (!tasks.Reserve(npc, job, plan.Device, plan.Tank, plan.Suit))
         {
@@ -365,9 +394,10 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
     {
         if (!jobs.Remove(job.Worker)) { return; }
         if (ResponseTrace.Enabled) { ResponseTrace.Write(() => $"stop npc={job.Worker.ID} room={job.Worker.CurrentHull?.ID} retry={retry} abandoned={job.Abandon} complete={job.IsCompleted}"); }
-        tasks.Reason(job.Worker, job.IsCompleted ? "completed" : job.NoSprayPosition ? "No reachable spray position" :
+        var hazard = job.IsCompleted || job.Worker.Removed ? null : RadiationBlocker(job.Worker, job.Target, report: true);
+        tasks.Reason(job.Worker, hazard ?? (job.IsCompleted ? "completed" : job.NoSprayPosition ? "No reachable spray position" :
             job.RouteRejected ? "route rejected" :
-            job.FailureReason ?? (retry ? "abandoned, device cooldown" : "treatment conditions invalid"));
+            job.FailureReason ?? (retry ? "abandoned, device cooldown" : "treatment conditions invalid")));
         // Give consecutive patients a chance to reuse the equipment before the end-of-update drop.
         if (job.IsCompleted) { nextSearch = 0; }
         tasks.End(job.Worker, job);
@@ -375,6 +405,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
         job.Release();
         job.Manager.Objectives.Remove(job);
         if (!job.Worker.Removed && !job.Worker.IsDead) { job.Manager.SortObjectives(); }
+        if (hazard != null) { return; }
         if (job.NoSprayPosition && episodes.TryGetValue(job.Target, out var episode))
         {
             episode.SprayRetryAfter[job.Worker] = Timing.TotalTimeUnpaused + 5;
@@ -408,6 +439,8 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
     private static bool Say(Character speaker, string key, Character target)
     {
         if (!speaker.CanSpeak || speaker.IsIncapacitated || speaker.SpeechImpediment >= 100) { return false; }
+        // A rate-limited line is consumed, so the next update cannot retry it.
+        if (!NpcSpeechLimiter.Allow(speaker, key)) { return true; }
         var channel = speaker.CurrentHull?.Submarine.Info.IsOutpost == false && ChatMessage.CanUseRadio(speaker)
             ? ChatMessageType.Radio : ChatMessageType.Default;
         var line = ("enhancedreactorai.decon." + key).ToIdentifier();
@@ -422,6 +455,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
         internal Dictionary<Character, double> SprayRetryAfter { get; } = new();
         internal readonly List<(Vector2 Worker, Vector2 Patient, double Until)> Misses = new();
         internal bool SelfAnnounced;
+        internal bool SprayAnnounced;
         internal bool Partial;
     }
 

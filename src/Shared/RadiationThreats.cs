@@ -35,6 +35,17 @@ internal sealed record ExposedRod(Item Rod, Hull? Room, Character? Carrier, Radi
         return new(rod, room, carrier, description);
     }
 
+    internal static Item? HeldBy(Character carrier)
+    {
+        foreach (var item in carrier.HeldItems)
+        {
+            if (IsExposed(item)) { return item; }
+            if (item.Prefab.Identifier == OutpostEquipment.Tongs &&
+                item.OwnInventory?.AllItems.FirstOrDefault(IsExposed) is { } rod) { return rod; }
+        }
+        return null;
+    }
+
     internal static bool IsExposed(Item rod)
     {
         if (!IsActive(rod)) { return false; }

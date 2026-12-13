@@ -29,7 +29,7 @@ internal static class RodAnnouncements
 
     private static void Say(Character npc, Hull room, string key, string carrier = "", bool? radio = null)
     {
-        if (!CanSpeak(npc)) { return; }
+        if (!CanSpeak(npc) || !NpcSpeechLimiter.Allow(npc, key)) { return; }
         var channel = (radio ?? (!room.Submarine.Info.IsOutpost && ChatMessage.CanUseRadio(npc)))
             ? ChatMessageType.Radio : ChatMessageType.Default;
         npc.Speak(TextManager.Get("enhancedreactorai." + key).Value
