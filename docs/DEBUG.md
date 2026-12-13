@@ -27,7 +27,9 @@ The single-player client and dedicated server record independently. Multiplayer 
 
 Level changes last for the session. Use `on` first if collection is disabled. Campaign saves, round end and manual saves update one ZIP per round. The writer keeps temporary files between exports. Wait for **saved** in stats before copying the file or exiting the process. A failed export leaves the previous ZIP intact. If the primary directory cannot be opened, check the local application data fallback.
 
-Single-player files live in `<mod>/Logs`. Server files live in `EnhancedReactorAI/Logs` under the server working directory. The fallback is `EnhancedReactorAI/<role>/Logs` under local application data. Startup cleanup removes owned files older than 72 hours. Save a separate copy of any report you need to keep. A game that distributes the entire mod directory can include local reports.
+Single-player files live in `<mod>/Logs`. Server files live in `EnhancedReactorAI/Logs` under the server working directory. The fallback is `EnhancedReactorAI/<role>/Logs` under local application data. At startup, even with recording off, the mod cleans both log directories in the background. It removes inactive ERAI round folders (`.tmp`) and unfinished exports (`.partial`) regardless of age. There is no recovery of unsaved rounds. Completed ZIPs expire after 72 hours. Copy any report you want to keep outside `Logs`.
+
+Cleanup skips active recordings, redirected directories, links and temporary folders with unfamiliar contents. A locked or inaccessible entry can remain until a later startup. A game that distributes the entire mod directory can include local reports.
 
 ## Visual AI diagnostics
 
