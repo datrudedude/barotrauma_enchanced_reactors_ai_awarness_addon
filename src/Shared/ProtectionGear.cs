@@ -21,7 +21,8 @@ internal sealed class ProtectionGear(ResponseTasks tasks, Action<Character, Inve
         bool personal = suit.GetRootInventoryOwner() == npc;
         var storage = suit.ParentInventory?.Owner as Item;
         inspect(npc, suit.ParentInventory);
-        if (!npc.Inventory.TryPutItem(suit, npc, new[] { InvSlotType.OuterClothes })) { return false; }
+        if (!npc.Inventory.TryPutItem(suit, npc, new[] { InvSlotType.OuterClothes }) ||
+            !npc.HasEquippedItem(suit, InvSlotType.OuterClothes)) { return false; }
         if (personal) { return true; }
         loans[npc] = new Loan(suit, storage, hazards.ToArray());
         if (Diagnostics.Enabled)

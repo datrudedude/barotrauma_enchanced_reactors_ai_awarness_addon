@@ -358,6 +358,27 @@ internal sealed partial class OutpostScenarios
         }
     }
 
+    private void TraceCounter(string stage, Character worker, Character carrier, Item counter, Entity subject)
+    {
+        if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_RESPONSE_TRACE") != "1") { return; }
+        var manager = ((HumanAIController)worker.AIController).ObjectiveManager;
+        var rescue = manager.Objectives.OfType<AIObjectiveRescueAll>().FirstOrDefault();
+        var targets = rescue == null ? "" : string.Join(",", rescue.Objectives.Select(o =>
+            $"{o.Key.ID}/{o.Value.Priority:F1}/{o.Value == rescue.CurrentSubObjective}"));
+        var history = ((IDictionary)Field(RadiationResponse, "counterHistory")!)[counter];
+        var distance = Vector2.Distance(carrier.WorldPosition, subject.WorldPosition);
+        Console.WriteLine(FormattableString.Invariant($"COUNTER-CHECK {stage} t={Timing.TotalTimeUnpaused:F2} distance={distance:F1}") +
+            $" ready={IsDetecting(counter)} known={Knows(worker, subject)} confirmed={Field(history, "ConfirmedAt")}" +
+            $" objective={manager.CurrentObjective?.DebugTag} priority={manager.CurrentObjective?.Priority:F1}" +
+            $" rescue={rescue?.Priority:F1} targets={targets} worker={worker.ID} carrier={carrier.ID}");
+        foreach (var npc in characters)
+        {
+            var effects = npc.CharacterHealth.GetAllAfflictions().Where(a => a.Strength > 0)
+                .Select(a => $"{a.Identifier}={a.Strength:F1}");
+            Console.WriteLine($"  npc={npc.ID} vitality={npc.Vitality:F1} effects={string.Join(",", effects)}");
+        }
+    }
+
     private void RepeatedGeigerApproach()
     {
         ResetRadiationResponse();
@@ -368,22 +389,41 @@ internal sealed partial class OutpostScenarios
         HoldPosition(witness);
         HoldPosition(source);
         var manager = ((HumanAIController)source.AIController).ObjectiveManager;
+        // Native objectives can be rebuilt after clearing the order. The source can be its own rescue target.
+        void KeepWorkerAvailable()
+        {
+            if (manager.GetObjective<AIObjectiveRescueAll>() is { } rescue)
+            {
+                manager.Objectives.Remove(rescue);
+                manager.SortObjectives();
+            }
+        }
         var counter = CarryCounter(carrier);
         Contaminate(source, 40);
         Until(() => Knows(source, source) && Knows(witness, source), 4,
-            "The first approach did not identify the contaminated character.");
+            "The first approach did not identify the contaminated character.", KeepWorkerAvailable);
         manager.ClearForcedOrder();
-        Until(() => HasResponse("ContaminatedWait"), 3, "The identified source did not wait.");
+        Until(() => HasResponse("ContaminatedWait"), 3, null, KeepWorkerAvailable);
+        TraceCounter("wait", source, carrier, counter, source);
+        Check(HasResponse("ContaminatedWait"), "The identified source did not wait.");
         var knownOwnSource = KnowledgeOf(source, source);
         float sourceX = source.WorldPosition.X;
         float floorY = RoomCenter(room).Y;
         carrier.TeleportTo(new Vector2(sourceX + 290, floorY));
-        Advance(2.25f);
+        Until(() => false, 2.25f, null, KeepWorkerAvailable);
         Check(Knows(witness, source), "Walking outside counter range erased knowledge of the source.");
 
         // Sample a valid ER sound after the carrier has already stepped past the precise emission radius.
-        carrier.TeleportTo(new Vector2(source.WorldPosition.X + 235, floorY));
-        Advance(0.3f);
+        void PositionAtBoundary()
+        {
+            float offset = source.WorldPosition.X <= room.WorldPosition.X ? 235 : -235;
+            carrier.TeleportTo(source.WorldPosition + new Vector2(offset, 0));
+        }
+        PositionAtBoundary();
+        Until(() => false, 0.3f, null, KeepWorkerAvailable);
+        // The source can move during the settling interval. Sample the pulse at the requested distance.
+        PositionAtBoundary();
+        TraceCounter("boundary", source, carrier, counter, source);
         Check(IsDetecting(counter) && carrier.CurrentHull == room && source.CurrentHull == room &&
             Vector2.Distance(carrier.WorldPosition, source.WorldPosition) > 200 &&
             Vector2.Distance(carrier.WorldPosition, source.WorldPosition) < 260, "The repeat pulse was not sampled at the range boundary.");
@@ -394,7 +434,12 @@ internal sealed partial class OutpostScenarios
         int announcements = RadiationCount("Announcements");
         StatusEffect.DurationList.Add(new DurationListElement(effect, carrier, new[] { carrier }, effect.Duration, null));
         Until(() => (double)Field(history, "ConfirmedAt")! > previousConfirmation, 0.75f,
-            "The pulse at the range boundary was not associated with the previous emitter.");
+            "The pulse at the range boundary was not associated with the previous emitter.", () =>
+            {
+                // The sampler runs every 0.25 s. Keep the carrier in the test band until it reads the pulse.
+                KeepWorkerAvailable();
+                PositionAtBoundary();
+            });
         Check(RadiationCount("Announcements") == announcements && ReferenceEquals(KnowledgeOf(source, source), knownOwnSource) &&
             !HasResponse("Geiger") && !HasResponse("GeigerIdle"),
             $"The second reading generated a new alert or made the source flee itself. " +
@@ -402,9 +447,12 @@ internal sealed partial class OutpostScenarios
             $"Sources: {DescribeRadiationTracks()}.");
 
         carrier.TeleportTo(new Vector2(source.WorldPosition.X + 40, floorY));
-        var independent = SpawnItem("irradiator".ToIdentifier(), -65);
-        Until(() => Knows(source, independent) && HasResponse("Geiger"), 5,
-            "The infected NPC did not avoid the independent source after recognizing its own.");
+        // A waiting NPC can drift away from the room center during the previous approach.
+        var independent = SpawnItem("irradiator".ToIdentifier(), carrier.WorldPosition.X - room.WorldPosition.X);
+        bool AvoidsIndependentSource() => Knows(source, independent) && HasResponse("Geiger");
+        Until(AvoidsIndependentSource, 5, null, KeepWorkerAvailable);
+        TraceCounter("independent", source, carrier, counter, independent);
+        Check(AvoidsIndependentSource(), "The infected NPC did not avoid the independent source after recognizing its own.");
 
         bool HasResponse(string mode) => Field(Field(ModUpdate.Target, "avoidance"), "tasks") is IDictionary tasks &&
             Property(tasks[source], "Mode")?.ToString() == mode;

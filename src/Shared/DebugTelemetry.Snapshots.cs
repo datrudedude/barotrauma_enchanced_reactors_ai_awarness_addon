@@ -71,7 +71,17 @@ internal sealed partial class DebugTelemetry
             actors = actors.Select(c => State(c, full)).ToArray(),
             tasks = jobs.Select(j => new { npc = j.Npc.ID, kind = j.Kind.ToString(), j.Step, target = j.Target?.ID,
                 taskId = active.GetValueOrDefault(j.Npc).Task, attemptId = active.GetValueOrDefault(j.Npc).Attempt,
-                resources = j.Resources.OfType<Item>().Where(i => !i.Removed).Select(i => InventoryItem(i, j.Npc)).ToArray() }),
+                transition = Diagnostics.Level == LogLevel.Diagnostic ? j.Timer?.Snapshot() : null,
+                assignmentRemaining = j.Remaining,
+                plannedPickups = Diagnostics.Level == LogLevel.Diagnostic
+                    ? j.Plan?.Routes.Where(r => r.Travel.Pickup).Select(r => new
+                    {
+                        target = (r.Travel.Target as Entity)?.ID, x = r.Arrival.X, y = r.Arrival.Y,
+                        distance = Microsoft.Xna.Framework.Vector2.Distance(j.Npc.WorldPosition, r.Arrival)
+                    }).ToArray() : null,
+                resources = j.Resources.OfType<Item>().Where(i => !i.Removed).Select(i => InventoryItem(i, j.Npc)).ToArray(),
+                pickupLocations = Diagnostics.Level == LogLevel.Diagnostic
+                    ? j.Resources.OfType<Item>().Where(i => !i.Removed).Select(i => Location(j.Npc, i)).ToArray() : null }),
             memory = full ? Learned.Select(k => new { npc = k.Key.Item1.ID, threatId = ThreatId(k.Key.Item2),
                 k.Value.Method, age = Now - k.Value.At }).ToArray() : null };
     }

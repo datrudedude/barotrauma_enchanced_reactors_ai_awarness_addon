@@ -23,7 +23,9 @@ internal sealed class ResponseTasks
     internal IEnumerable<DebugJob> DebugJobs => active.Select(pair =>
         new DebugJob(pair.Key, pair.Value.Kind, pair.Value.Target, pair.Value.Step,
             reservations.Where(r => ReferenceEquals(r.Value, pair.Value.Owner)).Select(r => r.Key).ToArray(),
-            (pair.Value.Owner as EngineerCleanup)?.Route ?? Decontamination.DebugRoute(pair.Value.Owner)));
+            (pair.Value.Owner as EngineerCleanup)?.Route ?? Decontamination.DebugRoute(pair.Value.Owner),
+            (pair.Value.Owner as EngineerCleanup)?.Timer ?? Decontamination.DebugTimer(pair.Value.Owner),
+            (pair.Value.Owner as EngineerCleanup)?.SecondsRemaining));
 
     internal void Describe(Character npc, Entity target, string step)
     {

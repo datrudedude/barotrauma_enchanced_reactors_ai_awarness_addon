@@ -29,6 +29,18 @@ Set `ENHANCED_REACTOR_RADIATION_BENCHMARK=1` and run the same script to time the
 
 Each scenario resets reputation before it starts. Cleanup removes temporary characters, items, and fires and gives the game time to update. All scenarios in a run share one round. The fixed seed establishes the starting level, and individual scenarios control additional conditions. For example, priority tests use active spent rods and disable some incidental damage so exposure or fire does not interrupt the behavior under test.
 
+### Repeating a counter scenario
+
+Set `ENHANCED_REACTOR_SCENARIO_FILTER` to either `decontamination stops radiation from a treated corpse` or `a repeated Geiger approach`. Set `ENHANCED_REACTOR_SCENARIO_REPEAT` to a positive integer such as `30` and run the normal server script. The filter must select exactly one case. Each repetition has its own pass or failure and runs the normal cleanup. Repetitions share a seeded round. Run the script again for a fresh process. Clear the variables before running the full suite.
+
+With `ENHANCED_REACTOR_RESPONSE_TRACE=1`, inspect `COUNTER-CHECK` for distance, counter readiness, last confirmation, knowledge, active objective, rescue priority, potential patients and afflictions. Use Detailed `geiger.match` records to distinguish startup noise from source identification. Match by time as well as entity ID because the game reuses IDs.
+
+In 100 repetitions of the original corpse fixture, two failed before treatment. Observer distances at timeout were 200.2 and 208.9 against a range of 200. The observer now joins 0.75 seconds after preparing the kit, on the far side of the fallen body from the engineer. The five-second detection window and twenty-second treatment window remain unchanged.
+
+In 100 repetitions of the original repeated-approach fixture, eight independent sources ended up 203.4–399.9 units from the counter and two boundary samples missed the 200–260 interval. One full run also started at 235 units but ended 269 units away before confirmation. After the 0.3-second settling interval the fixture holds the carrier 235 units from the live source until the sampler reads the pulse. The independent emitter spawns at the carrier's horizontal position. The test still requires a fresh confirmation without an extra announcement or self-avoidance, followed by detection and avoidance of a separate emitter.
+
+After correcting the geometry, one of 100 repetitions failed before the repeat pulse. The contaminated worker was the only candidate in its own native rescue objective at the start of the wait. The counter continued to confirm the source while the rescue priority reached 72. The addon yields to rescue by design. Since the game can recreate automatic objectives, only this fixture removes the worker's rescue objective during the test steps. It leaves the contamination and other NPCs intact. The three-second wait, 0.75-second confirmation and five-second avoidance deadlines are unchanged.
+
 ## Report checks
 
 Run `dotnet run --project tests/ReportWriter` on Windows or Linux. It uses a temporary directory and tests fallback, unavailable storage, preserving a previous ZIP when replacement fails, recovery, bounded queue memory and three-day ZIP retention. It also checks immediate removal of stale round data and partial exports, protection of idle writers and locked files, and containment during cleanup and rotation. Directory redirection tests use junctions on Windows and symbolic links on Linux. Windows may skip the separate file symlink test if the account lacks symlink privileges.
@@ -36,6 +48,17 @@ Run `dotnet run --project tests/ReportWriter` on Windows or Linux. It uses a tem
 Run the existing server suite separately with `ERAI_DIAGNOSTICS` set to `Off`, `Basic`, `Detailed` and `Diagnostic`. For example, use `$env:ERAI_DIAGNOSTICS='Diagnostic'` in PowerShell or `export ERAI_DIAGNOSTICS=Diagnostic` in Bash. The runner selects the level in memory, checks for an absent recorder in Off, and otherwise ends the recording, waits for the writer and validates the ZIP, round ID, event order and text/JSONL correspondence. The variable is read only by the scenario runner. Clear it after testing. Keep all original gameplay checks and timeouts intact. Repeat the benchmark at each level on the same machine.
 
 When changing AI behavior, check its report as well as its gameplay outcome. Verify that treatment eligibility and failed attempts can be located by target, that projected contact, use and charge are distinct, that a worker handoff retains the task ID and that a new route has a previous plan ID. Inspect a stalled movement timeline, a bulkhead reading and an ignored startup pulse followed by an identified source. Check that known player names never appear in any ZIP entry.
+
+### Dugong pickup study
+
+Set `ERAI_DIAGNOSTICS` to `Diagnostic` and `ENHANCED_REACTOR_SCENARIO_FILTER` to `pickup study` before running the usual test script. Clear both variables afterward. This opt-in matrix runs separately from the required suite. A pass confirms the fixture ran. Read the observations and the [pickup events](DEBUG.md#equipment-pickup) for the outcome. Run at least three fresh processes for comparisons. Game IDs can repeat across cases, so use the output order and task and attempt IDs as well.
+
+- Use `pickup study access card` alone to start an engineer with an ID card in the junction compartment next to the reactor room. Compare `pickup study access open` with the door initially open and no card. The regular worker starts without job items. `FRAME` compares the two position conversions with the cabinet position without searching for a path.
+- `pickup study counter` compares the floor and both cabinets from the reactor room, junction compartment and medbay. The idle case adds loose medical supplies. After 32 seconds a counter still in the cabinet is dropped for another 20 seconds of observation. Check whether it returned to storage before collection. Ownership alone can include a native cleanup action.
+- `pickup study cleanup` varies suit and tongs independently and together. Compare a nearby crate, a distant crate and a start with supplies on the way to the rod. Read the actual equipment, manual pickup, tongs use and delivery flags separately.
+- `pickup study spray` uses a contamination warning with a seeded ER pulse. Compare loading a loose tank and retrieving a sprayer under the same storage conditions. Check both charge and contamination.
+
+Workers move under native AI after release. In report runs the study invokes the addon's campaign save hook on a test XML element and checks that it stays unchanged.
 
 ## Manual tests in Barotrauma
 
@@ -80,7 +103,19 @@ For a reset or movement issue, capture the full console message and stack. The D
 
 ## Coverage
 
-`OutpostScenarios.Run` lists all **143 scenarios** by name. Set `ENHANCED_REACTOR_SCENARIO_FILTER` to run matching scenarios during local debugging. Use `response refactor` to select the eight scenarios for shared responses.
+`OutpostScenarios.Run` lists all **155 scenarios** by name. Set `ENHANCED_REACTOR_SCENARIO_FILTER` to run matching scenarios during local debugging. Use `response refactor` to select the eight scenarios for shared responses.
+
+The seven `travel timing` cases cover the minimum and margin, a changed access point, stalls, safe walking, swimming and climbing, replacement budgets on both location types, distant gear and crate runs, and the tank and return legs for showers and sprayers. The budget test uses a modeled 60-second leg to check the old 40-second boundary. The live Dugong trips check actual movement and delivery separately.
+
+For long-route comparisons, run the script in five separate processes with `ERAI_DIAGNOSTICS=Detailed` and `ENHANCED_REACTOR_SCENARIO_FILTER` set to `travel study 15`, then `travel study 30`, `travel study 45`, `travel study 60` and `travel study 90`. Clear both variables afterward. A single combined Detailed run can rotate out the beginning of the report before verification. Each batch runs ten cases across two paired weight/protection settings (0.50 and 0.75) and five layouts. They vary the location of gear and destination, initial sickness and crate staging. The runner restores the original profile after each case.
+
+Use `BALANCE` records for the initial travel prediction, overall budget when first observed, transfers, attempts and elapsed time. Check `delivered` separately from fixture success. For per-leg errors compare the elapsed and predicted seconds of arrived `movement.transition` events. Use the initial `route.alternative` set to distinguish a rejected direct trip from a more expensive feasible one. A changed route fingerprint during progress does not necessarily mean that the worker changed the destination or equipment.
+
+The five `pickup regression` cases cover retrieval from the Dugong reactor cabinet, a moved counter, loss of access, on-path versus detour geometry and continued cleanup after losing a reserved suit.
+
+For a separate comparison set `ENHANCED_REACTOR_SCENARIO_FILTER` to `route balance` and `ERAI_DIAGNOSTICS` to `Detailed`. Run the usual script three times in fresh processes, saving each console log, then clear both variables. Each run compares cleanup weights 0.50, 0.75 and 1.00 against tongs protection 0.50, 0.75 and 0.90 in 12 Dugong fixtures (108 cases). A narrower filter such as `route balance 0.75 0.75 tongs-margin` selects one case. The runner overrides the two values for each case and restores them afterward. The exposure limit stays at 45.
+
+Read the JSON after `BALANCE ` for actual outcomes. Check for a recorded plan before comparing equipment selection, use, delivery and elapsed simulation time. The worker learns of the rod before release from routine work to limit competition from native cleanup. Delivery to a deconstructor records insertion, not destruction. Exposure is a model estimate and changes with tool protection. Wall time includes simulation and diagnostics.
 
 Use `player presence` to check submarine cleanup with multiple players, death, loss of consciousness and recovery. The second case moves a player between compartments before and after pickup. It checks immediate reassignment on departure and delivery in tongs after re-entry. The outpost order handoff case still requires pickup beside a conscious player.
 

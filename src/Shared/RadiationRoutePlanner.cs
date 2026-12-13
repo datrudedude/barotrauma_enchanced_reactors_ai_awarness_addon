@@ -12,22 +12,26 @@ internal readonly record struct RouteProfile(double Weight, double Limit, bool D
 {
     internal static readonly RouteProfile Shower = new(0.5, 27, Decontamination: true);
     internal static readonly RouteProfile Spray = new(0.5, 24, Decontamination: true);
-    internal static readonly RouteProfile Cleanup = new(0.5, 45);
+    // Private setters allow isolated scenario runs to compare profiles without a runtime setting.
+    internal static RouteProfile Cleanup { get; private set; } = new(0.5, 45);
 }
 
-internal readonly record struct RadiationTravel(ISpatialEntity Target, Item? SuitAfter = null,
-    bool CarrySourceAfter = false, float CloseEnough = 0);
+internal readonly record struct RadiationTravel(ISpatialEntity Target, TravelStep Step, Entity Resource, Item? SuitAfter = null,
+    bool CarrySourceAfter = false, float CloseEnough = 0, bool Pickup = false);
 
 internal sealed record RadiationRoute(RadiationTravel Travel, SteeringPath? Path, Vector2 Arrival, double Cost, double Exposure,
-    bool OverridePath = false);
+    double Seconds, bool OverridePath = false);
 
-internal sealed record RadiationPlan(RadiationRoute[] Routes, double Cost, double Exposure);
+internal sealed record RadiationPlan(RadiationRoute[] Routes, double Cost, double Exposure)
+{
+    internal double Seconds => Routes.Sum(r => r.Seconds);
+}
 
 internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
 {
     private static readonly Identifier Sickness = "radiationsickness".ToIdentifier();
     private const double DecontaminationProtection = 0.95;
-    private const double TongsProtection = 0.5;
+    private static double TongsProtection { get; set; } = 0.5;
     private const int VariantLimit = 20;
     private const int NativeQueryLimit = 80;
 
@@ -98,7 +102,7 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
                         DebugTelemetry.Current?.Record("route.search", npc, source, new
                         {
                             found, variants = choices.Length, remainingQueries, NativeQueryLimit, VariantLimit,
-                            profile.Weight, profile.Limit, profile.Decontamination, carrying
+                            profile.Weight, profile.Limit, profile.Decontamination, carrying, TongsProtection
                         });
                     }
                     DebugTelemetry.Current?.Route(npc, source, best?.Plan, rejected, profile.Limit, blocked,
@@ -120,8 +124,14 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
                 {
                     DebugTelemetry.Current?.Record("route.alternative", npc, source, new
                     {
-                        search = search.ToString(), alternateStep, plan.Cost, plan.Exposure, profile.Limit,
+                        search = search.ToString(), alternateStep, plan.Cost, plan.Exposure, plan.Seconds, profile.Limit,
+                        profile.Weight, TongsProtection, movement = plan.Cost - plan.Exposure * profile.Weight,
+                        legs = plan.Routes.Select(r => new { step = r.Travel.Step.ToString(), resource = r.Travel.Resource.ID, r.Seconds,
+                            x = r.Arrival.X, y = r.Arrival.Y,
+                            movement = r.Cost - profile.Weight * r.Exposure, r.Exposure, r.Travel.Pickup }),
                         feasible = plan.Exposure <= profile.Limit, previousBestCost = best?.Plan.Cost,
+                        suit = variant.Choice is EngineerCleanup.Choice gear ? gear.Suit?.ID : null,
+                        destination = variant.Choice is EngineerCleanup.Choice cleanup ? cleanup.Destination?.ID : null,
                         tongs = variant.Tongs?.ID, steps = variant.Steps.Select(step => (step.Target as Entity)?.ID)
                     }, confidence: "Calculated");
                 }
@@ -151,17 +161,33 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
                 var step = variant.Steps[index];
                 var mode = alternateStep < 0 || index == alternateStep ? search : Search.Base;
                 var to = step.Target == npc ? from : PositionOf(step.Target);
-                var key = new RouteQuery(from, to, step, suit, held, held && variant.Tongs != null, mode);
+                Vector2? onward = null;
+                if (step.Pickup && from.Room == to.Room)
+                {
+                    for (int j = index + 1; j < variant.Steps.Length; j++)
+                    {
+                        var next = variant.Steps[j].Target;
+                        if (next == step.Target) { continue; }
+                        if (RoomOf(next) == to.Room) { onward = next.WorldPosition; }
+                        break;
+                    }
+                }
+                var key = new RouteQuery(from, to, step, suit, held, held && variant.Tongs != null, mode, onward);
                 if (!queries.TryGetValue(key, out var route))
                 {
                     int searches = mode == Search.Detour ? 2 : 1;
-                    if (remainingQueries < searches) { return null; }
+                    if (remainingQueries < searches)
+                    {
+                        if (Diagnostics.Detailed) { Rejected(variant, step, "query limit"); }
+                        return null;
+                    }
                     remainingQueries -= searches;
                     route = FindRoute(ai, npc, field, profile, key, CouldEnter);
                     queries[key] = route;
                 }
                 if (route == null)
                 {
+                    if (Diagnostics.Detailed) { Rejected(variant, step, "no route"); }
                     blocked ??= step.Target as Entity;
                     return null;
                 }
@@ -175,6 +201,20 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
             }
             return new RadiationPlan(routes.ToArray(), routes.Sum(route => route.Cost),
                 routes.Sum(route => route.Exposure));
+        }
+
+        void Rejected(Variant<T> variant, RadiationTravel step, string reason)
+        {
+            try
+            {
+                if (variant.Choice is not EngineerCleanup.Choice choice) { return; }
+                DebugTelemetry.Current?.Record("route.excluded", npc, source, new
+                {
+                    reason, suit = choice.Suit?.ID, tongs = choice.Tongs?.ID,
+                    destination = choice.Destination?.ID, blocked = (step.Target as Entity)?.ID
+                }, true);
+            }
+            catch (Exception error) { Diagnostics.Fault(error); }
         }
 
         bool CouldEnter(Hull room)
@@ -224,7 +264,8 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
             previous = point;
         }
         exposure += Exposure(npc, field, risk, carrying, usingTongs, position,
-            StopShort(position, approved.Travel.Target.WorldPosition, approved.Travel.CloseEnough), previous, null);
+            approved.Travel.Pickup ? approved.Arrival :
+                StopShort(position, approved.Travel.Target.WorldPosition, approved.Travel.CloseEnough), previous, null);
         bool accepted = !approved.OverridePath && exposure <= profile.Limit;
         if (Diagnostics.Detailed)
         {
@@ -265,19 +306,20 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
     private static RadiationRoute? FindRoute(HumanAIController ai, Character npc, ThreatField field, RouteProfile profile,
         RouteQuery query, Func<Hull, bool> canEnter)
     {
-        var (from, to, step, suit, carrying, usingTongs, search) = query;
+        var (from, to, step, suit, carrying, usingTongs, search, onward) = query;
         if ((from.Room != null && !canEnter(from.Room)) || (to.Room != null && !canEnter(to.Room))) { return null; }
         double risk = Risk(npc, suit);
         var start = from.World;
         var end = to.World;
-        if (from == to) { return new RadiationRoute(step, null, start, 0, 0); }
+        double seconds = 0;
+        if (from == to) { return new RadiationRoute(step, null, start, 0, 0, 0); }
         if (step.Target is not WayPoint && from.Room == to.Room && from.Room != null && Submarine.CheckVisibility(
                 Relative(start, from.Submarine), Relative(end, from.Submarine)) == null)
         {
-            var arrival = StopShort(start, end, step.CloseEnough);
+            var arrival = Arrival(start, onward);
             double exposure = Measure(start, arrival, null, null);
             double length = ConvertUnits.ToSimUnits(Vector2.Distance(start, arrival));
-            return new RadiationRoute(step, null, arrival, length + exposure * profile.Weight, exposure);
+            return new RadiationRoute(step, null, arrival, length + exposure * profile.Weight, exposure, seconds);
         }
 
         var finder = ai.PathSteering.PathFinder;
@@ -300,7 +342,7 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
                     Search.LowExposure => Math.Max(100, profile.Weight),
                     _ => profile.Weight
                 };
-                return weight == 0 ? penalty : penalty + (float)(weight * Measure(a.WorldPosition, b.WorldPosition, a, b));
+                return weight == 0 ? penalty : penalty + (float)(weight * Exposure(npc, field, risk, carrying, usingTongs, a.WorldPosition, b.WorldPosition, a, b));
             };
             path = Query();
             if (search == Search.Detour && !path.Unreachable && path.Nodes.Count > 2)
@@ -315,7 +357,7 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
 
         var previous = path.Nodes[0];
         double dose = Measure(start, previous.WorldPosition, null, previous);
-        double nativeCost = 0;
+        double nativeCost = ConvertUnits.ToSimUnits(Vector2.Distance(start, previous.WorldPosition));
         foreach (var next in path.Nodes.Skip(1))
         {
             if (!costs.TryGetValue((previous, next), out double edgeCost)) { return null; }
@@ -323,9 +365,28 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
             dose += Measure(previous.WorldPosition, next.WorldPosition, previous, next);
             previous = next;
         }
-        var finish = StopShort(previous.WorldPosition, end, step.CloseEnough);
+        var finish = Arrival(previous.WorldPosition, null);
+        nativeCost += ConvertUnits.ToSimUnits(Vector2.Distance(previous.WorldPosition, finish));
         dose += Measure(previous.WorldPosition, finish, previous, null);
-        return new RadiationRoute(step, path, finish, nativeCost + profile.Weight * dose, dose, search != Search.Base);
+        return new RadiationRoute(step, path, finish, nativeCost + profile.Weight * dose, dose, seconds, search != Search.Base);
+
+        Vector2 Arrival(Vector2 origin, Vector2? next)
+        {
+            if (!step.Pickup || step.Target is not Item item) { return StopShort(origin, end, step.CloseEnough); }
+            if (origin == npc.WorldPosition && npc.CanInteractWith(item)) { return origin; }
+            if (to.Room == null || Hull.FindHull(origin) != to.Room ||
+                Submarine.CheckVisibility(Relative(origin, to.Submarine), Relative(end, to.Submarine)) != null) { return end; }
+            // The first reachable point along the onward leg keeps an on-path pickup on that leg.
+            float reach = Math.Max(0, item.InteractDistance);
+            if (next is { } onwardPoint &&
+                Submarine.CheckVisibility(Relative(origin, to.Submarine), Relative(onwardPoint, to.Submarine)) == null &&
+                OnPathPickup(origin, end, onwardPoint, reach) is { } point && Hull.FindHull(point) == to.Room &&
+                Submarine.CheckVisibility(Relative(point, to.Submarine), Relative(end, to.Submarine)) == null)
+            {
+                return point;
+            }
+            return StopShort(origin, end, reach);
+        }
 
         SteeringPath Query() => finder.FindPath(Relative(start, from.Submarine), Relative(end, from.Submarine),
             from.Submarine, startHull: from.Room,
@@ -335,25 +396,35 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
             nodeFilter: node => node.Waypoint != excluded &&
                 (node.Waypoint.CurrentHull is { } hull ? canEnter(hull) : from.Room == null || to.Room == null));
 
-        double Measure(Vector2 a, Vector2 b, WayPoint? first, WayPoint? second) =>
-            Exposure(npc, field, risk, carrying, usingTongs, a, b, first, second);
+        double Measure(Vector2 a, Vector2 b, WayPoint? first, WayPoint? second)
+        {
+            var result = MeasureSegment(npc, field, risk, carrying, usingTongs, a, b, first, second, true);
+            seconds += result.Seconds;
+            return result.Dose;
+        }
     }
 
     private static double Exposure(Character npc, ThreatField field, double risk, bool carrying, bool usingTongs,
-        Vector2 a, Vector2 b, WayPoint? first, WayPoint? second)
+        Vector2 a, Vector2 b, WayPoint? first, WayPoint? second) =>
+        field.HasThreats ? MeasureSegment(npc, field, risk, carrying, usingTongs, a, b, first, second, false).Dose : 0;
+
+    private static (double Dose, double Seconds) MeasureSegment(Character npc, ThreatField field, double risk,
+        bool carrying, bool usingTongs, Vector2 a, Vector2 b, WayPoint? first, WayPoint? second, bool route)
     {
-        if (!field.HasThreats || a == b) { return 0; }
-        double dose = 0;
+        if (a == b) { return default; }
+        double dose = 0, seconds = 0;
         double length = ConvertUnits.ToSimUnits(Vector2.Distance(a, b));
         bool ladder = first?.Ladders != null || second?.Ladders != null;
         foreach (var (room, portion) in Split(a, b))
         {
             double level = field.Level(room, carrying, usingTongs);
-            if (level == 0) { continue; }
+            if (!route && level == 0) { continue; }
             bool swimming = room == null || room.WaterPercentage >= 50;
             float speed = swimming ? npc.AnimController.GetSpeed(AnimationType.SwimSlow) :
                 ladder ? npc.AnimController.WalkParams.ClimbSpeed : npc.AnimController.GetSpeed(AnimationType.Walk);
-            double contribution = risk * level * length * portion / Math.Max(0.1, speed);
+            double duration = length * portion / Math.Max(0.1, speed);
+            seconds += duration;
+            double contribution = risk * level * duration;
             dose += contribution;
             if (Diagnostics.Detailed)
             {
@@ -362,13 +433,13 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
                     DebugTelemetry.Current?.Record("risk.segment", npc, room, new
                     {
                         first = first?.ID, second = second?.ID, risk, level, carrying, usingTongs, length,
-                        portion, swimming, ladder, speed, contribution, dose, factors = field.Factors(room, carrying, usingTongs)
+                        portion, swimming, ladder, speed, duration, route, contribution, dose, factors = field.Factors(room, carrying, usingTongs)
                     }, true, "Calculated");
                 }
                 catch (Exception error) { Diagnostics.Fault(error); }
             }
         }
-        return dose;
+        return (dose, seconds);
     }
 
     private static IEnumerable<(Hull? Room, double Portion)> Split(Vector2 a, Vector2 b)
@@ -404,6 +475,19 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
 
     private static Vector2 Relative(Vector2 point, Submarine? reference) =>
         Submarine.GetRelativeSimPositionFromWorldPosition(point, reference, null);
+
+    private static Vector2? OnPathPickup(Vector2 start, Vector2 item, Vector2 next, float reach)
+    {
+        var leg = next - start;
+        float length = leg.Length();
+        if (length <= 0) { return null; }
+        var direction = leg / length;
+        float along = Vector2.Dot(item - start, direction);
+        float remaining = reach * reach - Vector2.DistanceSquared(item, start + direction * along);
+        if (remaining < 0) { return null; }
+        float half = MathF.Sqrt(remaining);
+        return along + half < 0 || along - half > length ? null : start + direction * Math.Max(0, along - half);
+    }
 
     private static Vector2 StopShort(Vector2 start, Vector2 end, float distance)
     {
@@ -498,8 +582,10 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
         internal object Factors(Hull? room, bool carrying, bool usingTongs)
         {
             var (task, environment) = room == null ? default : rooms.GetValueOrDefault(room);
-            return new { task = carrying ? sourceLevel : task, environment, decontamination,
-                toolProtection = decontamination ? DecontaminationProtection : usingTongs ? TongsProtection : 0 };
+            double toolProtection = decontamination ? DecontaminationProtection : usingTongs ? TongsProtection : 0;
+            double taskLevel = carrying ? sourceLevel : task;
+            return new { task = taskLevel, environment, decontamination, toolProtection,
+                reduction = taskLevel * toolProtection };
         }
 
         internal double Level(Hull? room, bool carrying, bool usingTongs)
@@ -513,5 +599,5 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
     private enum Search { Base, Weighted, LowExposure, Detour }
     private readonly record struct Position(Vector2 World, Submarine? Submarine, Hull? Room);
     private readonly record struct RouteQuery(Position From, Position To, RadiationTravel Step, Item? Suit,
-        bool Carrying, bool UsingTongs, Search Search);
+        bool Carrying, bool UsingTongs, Search Search, Vector2? Onward);
 }

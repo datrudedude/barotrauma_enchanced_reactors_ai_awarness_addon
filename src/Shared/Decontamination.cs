@@ -27,6 +27,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
 
     private static string PatientState(Character target) =>
         $"{(target.IsPlayer ? "player" : "NPC")} {(target.IsDead ? "dead" : target.IsUnconscious ? "unconscious" : "awake")} team={target.TeamID}";
+    internal static TravelTimer? DebugTimer(object owner) => (owner as Treatment)?.Timer;
     internal static RadiationPlan? DebugRoute(object owner) => (owner as Treatment)?.DebugPlan;
     private void DebugStep(Character npc, string step) => tasks.Step(npc, step);
 
@@ -275,16 +276,16 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
     {
         if (choice.Suit is { } suit && !worker.HasEquippedItem(suit))
         {
-            yield return new RadiationTravel(AccessPoint(suit), SuitAfter: suit);
+            yield return new RadiationTravel(AccessPoint(suit), TravelStep.Suit, suit, SuitAfter: suit, Pickup: true);
         }
         if (LoadedTank(choice.Device) == null && choice.Tank.GetRootInventoryOwner() != worker)
         {
-            yield return new RadiationTravel(AccessPoint(choice.Tank));
+            yield return new RadiationTravel(AccessPoint(choice.Tank), TravelStep.Tank, choice.Tank, Pickup: true);
         }
-        yield return new RadiationTravel(AccessPoint(choice.Device));
+        yield return new RadiationTravel(AccessPoint(choice.Device), shower ? TravelStep.Shower : TravelStep.Sprayer, choice.Device, Pickup: !shower);
         if (!shower)
         {
-            yield return new RadiationTravel(target, CloseEnough: choice.Device.GetComponent<RepairTool>()?.Range * SprayApproachFraction ?? 0);
+            yield return new RadiationTravel(target, TravelStep.Patient, target, CloseEnough: choice.Device.GetComponent<RepairTool>()?.Range * SprayApproachFraction ?? 0);
         }
     }
 

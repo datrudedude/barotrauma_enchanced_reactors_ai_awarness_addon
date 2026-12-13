@@ -672,8 +672,6 @@ internal sealed partial class OutpostScenarios
         RemoveDecontaminationSupplies();
         var worker = SpawnCharacter("engineer", -85);
         var subject = SpawnCharacter("assistant", 55);
-        // Stay within detection range as the body falls, clear of the engineer's spray path.
-        var observer = SpawnCharacter("assistant", 155, player: true);
         HoldPosition(worker);
         subject.Kill(CauseOfDeathType.Unknown, null);
         var emitter = new Item(ItemPrefab.Prefabs["corpseirradiator2".ToIdentifier()], subject.Position, subject.Submarine);
@@ -683,8 +681,12 @@ internal sealed partial class OutpostScenarios
         var sprayer = SpawnItem(SprayerId, -55);
         var tank = SpawnItem(DeconsolId, -80);
         Check(sprayer.OwnInventory.TryPutItem(tank, worker), "Could not load the scenario sprayer.");
+        // Place the counter beyond the patient on the side opposite the sprayer after the ragdoll falls.
+        Advance(0.75f);
+        var observer = SpawnCharacter("assistant", subject.WorldPosition.X - room.WorldPosition.X + 80, player: true);
         var counter = CarryCounter(observer);
         Until(() => Knows(worker, subject), 5, failure: null);
+        TraceCounter("corpse", worker, observer, counter, subject);
         Check(Knows(worker, subject), "The engineer did not recognize the contaminated corpse. " +
             $"Observer-to-corpse distance at timeout: {Vector2.Distance(observer.WorldPosition, subject.WorldPosition):F1}.");
         counter.Remove();

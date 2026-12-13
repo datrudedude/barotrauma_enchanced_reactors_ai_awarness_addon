@@ -108,8 +108,12 @@ internal static class OutpostEquipment
             }
             return true;
         }
-        return IsAvailableTo(item, npc, allowDepleted) &&
-            (item.GetRootInventoryOwner() == npc || npc.CanInteractWith(item.RootContainer ?? item));
+        bool available = IsAvailableTo(item, npc, allowDepleted);
+        bool? interact = null;
+        bool reached = available &&
+            (item.GetRootInventoryOwner() == npc || (interact = npc.CanInteractWith(item.RootContainer ?? item)).Value);
+        DebugTelemetry.Reach(npc, item, available, interact, reached);
+        return reached;
     }
 
     internal static bool HasPickupRoute(Character npc, Item item)
@@ -117,12 +121,18 @@ internal static class OutpostEquipment
         var target = RadiationRoutePlanner.AccessPoint(item);
         if (npc.CurrentHull is not { } from || RadiationRoutePlanner.RoomOf(target) is not { } to ||
             from.Submarine != to.Submarine || npc.AIController is not HumanAIController ai ||
-            ai.UnreachableHulls.Contains(to) || ai.UnsafeHulls.Contains(to) && from != to) { return false; }
-        return from == to || !ai.PathSteering.PathFinder.FindPath(npc.SimPosition,
+            ai.UnreachableHulls.Contains(to) || ai.UnsafeHulls.Contains(to) && from != to)
+        {
+            DebugTelemetry.RouteCheck(npc, item, "room or worker excluded", false);
+            return false;
+        }
+        bool allowed = from == to || !ai.PathSteering.PathFinder.FindPath(npc.SimPosition,
             Submarine.GetRelativeSimPositionFromWorldPosition(target.WorldPosition, from.Submarine, to.Submarine),
             from.Submarine, startHull: from, nodeFilter: node => node.Waypoint.CurrentHull is { } room &&
                 room.Submarine == from.Submarine && (room == from || !ai.UnsafeHulls.Contains(room)),
             endNodeFilter: node => node.Waypoint.CurrentHull == to).Unreachable;
+        if (Diagnostics.Detailed) { DebugTelemetry.RouteCheck(npc, item, from == to ? "same room" : "path search", allowed); }
+        return allowed;
     }
 
     internal static bool HasSuit(Character npc) =>
