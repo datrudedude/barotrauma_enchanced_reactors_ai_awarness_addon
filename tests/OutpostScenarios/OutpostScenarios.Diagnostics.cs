@@ -77,6 +77,27 @@ internal sealed partial class OutpostScenarios
                 var e = doc.RootElement;
                 string code = e.GetProperty("code").GetString()!;
                 codes.Add(code);
+                bool diagnostic = level.Equals("Diagnostic", StringComparison.OrdinalIgnoreCase);
+                if (code == "spray.position")
+                {
+                    var position = e.GetProperty("data");
+                    Check(!level.Equals("Basic", StringComparison.OrdinalIgnoreCase) &&
+                        position.GetProperty("reason").GetString() != null &&
+                        (diagnostic || position.GetProperty("door").ValueKind == JsonValueKind.Null),
+                        "Unexpected spray position detail.");
+                }
+                if (code == "threat.corpse") { Check(e.GetProperty("threatId").TryGetInt32(out _), "Lost corpse threat ID."); }
+                if (code == "treatment.posture") { Check(e.GetProperty("attemptId").TryGetInt32(out _), "Lost treatment attempt ID."); }
+                if (code == "geiger.state") { Check(diagnostic, "Counter transitions require Diagnostic."); }
+                if (code == "geiger.match")
+                {
+                    var data = e.GetProperty("data");
+                    Check(!level.Equals("Basic", StringComparison.OrdinalIgnoreCase) &&
+                        data.GetProperty("reason").GetString() != null &&
+                        data.GetProperty("matchCount").GetInt32() == data.GetProperty("threatIds").GetArrayLength() &&
+                        (data.GetProperty("pulse").ValueKind == JsonValueKind.Object) == diagnostic,
+                        "Invalid Geiger decision or detail level.");
+                }
                 if (e.GetProperty("attemptId") is { ValueKind: JsonValueKind.Number } value && value.TryGetInt32(out int attempt))
                 {
                     int task = e.GetProperty("taskId").GetInt32();

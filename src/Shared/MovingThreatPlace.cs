@@ -12,6 +12,13 @@ internal sealed class MovingThreatPlace(ThreatPlace initial)
 
     internal ThreatPlace Stable { get; private set; } = initial;
 
+    internal void Relocate(ThreatPlace place)
+    {
+        Stable = place;
+        candidate = null;
+        crossingRoom = null;
+    }
+
     internal void Update(ThreatPlace observed, double now)
     {
         if (observed.Room == Stable.Room)

@@ -11,6 +11,63 @@ internal sealed partial class OutpostScenarios
     private static readonly Identifier GeigerId = "geigercounter".ToIdentifier();
     private static readonly Identifier Contamination = "contaminated".ToIdentifier();
 
+    private void LegacyGeigerExpiry()
+    {
+        ResetRadiationResponse();
+        var witness = SpawnCharacter("assistant", -30);
+        HoldPosition(witness);
+        var carrier = SpawnCharacter("assistant", 0, player: true);
+        Type ModType(string name) => ModAssembly.GetType("EnhancedReactorAI." + name, throwOnError: true)!;
+        var key = Activator.CreateInstance(ModType("ThreatKey"), Enum.Parse(ModType("RadiationThreatKind"), "GeigerDetected"),
+            null, room, Point.Zero)!;
+        var tracks = (IDictionary)Field(RadiationResponse, "threats")!;
+        bool Known() => Field(((IDictionary)Field(RadiationResponse, "listeners")!)[witness], "Known") is IDictionary known &&
+            known.Contains(key);
+        void Seed()
+        {
+            var place = Activator.CreateInstance(ModType("ThreatPlace"), room, carrier.WorldPosition - room.WorldPosition);
+            RadiationResponse!.GetType().GetMethod("Observe", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(RadiationResponse, new object?[] { key, place, outpost, new[] { witness },
+                    Enum.Parse(ModType("RadiationLevel"), "Medium"), 325f, Timing.TotalTimeUnpaused, null });
+            Check(Known(), "Failed to seed legacy knowledge.");
+        }
+
+        Seed();
+        Advance(14.8f);
+        Check(Known(), "The legacy site expired early.");
+        Until(() => !Known() && !tracks.Contains(key), 0.6f, "The unconfirmed legacy site survived 15 seconds.");
+        Seed();
+        CarryCounter(carrier);
+        Until(() => !Known(), 5, "A quiet counter failed to clear the legacy site early.");
+    }
+
+    private void GeigerStartup()
+    {
+        ResetRadiationResponse();
+        var carrier = SpawnCharacter("assistant", 0, player: true);
+        var witness = SpawnCharacter("assistant", -35);
+        HoldPosition(witness);
+        var counter = CarryCounter(carrier);
+        var effect = AfflictionPrefab.Prefabs["radiationsoundextreme".ToIdentifier()].Effects
+            .SelectMany(entry => entry.StatusEffects).Single(entry => entry.Duration == 0.6f);
+        Until(() => Field(RadiationResponse, "readings") is { } sampler &&
+            ((IDictionary)Field(sampler, "powered")!).Contains(counter), 2, "Counter never powered up.");
+        var source = SpawnCharacter("assistant", 35, player: true);
+        Contaminate(source, 40);
+        Advance(0.35f);
+        StatusEffect.DurationList.Add(new DurationListElement(effect, carrier, new[] { carrier }, effect.Duration, null));
+        Advance(0.22f);
+        Check(!Knows(witness, source) && !IsDetecting(counter), "Startup noise identified a real source too soon.");
+        Until(() => IsDetecting(counter), 1, "Counter never stabilized.");
+        Check(!Knows(witness, source), "The sampler reused the startup pulse.");
+        Until(() => Knows(witness, source), 3, "A fresh pulse failed to identify the source after startup.");
+        SetCounter(counter, false);
+        Until(() => !IsDetecting(counter), 1, "Counter stayed active.");
+        SetCounter(counter, true);
+        Advance(0.5f);
+        Check(!IsDetecting(counter), "Restart skipped stabilization.");
+    }
+
     private void GeigerCounterSignal()
     {
         var carrier = SpawnCharacter("assistant", 0, player: true);
@@ -96,9 +153,10 @@ internal sealed partial class OutpostScenarios
         int alarms = RadiationCount("Announcements");
         // Seed one actual ER duration entry to isolate the sampling interval from ER's repeating pulses.
         StatusEffect.DurationList.Add(new DurationListElement(effect, carrier, new[] { carrier }, effect.Duration, null));
-        Until(() => RadiationCount("Announcements") > alarms, 0.65f, "The sampler missed a single Geiger pulse.");
         Advance(1);
-        Check(RadiationCount("Announcements") == alarms + 1, "One Geiger pulse created multiple alerts.");
+        Check(RadiationCount("Announcements") == alarms, "An unlocated pulse created an alert.");
+        var next = SpawnItem("irradiator".ToIdentifier(), 55);
+        Until(() => Knows(reporter, next), 3, "A real emitter was missed after an unlocated pulse.");
     }
 
     private void QuietReportSharesKnowledge() => CaptureRodEvents(events =>
@@ -352,7 +410,7 @@ internal sealed partial class OutpostScenarios
             Property(tasks[source], "Mode")?.ToString() == mode;
     }
 
-    private void IdentifiedGeigerSourceReplacesProvisionalSite()
+    private void UnmatchedGeigerPulseIsIgnored()
     {
         ResetRadiationResponse();
         var carrier = SpawnCharacter("assistant", 80, player: true);
@@ -367,15 +425,14 @@ internal sealed partial class OutpostScenarios
         var level = Enum.Parse(ModAssembly.GetType("EnhancedReactorAI.RadiationLevel", throwOnError: true)!, "Medium");
         var histories = (IDictionary)Field(response, "counterHistory")!;
 
+        int alarms = RadiationCount("Announcements");
         Measure();
-        var provisional = Field(histories[counter], "Provisional");
-        Check(provisional != null && Property(Property(provisional, "Key"), "Entity") == null,
-            "The unmatched pulse did not create a provisional site.");
-        var key = Property(provisional, "Key")!;
+        var tracks = (IDictionary)Field(response, "threats")!;
+        Check(tracks.Count == 0 && RadiationCount("Announcements") == alarms, "An unmatched pulse created a threat.");
         Contaminate(source, 40);
         Measure();
-        Check(!((IDictionary)Field(response, "threats")!).Contains(key) && Knows(witness, source) && Knows(source, source),
-            $"Confirming the emitter left the provisional site in shared knowledge. " +
+        Check(tracks.Count == 1 && Field(histories[counter], "Emitter") == source && Knows(witness, source) && Knows(source, source),
+            $"The following measurement did not identify exactly one emitter. " +
             $"Confirmed emitter: {Field(histories[counter], "Emitter")}. Source strength: " +
             $"{source.CharacterHealth.GetAfflictionStrengthByIdentifier(Contamination)}. Tracks: {DescribeRadiationTracks()}.");
 

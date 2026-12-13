@@ -89,7 +89,7 @@ internal sealed partial class OutpostScenarios
             ("outpost engineer disposes of a rod through an airlock without a suit", () => OceanCleanup(offerPressureSuit: false)),
             ("outpost engineer keeps the more protective suit for indoor ocean disposal", () => OceanCleanup(offerPressureSuit: true)),
             ("Geiger counter sound depends on the actual ER inventory and switch state", GeigerCounterSignal),
-            ("outpost reports an emitting item and a single unlocated Geiger pulse", OutpostRadiationItems),
+            ("outpost reports emitting items and ignores an unlocated Geiger pulse", OutpostRadiationItems),
             ("outpost Geiger alarms, independent all-clear and repeated alarm", OutpostRadiationAlerts),
             ("submarine Geiger alarms use local speech and radio", SubmarineRadiationAlerts),
             ("submarine radiation memory follows observations and yields to work and fire", SubmarineRadiationMovement),
@@ -98,7 +98,7 @@ internal sealed partial class OutpostScenarios
             ("submarine rod retreat avoids a known Geiger hazard", () => MixedThreatRefuge(onOutpost: false)),
             ("stalled submarine retreat switches to another refuge", StalledRodRetreat),
             ("a reported contaminated NPC waits and yields to assigned work", ContaminatedNpcWaits),
-            ("an identified Geiger source replaces a provisional site", IdentifiedGeigerSourceReplacesProvisionalSite),
+            ("an unmatched Geiger pulse does not mask a real source", UnmatchedGeigerPulseIsIgnored),
             ("a repeated Geiger approach does not make the emitter flee itself", RepeatedGeigerApproach),
             ("borrowed protection is returned after a safe interval", ReturnsBorrowedSuit),
             ("radiation refuge rejects flooding, fire and visible hostiles", RefugeRejectsNewHazards),
@@ -182,7 +182,17 @@ internal sealed partial class OutpostScenarios
             ("response refactor: a player order releases the guard without erasing the incident", PlayerOrderDefersArrest),
             ("response refactor: a scene reset releases the rod and lets a new job start", ResetRodResponse),
             ("player presence: only conscious players block submarine pickup", PlayerConsciousnessDuringCleanup),
-            ("player presence: entering before pickup cancels cleanup but carrying continues", PlayerEntersDuringCleanup)
+            ("player presence: entering before pickup cancels cleanup but carrying continues", PlayerEntersDuringCleanup),
+            ("Geiger startup ignores noise and waits for a fresh pulse", GeigerStartup),
+            ("legacy anonymous Geiger alerts expire or clear on silence", LegacyGeigerExpiry),
+            ("spray transition through open doorway", () => DoorSpray(false)),
+            ("spray transition worker steps back through door", () => DoorSpray(false, stepBack: true)),
+            ("spray transition door closes and reopens", () => DoorSpray(true)),
+            ("spray transition unconscious during treatment", () => PlayerSpray(PlayerCase.Collapse)),
+            ("spray transition wakes up during treatment", () => PlayerSpray(PlayerCase.Wakes)),
+            ("spray transition death mid-dose", () => PlayerSpray(PlayerCase.MidDeath)),
+            ("spray transition distant known corpse", () => KnownCorpse(true)),
+            ("spray transition missing emitter", () => KnownCorpse(false))
         };
         string? filter = Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER");
         if (!string.IsNullOrEmpty(filter))

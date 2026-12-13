@@ -59,7 +59,7 @@ For an equipment handoff, pin the replacement worker. Look for `Reserved equipme
 | Solid cyan line, yellow point, white diamond | Remaining native path, next waypoint and end. Orange and red segments enter rooms with known radiation. |
 | Dashed green line | Approved route for the highlighted worker. Numbered stops show planned exposure per leg. |
 | Red cross | Unreachable native path or rejected planning target when one was recorded. |
-| Gray, yellow, orange or red marker | Unreported physical source, unidentified signal, detected threat or high severity. A resolved marker lasts up to three seconds. |
+| Gray, yellow, orange or red marker | Unreported physical source, legacy unidentified signal, detected threat or high severity. A resolved marker lasts up to three seconds. |
 | Amber memory marker and dashed connector | The selected bot plans around a different location from the physical source. |
 
 The circle shows the source range. Actual detection also depends on the sensing rules. Knowledge counts use living human bots in the round. A report records its broadcast channel. A recipient may also have heard it locally. The risk value for a single source is a baseline before any route-specific gear changes or combined exposure.
@@ -72,9 +72,58 @@ The panel keeps up to 200 entries, groups repeated refusals and filters by the p
 
 Switch to Diagnostic before reproducing a failure. Use **Alt + left click [Save]** or the console save command. Include the approximate time, expected action and observed behavior with the ZIP. Review it before sharing. Character records use Player #ID for players, retain NPC names, roles and game IDs, and omit account, network and machine identifiers. The report includes the level seed and enabled content package names.
 
-Start with `summary.txt` for frequent retries and end reasons. Check `session.json` for the build and mods. Search `events.txt` by NPC or target, then join `events.jsonl` by round, event, task, attempt, threat and plan IDs. Follow the previous threat ID when a provisional signal is identified. A repeat row counts consecutive identical observations. Missing values may mean that a check never ran. Calculated risk and spray projections describe predictions. A returned use call or a decrease in tank charge alone cannot confirm a hit.
+Start with `summary.txt` for frequent retries and end reasons. Check `session.json` for the build and mods. Search `events.txt` by NPC or target, then join `events.jsonl` by round, event, task, attempt, threat and plan IDs. A repeat row counts consecutive identical observations. Missing values may mean that a check never ran. Calculated risk and spray projections describe predictions. A returned use call or a decrease in tank charge alone cannot confirm a hit.
 
 The `snapshots` folder contains state JSON and, in Diagnostic, timeline JSONL. Repeated attempts, stalls, a failed transfer, spending charge without improvement and a missing assignment can trigger captures. The timeline retains up to ten preceding seconds and adds up to three seconds afterward while recording continues. Save again after that interval to include the tail.
+
+### Treatment transitions
+
+Basic records `treatment.posture` with the old and new state and `threat.corpse` with the original threat ID and the state of the emitter handoff. Follow the same attempt ID across a collapse or recovery. Detailed adds `spray.position` on changes of approach, with both rooms, distance and reach. Diagnostic adds the door ID and gap opening when available. Compare `AcrossOpening` and `Blocked` with `spray.projection` and `treatment.result` to check actual progress.
+
+### Geiger readings
+
+Basic shows confirmed threat outcomes. Detailed adds one `geiger.match` per measurement and records rejected startup pulses. Use `npcId` for the carrier and `data.counter` for the device. `StartupStabilization` skips source checks. `NoMatchingSource` means no eligible source in the response area and `OutsideEmissionRange` means all checked sources were too far away. Neither creates an alert. `SourceIdentified` lists the source and threat IDs in matching order. `RememberedEmitter` marks an inference from recent contact. The nearest candidate's distance and range explain misses. The check count includes live rechecks between scans.
+
+Diagnostic adds `geiger.state` transitions (Started, Ready, Stopped) and pulse timing and positions at sampling. Compare the estimated onset with Started plus 0.6 seconds. A pulse that began earlier can still be playing at Ready. Routine misses do not trigger snapshots.
+
+## Extending diagnostics
+
+Choose the lowest level that needs each fact. Levels are cumulative. Detailed includes Basic, and Diagnostic includes both. Keep the main event small and link additional evidence through the relevant threat, task, attempt, plan or interaction IDs. Keep the task ID when another worker retries the same job and give each attempt a new ID.
+
+| Level | Question the report should answer | What to record |
+| --- | --- | --- |
+| Basic | What happened and why did the outcome change? | Threat discovery and resolution, task creation, assignment, stage changes, retries, cancellation reasons, failures and completion. Keep this affordable for continuous use in Release. |
+| Detailed | Why did the planner choose this option? | Candidate scores and rejection reasons, route alternatives, exposure calculations, resource availability, reservations and individual interaction checks. |
+| Diagnostic | What changed over time around a failure? | Bounded samples of movement, physical state and limb positions, automatic snapshots and their timelines. Manual snapshots remain available at every enabled level. |
+
+### Example: decontamination
+
+- **Basic** records who took the task, when the worker started spraying, whether treatment progressed and why the attempt ended. Spending charge without reducing contamination is worth reporting even at this level.
+- **Detailed** explains worker and equipment selection. Link the projected contact (`spray.projection`), the return from the device call (`spray.useReturned`) and the next observed dose result (`treatment.result`) using the interaction ID when available.
+- **Diagnostic** adds the worker and patient's positions, ladder and body state over time, and limb positions in the snapshot. Use these to investigate a stall or an ineffective spray.
+
+Distinguish observations from calculations and inferences. A ray intersection is a prediction. A returned device call, a charge decrease and a contamination change are separate observations. Mark an unconfirmed hit as unknown. If a check never ran, leave its result unevaluated.
+
+### Safety and cost
+
+- Check that recording is active and the level permits the event before computing diagnostic values, formatting strings or allocating collections. Off must skip all telemetry-only work. Reuse results from gameplay. Never repeat eligibility checks, objective validation, random selection, pathfinding or tool use for a report.
+- Reserve periodic sampling for Diagnostic. Bound its frequency, memory and snapshot rate using the existing [recorder limits](IMPLEMENTATION.md#debug-client-overlay). Group only consecutive identical low-value observations and preserve transitions, counts and timing.
+- Guard argument evaluation and observer callbacks separately from gameplay actions. Capture, rendering or storage failures must leave AI updates, dispatch, cleanup, native hooks and campaign saves operational. Send only serialized data to the background writer.
+- Use the shared character identity formatter for player names, including in snapshots. Keep NPC names, roles and game IDs. Exclude account, network and machine identifiers, absolute paths and raw exception messages from reports.
+
+### Review checklist
+
+Use the [server report checks](TEST.md#report-checks) and a scenario that exercises the changed behavior.
+
+1. Can Basic reconstruct the sequence and the reason for the outcome?
+2. Can Detailed explain the worker, equipment and route choices, including rejected alternatives?
+3. Does Diagnostic provide enough context to investigate relevant stalls or physical interactions?
+4. Can the reader follow related threats, tasks, attempts and plans across retries and handoffs?
+5. Does Off skip capture, and do gameplay outcomes and saves survive observer and storage failures?
+
+### Existing exceptions
+
+The current recorder includes per-dose charge and contamination values in Basic `treatment.result` events. Keep new per-interaction measurements in Detailed unless they are essential to explain a Basic outcome. Some existing task descriptions and stage strings are also prepared while recording is off. Guard new diagnostic-only preparation before it runs.
 
 ## Manual scenarios
 
@@ -82,4 +131,4 @@ Use the Debug package for Barotrauma `1.15.38.1`. In a `rod-floor` scene aboard 
 
 To test order priority, issue **Wait** once the responder has the rod in hand or in tongs. Verify they release the rod and follow the order. Leave the dropped rod's compartment so another informed crew member can take over if a suitable destination is available.
 
-To check route exposure, use `geiger character` to create a patient and let a worker hear the alert. Place a charged sprayer nearby. Repeat with a reported source in a room on the way and compare where the worker goes. Record the rooms the worker actually enters, the worker's gear, and which reports they heard. Character sources contribute 5% of their strongest reported level per compartment during treatment. Rods and unidentified readings retain their full contribution. A short crossing can still fit the task's exposure limit. For cleanup, make the current destination unavailable while the worker is carrying the rod and watch for a new delivery destination.
+To check route exposure, use `geiger character` to create a patient and let a worker hear the alert. Place a charged sprayer nearby. Repeat with a reported source in a room on the way and compare where the worker goes. Record the rooms the worker actually enters, the worker's gear, and which reports they heard. Character sources contribute 5% of their strongest reported level per compartment during treatment. Rods retain their full contribution. A short crossing can still fit the task's exposure limit. For cleanup, make the current destination unavailable while the worker is carrying the rod and watch for a new delivery destination.

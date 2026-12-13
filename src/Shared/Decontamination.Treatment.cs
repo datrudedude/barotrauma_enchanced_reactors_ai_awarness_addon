@@ -30,6 +30,7 @@ internal sealed partial class Decontamination
         private bool announcedSpray;
         private double suitDeadline = Timing.TotalTimeUnpaused + 6;
         private double? noProgressSince;
+        private double? doorBlockedSince;
         private float? previousContamination;
         private float? previousCharge;
         private Item? previousTank;
@@ -42,7 +43,12 @@ internal sealed partial class Decontamination
         private Vector2 aimCorrection;
         private bool corpseContact;
         private int? interactionId;
-        private bool recordedDeath;
+        private enum Posture { Awake, Unconscious, Dead }
+        private static Posture State(Character target) => target.IsDead ? Posture.Dead :
+            target.IsUnconscious ? Posture.Unconscious : Posture.Awake;
+        private Posture posture = State(episode.Target);
+        private string? lastPositionReason;
+        internal string? FailureReason { get; private set; }
         private static readonly LimbType[] AimPoints = { LimbType.Torso, LimbType.Waist, LimbType.Head };
 
         internal Character Worker => character;
@@ -111,16 +117,18 @@ internal sealed partial class Decontamination
             coordinator.ReviewPickups(character);
             if (!CanContinue)
             {
-                if (!coordinator.TryReplacePlan(this)) { Abandon = true; }
+                if (!coordinator.TryReplacePlan(this)) { FailureReason = "treatment conditions invalid"; Abandon = true; }
                 return;
             }
             ObserveTreatment();
             if (IsCompleted || Abandon) { return; }
-            if (!NeedsTreatment(Target) || Shower && RadiationSources.Contamination(Target) <= 1)
+            if (!coordinator.NeedsTreatment(Target) || Shower && RadiationSources.Contamination(Target) <= 1)
             {
+                FailureReason = "patient no longer contaminated";
                 Abandon = true;
                 return;
             }
+            if (coordinator.radiation.AwaitingCorpseEmitter(Target)) { return; }
             if (PrepareSuit(deltaTime))
             {
                 coordinator.DebugStep(character, "Acquire suit");
@@ -137,6 +145,7 @@ internal sealed partial class Decontamination
 
         internal void ObserveTreatment()
         {
+            if (!Shower && posture != State(Target)) { ResetPosture(); }
             float remaining = RadiationSources.Contamination(Target);
             bool consumed = previousTank?.Condition < previousCharge;
             bool reduced = remaining < previousContamination;
@@ -185,7 +194,7 @@ internal sealed partial class Decontamination
                     episode.Partial = true;
                 }
             }
-            if (usedDevice && (Shower ? remaining <= 1 : !NeedsTreatment(Target)))
+            if (usedDevice && (Shower ? remaining <= 1 : !coordinator.NeedsTreatment(Target)))
             {
                 coordinator.Complete(this);
                 IsCompleted = true;
@@ -330,17 +339,6 @@ internal sealed partial class Decontamination
                 return;
             }
             if (Device.GetComponent<RepairTool>() is not { } nozzle) { Abandon = true; return; }
-            if (Target.IsDead && !recordedDeath)
-            {
-                recordedDeath = true;
-                aimCorrection = Vector2.Zero;
-                crossDirection = 0;
-                loggedDose = false;
-                aimIndex = 0;
-                nextAdjustment = 0;
-                noProgressSince = null;
-                LogSpray("corpse", force: true);
-            }
             var aim = Target.AnimController.GetLimb(AimPoints[aimIndex])?.WorldPosition ??
                 Target.AnimController.GetLimb(LimbType.Torso)?.WorldPosition ?? Target.WorldPosition;
             var from = character.AnimController.AimSourceWorldPos;
@@ -350,9 +348,36 @@ internal sealed partial class Decontamination
             float approach = nozzle.Range * SprayApproachFraction;
             bool prone = !Target.IsClimbing && (Target.IsDead || Target.IsUnconscious);
             float reach = prone ? nozzle.Range * 0.8f : approach + 30;
-            bool inReach = character.CurrentHull == Target.CurrentHull && offset.LengthSquared() <= reach * reach &&
-                (prone || character.CanSeeTarget(Target));
+            bool across = character.CurrentHull != Target.CurrentHull;
+            bool near = offset.LengthSquared() <= reach * reach;
+            var opening = across && near ? Passage(character.CurrentHull, Target.CurrentHull) : null;
+            bool inReach = near && (across ? opening is { Open: > 0 } &&
+                Submarine.CheckVisibility(Submarine.GetRelativeSimPositionFromWorldPosition(from, character.Submarine, null),
+                    Submarine.GetRelativeSimPositionFromWorldPosition(aim, character.Submarine, null)) == null :
+                prone || character.CanSeeTarget(Target));
+            if (Diagnostics.Detailed)
+            {
+                PositionDecision(character.IsClimbing ? "Climbing" : !near ? "OutOfRange" : !inReach ? "Blocked" :
+                    across ? "AcrossOpening" : "InRange", offset, reach);
+            }
+            if (!inReach && opening?.ConnectedDoor != null && !character.IsClimbing)
+            {
+                // A powered door can briefly close between doses. Keep the kit while it cycles.
+                doorBlockedSince ??= Timing.TotalTimeUnpaused;
+                if (Timing.TotalTimeUnpaused - doorBlockedSince < 0.75)
+                {
+                    SteeringManager.Reset();
+                    coordinator.DebugStep(character, "Wait for opening");
+                    return;
+                }
+            }
+            else { doorBlockedSince = null; }
             if (character.IsClimbing || (Target.IsClimbing && !inReach))
+            {
+                MoveToLanding(aim, reach, deltaTime);
+                return;
+            }
+            if (!inReach && (opening != null || landing != null || retryLanding || travel?.Target == Target && travel.IsCompleted))
             {
                 MoveToLanding(aim, reach, deltaTime);
                 return;
@@ -365,6 +390,7 @@ internal sealed partial class Decontamination
                 GoTo(Target, deltaTime, closeEnough: approach);
                 return;
             }
+            if (travel?.Target == Target || travel?.Target is WayPoint) { travel = null; }
             // After a climb the hands can settle at a different height. Leave room for the
             // barrel offset without backing out of range of a high target.
             double now = Timing.TotalTimeUnpaused;
@@ -537,13 +563,23 @@ internal sealed partial class Decontamination
             }
         }
 
+        private static Gap? Passage(Hull? from, Hull? to)
+        {
+            if (from == null || to == null || from.Submarine != to.Submarine) { return null; }
+            foreach (var gap in from.ConnectedGaps)
+            {
+                if (gap.IsHorizontal && gap.linkedTo.Contains(to)) { return gap; }
+            }
+            return null;
+        }
+
         private static float HorizontalRangeSquared(float reach, float height) =>
             (reach - 10) * (reach - 10) - height * height;
 
         private void MoveToLanding(Vector2 aim, float reach, float deltaTime)
         {
-            coordinator.DebugStep(character, "Move off ladder");
-            ladderApproach = true;
+            ladderApproach |= character.IsClimbing || Target.IsClimbing;
+            coordinator.DebugStep(character, ladderApproach ? "Move off ladder" : "Find spray position");
             noProgressSince = null;
             if (retryLanding && Timing.TotalTimeUnpaused < nextTravelReview) { return; }
             if (landing == null || travel?.Target != landing || Timing.TotalTimeUnpaused >= nextTravelReview)
@@ -577,11 +613,12 @@ internal sealed partial class Decontamination
             }
             if (!Follow(travel, landing, deltaTime)) { DeferSpray(); }
 
-            bool IsSuitable(WayPoint point) => !point.Removed && point.CurrentHull == Target.CurrentHull &&
+            bool IsSuitable(WayPoint point) => !point.Removed && point.CurrentHull is { } hull &&
+                (hull == Target.CurrentHull || Passage(hull, Target.CurrentHull) is { Open: > 0 }) &&
                 point.SpawnType == SpawnType.Path && ThreatAvoidance.IsGroundWaypoint(point) &&
                 (!missedLandings.TryGetValue(point, out var missed) || Vector2.DistanceSquared(missed, aim) > 30 * 30) &&
                 (!Target.IsClimbing || HorizontalRangeSquared(reach, aim.Y - point.WorldPosition.Y) >= SpraySpacing * SpraySpacing) &&
-                Vector2.DistanceSquared(point.WorldPosition, aim) <= reach * reach &&
+                Vector2.DistanceSquared(point.WorldPosition, aim) <= reach * reach && ThreatAvoidance.IsSafeFor(character, hull) &&
                 Submarine.CheckVisibility(point.SimPosition,
                     Submarine.GetRelativeSimPositionFromWorldPosition(aim, point.Submarine, null)) == null;
 
@@ -598,6 +635,53 @@ internal sealed partial class Decontamination
             LogSpray("no reachable position", force: true);
             NoSprayPosition = true;
             Abandon = true;
+        }
+
+        private void ResetPosture()
+        {
+            var previous = posture;
+            posture = State(Target);
+            aimCorrection = Vector2.Zero;
+            crossDirection = aimIndex = 0;
+            loggedDose = retryLanding = ladderApproach = false;
+            nextAdjustment = nextTravelReview = 0;
+            noProgressSince = null;
+            doorBlockedSince = null;
+            episode.Misses.Clear();
+            missedLandings.Clear();
+            landing = null;
+            if (travel?.Target == Target || travel?.Target is WayPoint) { travel = null; }
+            if (posture == Posture.Dead)
+            {
+                // Loss of the living affliction on death is not a successful dose.
+                previousContamination = null;
+                usedDevice = false;
+            }
+            if (!Diagnostics.Enabled) { return; }
+            try
+            {
+                DebugTelemetry.Current?.Record("treatment.posture", character, Target,
+                    new { previous = previous.ToString(), current = posture.ToString() });
+            }
+            catch (Exception error) { Diagnostics.Fault(error); }
+        }
+
+        private void PositionDecision(string reason, Vector2 offset, float reach)
+        {
+            if (lastPositionReason == reason) { return; }
+            lastPositionReason = reason;
+            try
+            {
+                var gap = Diagnostics.Level == LogLevel.Diagnostic && character.CurrentHull != Target.CurrentHull
+                    ? Passage(character.CurrentHull, Target.CurrentHull)
+                    : null;
+                DebugTelemetry.Current?.Record("spray.position", character, Target, new
+                {
+                    reason, workerRoom = character.CurrentHull?.ID, patientRoom = Target.CurrentHull?.ID,
+                    distance = offset.Length(), reach, door = gap?.ConnectedDoor?.Item.ID, opening = gap?.Open
+                }, confidence: "Calculated");
+            }
+            catch (Exception error) { Diagnostics.Fault(error); }
         }
 
         private void RememberDose()
@@ -639,7 +723,12 @@ internal sealed partial class Decontamination
             }
             if (Follow(travel, destination, deltaTime)) { return true; }
             travel = null;
-            if (!optional) { Abandon = true; }
+            if (!optional && destination == Target && !Shower)
+            {
+                retryLanding = true;
+                nextTravelReview = 0;
+            }
+            else if (!optional) { FailureReason = "equipment travel failed"; Abandon = true; }
             return false;
         }
 
