@@ -19,6 +19,8 @@ For pull requests targeting `main` and pushes to `main`, GitHub Actions runs `ac
 
 If you change packaging or release scripts, run [WorkshopRelease.Tests.ps1](../tests/WorkshopRelease.Tests.ps1) from the repository root with `pwsh -NoProfile -File tests/WorkshopRelease.Tests.ps1`. These CI checks use local fixtures and require no game installation or GitHub or Steam access.
 
+The change note tests use PowerShell 7's built-in Markdown parser and excerpts from v0.5.0. They check plain-text headings, list indentation, paragraph spacing, links, emphasis, quotes, code, Unicode, VDF escaping and the fallback for empty notes.
+
 Set `ENHANCED_REACTOR_RADIATION_BENCHMARK=1` and run the same script to time the seeded outpost fixture with six counters switched off and then switched on. It reports mean and 95th-percentile post-update hook time, Geiger sampling passes, source scans, and refuge searches. For before-and-after comparisons, run the same scenario runner and staged fixture with each server DLL in a separate process. The timings cover the addon hook on this fixture and vary with the machine and station.
 
 ## How the simulation works

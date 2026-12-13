@@ -34,6 +34,34 @@ $unicode = [string][char]0x0416
 $notes = "English: `"quoted`"`r`n${unicode}: back\slash"
 Assert-Equal (Get-WorkshopChangeNote $notes ([Version]'0.4.0')) ('English: \"quoted\"' + "`n${unicode}: back\\slash")
 Assert-Rejected { ConvertTo-WorkshopVdfValue "a`0b" } '*unsupported control character*'
+Assert-Rejected { Get-WorkshopChangeNote "## a`0b" ([Version]'0.5.0') } '*unsupported control character*'
+Assert-Equal (Get-WorkshopChangeNote '---' ([Version]'0.5.0')) 'Version 0.5.0'
+
+# Excerpts from the v0.5.0 GitHub release.
+$releaseNotes = @'
+## DECONSOL USAGE
+
+- Contaminated NPCs can now find and use decontamination showers on their own.
+- NPCs can use sprayers loaded with Deconsol to decontaminate other friendly NPCs.
+
+## OTHER CHANGES
+
+- Added native Linux support.
+- Updated compatibility with Barotrauma 1.15.38.1.
+'@
+$expectedNote = $releaseNotes.Replace('## ', '').Replace("`r`n", "`n")
+Assert-Equal (Get-WorkshopChangeNote $releaseNotes ([Version]'0.5.0')) $expectedNote
+Assert-Equal (ConvertTo-WorkshopPlainText $expectedNote) $expectedNote
+Assert-Equal (ConvertTo-WorkshopPlainText '**Bold** *Italic* ~~Deleted~~ `Deconsol`') 'Bold Italic Deleted Deconsol'
+Assert-Equal (ConvertTo-WorkshopPlainText '[**Details**](https://example.org/a_b)') 'Details (https://example.org/a_b)'
+Assert-Equal (ConvertTo-WorkshopPlainText '<https://example.org>') 'https://example.org'
+Assert-Equal (ConvertTo-WorkshopPlainText "> Important`n`n---`n`n`n`nNext") "Important`n`nNext"
+Assert-Equal (ConvertTo-WorkshopPlainText "1. First`n   * Nested`n2. Second") "1. First`n   - Nested`n2. Second"
+Assert-Equal (ConvertTo-WorkshopPlainText "- First`n`n  More`n`n- Next") "- First`n`n  More`n`n- Next"
+Assert-Equal (ConvertTo-WorkshopPlainText "<!-- Draft -->`n`nVisible") 'Visible'
+Assert-Equal (ConvertTo-WorkshopPlainText "~~~text`n## code`n`n  **literal**`n~~~") "## code`n`n  **literal**"
+Assert-Equal (ConvertTo-WorkshopPlainText 'Fix #21 in NPC_AI (2 * 3)') 'Fix #21 in NPC_AI (2 * 3)'
+Assert-Equal (Get-WorkshopChangeNote "## **$unicode**`n`n$notes" ([Version]'0.5.0')) ("${unicode}`n`n" + 'English: \"quoted\"' + "`n${unicode}: back\\slash")
 
 $fixture = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) "workshop-release-test-$([Guid]::NewGuid().ToString('N'))")
 $repoRoot = $fixture.FullName
