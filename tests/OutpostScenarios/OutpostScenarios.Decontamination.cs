@@ -287,7 +287,8 @@ internal sealed partial class OutpostScenarios
         RemoveDecontaminationSupplies();
         var worker = SpawnCharacter("engineer", -85);
         var subject = SpawnCharacter("assistant", 55);
-        var observer = SpawnCharacter("assistant", -130, player: true);
+        // Stay within detection range as the body falls, clear of the engineer's spray path.
+        var observer = SpawnCharacter("assistant", 155, player: true);
         HoldPosition(worker);
         subject.Kill(CauseOfDeathType.Unknown, null);
         var emitter = new Item(ItemPrefab.Prefabs["corpseirradiator2".ToIdentifier()], subject.Position, subject.Submarine);
@@ -298,7 +299,9 @@ internal sealed partial class OutpostScenarios
         var tank = SpawnItem(DeconsolId, -80);
         Check(sprayer.OwnInventory.TryPutItem(tank, worker), "Could not load the scenario sprayer.");
         var counter = CarryCounter(observer);
-        Until(() => Knows(worker, subject), 5, "The engineer did not recognize the contaminated corpse.");
+        Until(() => Knows(worker, subject), 5, failure: null);
+        Check(Knows(worker, subject), "The engineer did not recognize the contaminated corpse. " +
+            $"Observer-to-corpse distance at timeout: {Vector2.Distance(observer.WorldPosition, subject.WorldPosition):F1}.");
         counter.Remove();
         ((HumanAIController)worker.AIController).ObjectiveManager.SetForcedOrder(null);
         Until(() => emitter.Removed && TreatmentOf(worker) == null, 20,
