@@ -50,6 +50,9 @@ internal sealed class ThreatAvoidance(ResponseTasks assignments)
         {
             return;
         }
+#if CLIENT && DEBUG
+        assignments.Describe(npc, refuge, $"{mode} to {refuge.DisplayName.Value}");
+#endif
         tasks[npc] = new(mode, refuge, sourceRoom, goal, until, new MovementProgress(), anchor, hold);
         manager.AddObjective(goal);
         manager.SortObjectives();
@@ -59,6 +62,10 @@ internal sealed class ThreatAvoidance(ResponseTasks assignments)
     {
         if (Get(npc, mode) is not { } task) { return; }
         tasks.Remove(npc);
+#if CLIENT && DEBUG
+        assignments.Reason(npc, task.Goal.IsCompleted ? "arrived" : task.Goal.Abandon ? "movement abandoned" :
+            "danger or refuge changed");
+#endif
         assignments.End(npc, task.Goal);
         // GoTo.OnAbandon can face the destination and needs the NPC's live collider.
         if (npc.Removed) { return; }

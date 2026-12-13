@@ -20,6 +20,9 @@ internal sealed class ProtectionGear(ResponseTasks tasks, Action<Character, Inve
         inspect(npc, suit.ParentInventory);
         if (!npc.Inventory.TryPutItem(suit, npc, new[] { InvSlotType.OuterClothes })) { return false; }
         loans[npc] = new Loan(suit, storage, hazards.ToArray());
+#if CLIENT && DEBUG
+        DebugTelemetry.Current?.Log(npc, suit, "Equipped protection");
+#endif
         return true;
     }
 
@@ -46,6 +49,9 @@ internal sealed class ProtectionGear(ResponseTasks tasks, Action<Character, Inve
                 continue;
             }
             loan.SafeSince ??= now;
+#if CLIENT && DEBUG
+            DebugTelemetry.Current?.Wait(loan.Suit, ResponseTaskKind.ProtectionReturn, $"#{npc.ID} safe for {now - loan.SafeSince:F0}/5s");
+#endif
             if (now - loan.SafeSince < 5) { continue; }
 
             if (!TryStore(loan.Storage))
@@ -56,7 +62,14 @@ internal sealed class ProtectionGear(ResponseTasks tasks, Action<Character, Inve
                     .Any(TryStore);
                 if (!stored) { loan.Suit.Drop(npc); }
             }
-            if (!npc.HasEquippedItem(loan.Suit, InvSlotType.OuterClothes)) { loans.Remove(npc); }
+            if (!npc.HasEquippedItem(loan.Suit, InvSlotType.OuterClothes))
+            {
+#if CLIENT && DEBUG
+                DebugTelemetry.Current?.Decisions.Remove(loan.Suit);
+                DebugTelemetry.Current?.Log(npc, loan.Suit, "Released protection");
+#endif
+                loans.Remove(npc);
+            }
 
             bool TryStore(Item? storage)
             {

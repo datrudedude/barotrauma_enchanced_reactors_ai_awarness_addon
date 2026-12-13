@@ -60,7 +60,13 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
             var refuge = avoidance.FindRefuge(npc, room, hull => HasRod(hull, npc) ||
                 radiation.KnownRods(npc).Any(rod => radiation.RodCrossing(npc, rod, hull)),
                 ignoreClosedGaps: npc.IsEscorted);
-            if (refuge == null) { continue; }
+            if (refuge == null)
+            {
+#if CLIENT && DEBUG
+                DebugTelemetry.Current?.Log(npc, room, "Rod avoidance: no safe refuge", true);
+#endif
+                continue;
+            }
             avoidance.Move(npc, refuge, room, AvoidanceMode.SubmarineRod);
         }
     }
@@ -78,6 +84,9 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
             Item rod = job.Rod;
             if (task.ShouldYieldToPlayer())
             {
+#if CLIENT && DEBUG
+                task.DebugReason = "player returned before pickup";
+#endif
                 task.Cancel();
                 continue;
             }
@@ -89,6 +98,10 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
                       !hazards.Any(source => source.Rod == rod && source.Room?.Submarine == task.Submarine &&
                           source.Room.FireSources.Count == 0)))
             {
+#if CLIENT && DEBUG
+                task.DebugReason = task.Abandon ? "objective abandoned" : npc.BothHandsDisabled ? "hands disabled" :
+                    npc.CurrentHull?.Submarine != task.Submarine ? "left submarine" : "worker, source or room changed";
+#endif
                 task.Cancel();
                 if (job.Failed || job.FailedDestination != null || !CanRespond(npc) ||
                     !ResponseEligibility.CanWork(npc) || npc.BothHandsDisabled)
@@ -110,14 +123,39 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
                 retryAt.ContainsKey(hazard.Rod) || cleanupAssignments.IsAssigned(hazard.Rod) ||
                 PlayerPresent(hazard.Room))
             {
+#if CLIENT && DEBUG
+                if (DebugTelemetry.Current is { } debug && hazard.Rod.ParentInventory == null &&
+                    !cleanupAssignments.IsAssigned(hazard.Rod))
+                {
+                    debug.Wait(hazard.Rod, ResponseTaskKind.RodCleanup, hazard.Room?.FireSources.Count > 0 ?
+                        "fire in room" : retryAt.ContainsKey(hazard.Rod) ? "retry cooldown" : "player present");
+                }
+#endif
                 continue;
             }
-            var candidates = Character.CharacterList.Where(npc => npc.CurrentHull?.Submarine == sub &&
-                    CanRespond(npc) && ResponseEligibility.CanWork(npc) && npc.AIController is HumanAIController &&
-                    !npc.BothHandsDisabled && radiation.KnowsRodAt(npc, hazard.Rod, hazard.Room) &&
-                    !cleanupAssignments.IsResponding(npc) &&
-                    !FirefighterPreference.HasFireWork(((HumanAIController)npc.AIController).ObjectiveManager)).ToArray();
-            if (candidates.Length == 0) { continue; }
+#if CLIENT && DEBUG
+            DebugTelemetry.Current?.Begin(hazard.Rod, ResponseTaskKind.RodCleanup, "no eligible worker");
+#endif
+            var candidates = Character.CharacterList.Where(npc =>
+            {
+                if (npc.CurrentHull?.Submarine != sub || !CanRespond(npc) || !ResponseEligibility.CanWork(npc) ||
+                    npc.AIController is not HumanAIController ai) { return false; }
+                string? reason = npc.BothHandsDisabled ? "hands disabled" :
+                    !radiation.KnowsRodAt(npc, hazard.Rod, hazard.Room) ? "location unknown" :
+                    cleanupAssignments.IsResponding(npc) ? "already cleaning" :
+                    FirefighterPreference.HasFireWork(ai.ObjectiveManager) ? "fire emergency" : null;
+#if CLIENT && DEBUG
+                if (reason != null) { DebugTelemetry.Current?.Reject(npc, hazard.Rod, reason); }
+#endif
+                return reason == null;
+            }).ToArray();
+            if (candidates.Length == 0)
+            {
+#if CLIENT && DEBUG
+                DebugTelemetry.Current?.Wait(hazard.Rod, ResponseTaskKind.RodCleanup, "no informed available worker");
+#endif
+                continue;
+            }
             var assignment = cleanupAssignments.Assign(hazard.Rod, sub, candidates,
                 () => Item.ItemList.Where(item => !item.Removed && OutpostEquipment.IsInSubmarine(item, sub)).ToArray(), now);
             if (assignment is { } selected)

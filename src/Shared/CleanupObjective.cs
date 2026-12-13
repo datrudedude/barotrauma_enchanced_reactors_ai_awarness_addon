@@ -11,6 +11,9 @@ internal sealed class CleanupObjective(EngineerCleanup job, Submarine submarine,
     private MovementProgress progress = new();
     private double nextAction = Timing.TotalTimeUnpaused + (submarine.Info.IsOutpost ? 0.25 : 0);
     private bool released;
+#if CLIENT && DEBUG
+    internal string DebugReason = "cancelled: job or route invalid";
+#endif
 
     internal EngineerCleanup Job { get; } = job;
     internal Submarine Submarine { get; } = submarine;
@@ -35,9 +38,15 @@ internal sealed class CleanupObjective(EngineerCleanup job, Submarine submarine,
 
     protected override void Act(float deltaTime)
     {
-        if (Abandon || ResponseTasks.HasPlayerOrder(character) || ShouldYieldToPlayer() ||
-            !Job.IsConfirming && ExposedRod.GetRoom(Job.Rod)?.FireSources.Count > 0)
+        string? interruption = Abandon ? "objective abandoned" :
+            ResponseTasks.HasPlayerOrder(character) ? "player order" :
+            ShouldYieldToPlayer() ? "player returned before pickup" :
+            !Job.IsConfirming && ExposedRod.GetRoom(Job.Rod)?.FireSources.Count > 0 ? "fire in source room" : null;
+        if (interruption != null)
         {
+#if CLIENT && DEBUG
+            DebugReason = interruption;
+#endif
             Cancel();
             return;
         }
@@ -50,10 +59,17 @@ internal sealed class CleanupObjective(EngineerCleanup job, Submarine submarine,
                     progress.IsStalled(character, movement.Target, true, now))
             {
                 Job.MarkMovementFailed(movement.Target);
+#if CLIENT && DEBUG
+                DebugReason = "movement stalled or abandoned";
+#endif
                 Cancel();
                 return;
             }
-            if (!assignments.Continue(Job, now, Move, StopMovement) || Job.IsConfirming && !Job.IsClosingCrate)
+            bool continuing = assignments.Continue(Job, now, Move, StopMovement);
+#if CLIENT && DEBUG
+            assignments.DebugStep(Job);
+#endif
+            if (!continuing || Job.IsConfirming && !Job.IsClosingCrate)
             {
                 Cancel();
                 return;
@@ -89,6 +105,9 @@ internal sealed class CleanupObjective(EngineerCleanup job, Submarine submarine,
 
     public override void OnDeselected()
     {
+#if CLIENT && DEBUG
+        DebugReason = "objective deselected";
+#endif
         Cancel();
         base.OnDeselected();
     }

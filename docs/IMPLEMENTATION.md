@@ -9,6 +9,18 @@
 - The Debug client registers `erai_test` through `IDebugConsole`. It opens an isolated single-player round and uses native entities and Enhanced Reactors effects. Scene cleanup reuses the plugin reset while retaining the current outpost's stock state. The [test guide](TEST.md) covers the commands.
 - Manual reset cancels AI objectives while participants still exist. The Debug client reports reset failures with the failing step and logs the first full stack of each distinct addon update failure per round.
 
+## Debug client overlay
+
+The compact task panel fits its rows up to 300 pixels wide and 35% of screen height. Focused and detailed views allow 420 pixels and 60% of screen height. The renderer uses the measured panel rectangle for scrolling, mouse targeting and label placement, leaving the space below it free. Hiding history only changes presentation.
+
+The Debug client registers the local `erai_debug` command through `IDebugConsole` and renders through `PluginGameModeDrawDelegate` in the existing screen-space sprite batch. The command rejects multiplayer sessions. The server and Release assemblies exclude the overlay. See [visual AI diagnostics](DEBUG.md#visual-ai-diagnostics) for controls.
+
+[DebugTelemetry](../src/Client/DebugTelemetry.cs) subscribes to threat events while enabled. Debug-only calls record outcomes at the existing eligibility, ranking, route search, reservation and task lifecycle branches. Waiting rows summarize observed requests and expire after 1.5 seconds without a refresh. The panel keeps a bounded in-memory history. Existing response tracing is independent.
+
+[DebugHistory](../src/Client/DebugHistory.cs) buffers each event into a temporary UTF-8 file before the panel groups repeated entries. Scene resets insert a separator. The overlay retains the recording after it stops and closes the temporary file on the next start or plugin unload. The local `save` command and footer button copy the recording to a new file and restore the append position. Export errors are reported in F3.
+
+[DebugSnapshot](../src/Client/DebugSnapshot.cs) captures assignments, objectives, planning knowledge and hazards every 0.25 seconds of unpaused game time. It reads physical emitters separately because accessing the simulation's lazy rod sample can change housekeeping state. Rendering projects live positions and remaining path nodes through the game camera each frame. It never asks the objective manager to validate orders or runs a path search. Disabling or resetting the overlay releases its snapshots, event subscription and in-memory panel history. An overlay capture or drawing exception disables diagnostics and reports the error to F3.
+
 ## Hazard detection
 
 [RadiationThreats](../src/Shared/RadiationThreats.cs) defines the common threat snapshot. It carries the kind, source identity, compartment-relative position, range, and severity. Item and character sources use their entity as identity. A reading with no identified emitter uses a compartment and a cell within it.

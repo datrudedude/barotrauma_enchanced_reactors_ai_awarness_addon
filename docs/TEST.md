@@ -33,6 +33,19 @@ Each scenario resets reputation before it starts. Cleanup removes temporary char
 
 Install a [local Debug build](DEBUG.md), then enable Enhanced Reactors and the local addon. Open the console with **F3** in the main menu. These commands are available in the Debug client for single-player sessions.
 
+### Visual diagnostics checks
+
+The server suite exercises simulation behavior. Verify the [overlay](DEBUG.md#visual-ai-diagnostics) in a running Debug client.
+
+1. At 1280×720 and 1920×1080, start `erai_debug` in an ordinary single-player round. Check single-line NPC labels and a short panel with zero tasks. Accumulate events with history collapsed, then Alt-click the history footer and scroll back to the earlier events. Toggle `erai_debug full` and each layer. Check that the panel shrinks again, leaves the inventory clear and allows cards below it. Verify hover, Alt-click pinning and focus by ID. Zoom and pan in a busy outpost. Cards should stay on screen and paths should follow the moving submarine.
+2. Load the submarine sandbox and enable the overlay before starting `rod-floor`. Compare the physical marker with the known-by list. Stay in the room, leave, then return before pickup. Check the waiting reason, worker and rejection details, path and cancellation. Repeat with a **Wait** order after pickup and check resource release.
+3. Block the selected destination during delivery. Check the revised stops, cost, exposure and history. Compare solid native waypoints with the approved dashed route. Check vanilla reactor operation in the selected engineer's objective chain.
+4. Use the Geiger character scene and add another source. Compare the witnesses, patient, supply reservations and treatment steps. Move a source out of view and compare its actual location with the selected worker's memory. Clear a source and verify that unrelated knowledge remains.
+5. Reset the scene and check that the previous pin and history disappear. End the round and verify that diagnostics are off. Verify that the command is unavailable in Release and refuses multiplayer use in Debug.
+6. Record more than 200 events with history collapsed. Pin one worker and run `erai_debug save`. Check the F3 path and verify chronological events for multiple workers, repeated refusals and readable non-ASCII names. Reset the scene, generate more events and Alt-click **[Save]**. Verify that the new file retains the first recording, a reset marker and the new events. Check that the first file is unchanged. After `erai_debug off`, save again before starting a fresh recording. Confirm that the fresh recording excludes the previous events.
+
+### Scene commands
+
 | Command | What to try |
 | --- | --- |
 | `erai_test list` | List the commands. |

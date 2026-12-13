@@ -15,6 +15,28 @@ internal sealed class ResponseTasks
     private readonly HashSet<Character> changed = new();
     private double nextReview;
 
+#if CLIENT && DEBUG
+    internal IEnumerable<DebugJob> DebugJobs => active.Select(pair =>
+        new DebugJob(pair.Key, pair.Value.Kind, pair.Value.Target, pair.Value.Step,
+            reservations.Where(r => ReferenceEquals(r.Value, pair.Value.Owner)).Select(r => r.Key).ToArray(),
+            (pair.Value.Owner as EngineerCleanup)?.Route ?? Decontamination.DebugRoute(pair.Value.Owner)));
+
+    internal void Describe(Character npc, Entity target, string step)
+    {
+        if (!active.TryGetValue(npc, out var job)) { return; }
+        job.Target = target;
+        job.Step = step;
+        DebugTelemetry.Current?.Assigned(npc, job.Kind, target, step);
+    }
+
+    internal void Step(Character npc, string step)
+    {
+        if (!active.TryGetValue(npc, out var job) || job.Step == step) { return; }
+        job.Step = step;
+        DebugTelemetry.Current?.Log(npc, job.Target, $"{job.Kind}: {step}");
+    }
+#endif
+
     internal ResponseTasks(ThreatEvents events)
     {
         events.Raised += occurrence =>
@@ -31,13 +53,18 @@ internal sealed class ResponseTasks
         };
     }
 
-    internal bool CanStart(Character npc, ResponseTaskKind kind) =>
-        !npc.Removed && !npc.IsDead && !HasPlayerOrder(npc) &&
-        (!active.TryGetValue(npc, out var current) || current.Kind < kind);
+    internal bool CanStart(Character npc, ResponseTaskKind kind) => Blocker(npc, kind) == null;
+
+    internal string? Blocker(Character npc, ResponseTaskKind kind) =>
+        npc.Removed || npc.IsDead ? "unavailable" : HasPlayerOrder(npc) ? "player order" :
+        active.TryGetValue(npc, out var current) && current.Kind >= kind ? "equal or higher task priority" : null;
 
     internal bool TryStart(Character npc, ResponseTaskKind kind, object owner, Action stop, Func<bool>? valid = null)
     {
         if (!CanStart(npc, kind)) { return false; }
+#if CLIENT && DEBUG
+        if (active.TryGetValue(npc, out var prior)) { prior.Reason = $"superseded by {kind}"; }
+#endif
         Stop(npc);
         active.Add(npc, new(kind, owner, stop, valid));
         if (ResponseTrace.Enabled) { ResponseTrace.Write($"start npc={npc.ID} task={kind}"); }
@@ -48,6 +75,9 @@ internal sealed class ResponseTasks
     {
         if (active.TryGetValue(npc, out var current) && ReferenceEquals(current.Owner, owner))
         {
+#if CLIENT && DEBUG
+            DebugTelemetry.Current?.Ended(npc, current.Kind, current.Target, current.Reason);
+#endif
             active.Remove(npc);
         }
     }
@@ -65,6 +95,9 @@ internal sealed class ResponseTasks
         {
             if (ResponseTrace.Enabled && resource != null) { ResponseTrace.Write($"reserve {resource.ID} for {owner.GetType().Name}"); }
             if (resource != null) { reservations[resource] = owner; }
+#if CLIENT && DEBUG
+            if (resource != null) { DebugTelemetry.Current?.Resource(owner, resource, true); }
+#endif
         }
         return true;
     }
@@ -75,6 +108,9 @@ internal sealed class ResponseTasks
             .Select(pair => pair.Key).ToArray())
         {
             reservations.Remove(resource);
+#if CLIENT && DEBUG
+            DebugTelemetry.Current?.Resource(owner, resource, false);
+#endif
             if (ResponseTrace.Enabled) { ResponseTrace.Write($"release {resource.ID} from {owner.GetType().Name}"); }
         }
     }
@@ -86,6 +122,9 @@ internal sealed class ResponseTasks
         if (item != null && reservations.TryGetValue(item, out var reserved) && ReferenceEquals(owner, reserved))
         {
             reservations.Remove(item);
+#if CLIENT && DEBUG
+            DebugTelemetry.Current?.Resource(owner, item, false);
+#endif
             if (ResponseTrace.Enabled) { ResponseTrace.Write($"release {item.ID} from {owner.GetType().Name}"); }
         }
     }
@@ -99,9 +138,14 @@ internal sealed class ResponseTasks
         changed.Clear();
         foreach (var (npc, task) in active.ToArray())
         {
-            if (!ResponseEligibility.CanWork(npc) || HasPlayerOrder(npc) ||
+            bool available = ResponseEligibility.CanWork(npc);
+            bool ordered = available && HasPlayerOrder(npc);
+            if (!available || ordered ||
                 (review || affected?.Contains(npc) == true) && task.Valid?.Invoke() == false)
             {
+#if CLIENT && DEBUG
+                task.Reason = !available ? "worker unavailable" : ordered ? "player order" : "task conditions invalid";
+#endif
                 Stop(npc);
                 if (!npc.Removed && !npc.IsDead && npc.AIController is HumanAIController ai)
                 {
@@ -144,10 +188,27 @@ internal sealed class ResponseTasks
     {
         if (active.Remove(npc, out var task))
         {
+#if CLIENT && DEBUG
+            DebugTelemetry.Current?.Ended(npc, task.Kind, task.Target, task.Reason);
+#endif
             if (ResponseTrace.Enabled) { ResponseTrace.Write($"interrupt npc={npc.ID} task={task.Kind}"); }
             task.Stop();
         }
     }
 
-    private sealed record Assignment(ResponseTaskKind Kind, object Owner, Action Stop, Func<bool>? Valid);
+#if CLIENT && DEBUG
+    internal void Reason(Character npc, string reason)
+    {
+        if (active.TryGetValue(npc, out var job)) { job.Reason = reason; }
+    }
+#endif
+
+    private sealed record Assignment(ResponseTaskKind Kind, object Owner, Action Stop, Func<bool>? Valid)
+    {
+#if CLIENT && DEBUG
+        internal Entity? Target;
+        internal string Step = "";
+        internal string Reason = "ended";
+#endif
+    }
 }

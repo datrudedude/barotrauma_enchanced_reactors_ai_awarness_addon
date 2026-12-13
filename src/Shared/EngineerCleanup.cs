@@ -44,6 +44,9 @@ internal sealed class EngineerCleanup
     }
 
     internal Item Rod { get; }
+#if CLIENT && DEBUG
+    internal string DebugStep { get; private set; } = "Prepare cleanup";
+#endif
     internal Character Responder => engineer;
     internal bool Failed { get; private set; }
     internal bool Completed { get; private set; }
@@ -168,7 +171,13 @@ internal sealed class EngineerCleanup
 
     internal bool Continue(double now, Action<ISpatialEntity> move, Action stop, Action onStart)
     {
-        if (IsConfirming) { return ConfirmTransfer(now); }
+        if (IsConfirming)
+        {
+#if CLIENT && DEBUG
+            DebugStep = IsClosingCrate ? "Close crate" : "Confirm transfer";
+#endif
+            return ConfirmTransfer(now);
+        }
         if (Rod.Removed ||
             !OutpostEquipment.IsInSubmarine(Rod, submarine) ||
             !ExposedRod.IsExposed(Rod) ||
@@ -200,18 +209,27 @@ internal sealed class EngineerCleanup
                 OutpostEquipment.IsUsableSuit(suit) &&
                 !TryGetEquipment(suit, move, InvSlotType.OuterClothes))
             {
+#if CLIENT && DEBUG
+                DebugStep = "Acquire suit";
+#endif
                 return true;
             }
             if (now < gearDeadline + 4 && tongs != null && tongs.OwnInventory?.CanBePut(Rod) == true &&
                 OutpostEquipment.IsAvailableTo(tongs, engineer) &&
                 !TryGetEquipment(tongs, move, InvSlotType.LeftHand, InvSlotType.RightHand))
             {
+#if CLIENT && DEBUG
+                DebugStep = "Acquire tongs";
+#endif
                 return true;
             }
             suppliesReady = true;
         }
         if (ocean != null)
         {
+#if CLIENT && DEBUG
+            DebugStep = IsCarrying ? "Airlock disposal" : "Pick up rod";
+#endif
             if (Rod.GetRootInventoryOwner() != engineer)
             {
                 if (!OutpostEquipment.CanReachItem(engineer, Rod, allowDepleted: true))
@@ -222,6 +240,9 @@ internal sealed class EngineerCleanup
                 if (!TakeRod()) { return false; }
             }
             bool continuing = ocean.Continue(engineer, Rod, move, stop, out bool released);
+#if CLIENT && DEBUG
+            DebugStep = "Airlock disposal";
+#endif
             Completed = released;
             if (ResponseTrace.Enabled && released) { ResponseTrace.Write($"released rod={Rod.ID} through airlock={ocean.Airlock.ID}"); }
             return continuing;
@@ -229,10 +250,16 @@ internal sealed class EngineerCleanup
         if (destination == null) { return false; }
         if (crate != null && !crateReady)
         {
+#if CLIENT && DEBUG
+            DebugStep = "Stage crate";
+#endif
             if (!StageCrate(destination, move)) { return FailedDestination == null; }
             crateReady = true;
         }
 
+#if CLIENT && DEBUG
+        DebugStep = "Pick up rod";
+#endif
         if (Rod.GetRootInventoryOwner() != engineer &&
             !OutpostEquipment.CanReachItem(engineer, Rod, allowDepleted: true))
         {
@@ -243,12 +270,18 @@ internal sealed class EngineerCleanup
         {
             return false;
         }
+#if CLIENT && DEBUG
+        DebugStep = "Deliver rod";
+#endif
         if (crateOpenUntil is { } openUntil && now >= openUntil) { return FailCrate(); }
         if (!engineer.CanInteractWith(destination))
         {
             move(destination);
             return true;
         }
+#if CLIENT && DEBUG
+        DebugStep = crate != null ? "Load crate" : "Transfer rod";
+#endif
         if (crate != null) { return LoadCrate(now, destination, crate, stop); }
         stop();
         if (deconstructor != null)

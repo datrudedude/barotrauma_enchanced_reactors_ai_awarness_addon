@@ -1,0 +1,205 @@
+#if DEBUG
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Barotrauma;
+
+namespace EnhancedReactorAI;
+
+internal sealed record DebugJob(Character Npc, ResponseTaskKind Kind, Entity? Target, string Step,
+    Entity[] Resources, RadiationPlan? Plan);
+
+internal sealed class DebugTelemetry
+{
+    // The game hosts a single local simulation. Hooks in shared code compile only for the Debug client.
+    internal static DebugTelemetry? Current { get; set; }
+    internal sealed record Entry(double Time, int? Npc, int? Source, string Text, int Count = 1);
+    internal sealed class Decision(ResponseTaskKind kind, string reason)
+    {
+        internal readonly ResponseTaskKind Kind = kind;
+        internal string Reason = reason;
+        internal double Updated = Now;
+        internal Character? Worker;
+        internal readonly Dictionary<Character, Candidate> Candidates = new();
+        internal Candidate For(Character npc)
+        {
+            if (!Candidates.TryGetValue(npc, out var candidate)) { Candidates[npc] = candidate = new(); }
+            return candidate;
+        }
+    }
+
+    internal sealed class Candidate
+    {
+        internal double? Rank;
+        internal string Outcome = "ranked, not tried";
+        internal string Route = "";
+        internal Entity? Blocked;
+    }
+
+    internal readonly List<Entry> History = new();
+    internal DebugHistory? Archive { get; init; }
+    internal readonly Dictionary<Entity, Decision> Decisions = new();
+    internal readonly Dictionary<(Character, ThreatKey), (string Method, double At)> Learned = new();
+    internal readonly Dictionary<ThreatKey, (RadiationThreat Threat, double At)> Cleared = new();
+    private static double Now => Timing.TotalTimeUnpaused;
+
+    internal void Log(Character? npc, Entity? source, string message, bool repeat = false)
+    {
+        var entry = new Entry(Now, npc?.ID, source?.ID, message);
+        Archive?.Record(entry, npc, source);
+        if (repeat)
+        {
+            int index = History.FindIndex(e => e.Npc == entry.Npc && e.Source == entry.Source &&
+                e.Text == message && Now - e.Time < 5);
+            if (index >= 0)
+            {
+                entry = entry with { Count = History[index].Count + 1 };
+                History.RemoveAt(index);
+            }
+        }
+        History.Insert(0, entry);
+        if (History.Count > 200) { History.RemoveAt(200); }
+    }
+
+    internal void Begin(Entity source, ResponseTaskKind kind, string reason) =>
+        Decisions[source] = new(kind, reason);
+
+    internal void Wait(Entity source, ResponseTaskKind kind, string reason)
+    {
+        if (!Decisions.TryGetValue(source, out var job) || job.Worker != null)
+        {
+            Decisions[source] = job = new(kind, reason);
+        }
+        job.Reason = reason;
+        job.Updated = Now;
+        Log(null, source, $"{kind}: {reason}", repeat: true);
+    }
+
+    internal void FireCandidate(Character npc, Hull room, bool ready, bool equipped, bool interrupted)
+    {
+        if (!ready) { Reject(npc, room, "no available suit"); return; }
+        var candidate = Decisions[room].For(npc);
+        candidate.Outcome = "lower priority";
+        candidate.Route = $"{(interrupted ? "interrupted, " : "")}{(npc.HasJob("engineer") ? "engineer, " : "")}" +
+            $"{(equipped ? "equipped" : "needs suit")}, distance {Microsoft.Xna.Framework.Vector2.Distance(npc.WorldPosition, room.WorldPosition):F0}";
+    }
+
+    internal void Rank(Character npc, Entity source, double rank)
+    {
+        if (Decisions.TryGetValue(source, out var job)) { job.For(npc).Rank = rank; }
+    }
+
+    internal void Reject(Character npc, Entity source, string why)
+    {
+        if (Decisions.TryGetValue(source, out var job) && job.Worker == null)
+        {
+            job.For(npc).Outcome = $"rejected: {why}";
+            job.Reason = why;
+        }
+        Log(npc, source, $"Rejected: {why}", repeat: true);
+    }
+
+    internal void Route(Character npc, Entity source, RadiationPlan? selected, RadiationPlan? overLimit,
+        double limit, Entity? blocked, string reason)
+    {
+        if (!Decisions.TryGetValue(source, out var job)) { return; }
+        // Preserve the comparison from dispatch. Live route changes are read from the active job.
+        if (job.Worker != null)
+        {
+            if (selected == null)
+            {
+                Log(npc, source, overLimit == null ? reason : $"Replan: exposure {overLimit.Exposure:F1}/{limit}", true);
+            }
+            return;
+        }
+        var candidate = job.For(npc);
+        var plan = selected ?? overLimit;
+        candidate.Route = plan == null ? "" : $"cost {plan.Cost:F1}   exposure {plan.Exposure:F1}/{limit}";
+        candidate.Blocked = selected == null ? overLimit?.Routes.LastOrDefault()?.Travel.Target as Entity ?? blocked : null;
+        if (selected == null) { Reject(npc, source, overLimit == null ? reason : "over exposure limit"); }
+    }
+
+    internal void Assigned(Character npc, ResponseTaskKind kind, Entity target, string step)
+    {
+        if (Decisions.TryGetValue(target, out var job) && job.Kind == kind)
+        {
+            job.Worker = npc;
+            job.For(npc).Outcome = kind == ResponseTaskKind.Firefighting ? "selected by fire priority" :
+                "selected: first feasible by rank, then ID";
+        }
+        var selected = job?.Kind == kind ? job.Candidates.GetValueOrDefault(npc) : null;
+        string comparison = selected?.Rank is { } rank ? $" rank {rank:F3} {selected.Route}" : "";
+        Log(npc, target, $"{kind} assigned: {step}{comparison}");
+    }
+
+    internal void Ended(Character npc, ResponseTaskKind kind, Entity? target, string reason)
+    {
+        if (target != null && Decisions.TryGetValue(target, out var job) && job.Kind == kind && job.Worker == npc)
+        {
+            Decisions.Remove(target);
+        }
+        Log(npc, target, $"{kind}: {reason}");
+    }
+
+    internal void Resource(object owner, Entity item, bool reserve)
+    {
+        var npc = owner is EngineerCleanup cleanup ? cleanup.Responder : (owner as AIObjective)?.character;
+        Log(npc, item, $"{(reserve ? "Reserve" : "Release")} {Name(item)}");
+    }
+
+    internal static string Name(Entity? entity) => entity switch
+    {
+        Character npc => $"{npc.Name} #{npc.ID}",
+        Item item => $"{item.Prefab.Identifier} #{item.ID}",
+        Hull room => $"{room.DisplayName.Value} #{room.ID}",
+        null => "unknown source",
+        _ => $"#{entity.ID}"
+    };
+
+    internal void Learn(Character npc, ThreatKey key, string method)
+    {
+        if (Learned.TryGetValue((npc, key), out var last) && last.At == Now && last.Method is "Geiger" or "sighting") { return; }
+        Learned[(npc, key)] = (method, Now);
+    }
+
+    internal void Observe(ThreatEvent occurrence)
+    {
+        switch (occurrence)
+        {
+            case ThreatReported report:
+                Log(report.Speaker, report.Observation.Threat.Key.Entity, report.Radio ? "Radio report" : "Local report", true);
+                break;
+            case ThreatKnowledgeChanged change:
+                Log(change.Npc, change.Observation.Threat.Key.Entity, change.Observation.GetType().Name, true);
+                if (change.Observation is ThreatResolved) { Learned.Remove((change.Npc, change.Observation.Threat.Key)); }
+                break;
+            case ThreatResolved resolved:
+                if (!resolved.LocationOnly) { Cleared[resolved.Threat.Key] = (resolved.Threat, Now); }
+                Log(null, resolved.Threat.Key.Entity, resolved.LocationOnly ? "Location cleared" : "Resolved");
+                break;
+            case ThreatObservation observation:
+                Cleared.Remove(observation.Threat.Key);
+                string text = observation is ThreatDetected && observation.Threat.Key.Kind == RadiationThreatKind.ExposedRod
+                    ? "Rod exposed" : observation.GetType().Name;
+                Log(null, observation.Threat.Key.Entity, text, true);
+                break;
+            case RodCleanupFinished done:
+                Log(done.Responder, done.Rod, "Cleanup complete");
+                break;
+        }
+    }
+
+    internal void Prune()
+    {
+        foreach (var (entity, job) in Decisions.ToArray())
+        {
+            if (entity.Removed || job.Worker == null && Now - job.Updated > 1.5) { Decisions.Remove(entity); }
+        }
+        foreach (var (key, value) in Cleared.ToArray()) { if (Now - value.At > 3) { Cleared.Remove(key); } }
+        foreach (var key in Learned.Keys.Where(k => k.Item1.Removed || k.Item2.Entity?.Removed == true).ToArray())
+        {
+            Learned.Remove(key);
+        }
+    }
+}
+#endif

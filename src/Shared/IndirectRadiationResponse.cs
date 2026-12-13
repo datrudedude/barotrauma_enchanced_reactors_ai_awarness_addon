@@ -32,6 +32,11 @@ internal sealed class IndirectRadiationResponse
     private float untilUpdate;
     private double nextSourceScan;
 
+#if CLIENT && DEBUG
+    internal IEnumerable<RadiationThreat> DebugThreats =>
+        threats.Values.Where(t => !t.Cleared).Select(t => t.Current);
+
+#endif
     internal int Samples { get; private set; }
     internal int SourceScans { get; private set; }
     internal int RefugeSearches { get; private set; }
@@ -487,7 +492,13 @@ internal sealed class IndirectRadiationResponse
         threat.ReportMovement.Update(place, now);
         threat.QuietCounter = null;
         if (detectedAgain) { threat.ReportedPlace = null; }
-        foreach (var witness in witnesses) { Learn(witness, scope, threat); }
+        foreach (var witness in witnesses)
+        {
+            Learn(witness, scope, threat);
+#if CLIENT && DEBUG
+            DebugTelemetry.Current?.Learn(witness, threat.Key, sighting.HasValue ? "sighting" : "Geiger");
+#endif
+        }
         if (change != null && key.Kind != RadiationThreatKind.ExposedRod) { events.Publish(change); }
 
         var speaker = ThreatReports.SelectReporter(witnesses, scope);
@@ -597,7 +608,16 @@ internal sealed class IndirectRadiationResponse
             CanListen(npc, report.Scope) && Scope(npc.CurrentHull) == report.Scope))
         {
             if (report.Observation is ThreatResolved resolved) { ClearKnowledge(npc, threat, place, resolved.LocationOnly); }
-            else { Learn(npc, report.Scope, threat); }
+            else
+            {
+                Learn(npc, report.Scope, threat);
+#if CLIENT && DEBUG
+                if (npc != report.Speaker)
+                {
+                    DebugTelemetry.Current?.Learn(npc, threat.Key, $"{(report.Radio ? "radio report" : "report")} from {report.Speaker.Name}");
+                }
+#endif
+            }
         }
     }
 
@@ -654,6 +674,9 @@ internal sealed class IndirectRadiationResponse
                 bool moved = !SameArea(known.Place, current);
                 if (moved) { known.ClearedLocation = false; }
                 known.LastSeen = known.LastSeen with { Place = current };
+#if CLIENT && DEBUG
+                DebugTelemetry.Current?.Learn(npc, known.Threat.Key, "sighting");
+#endif
                 if (moved) { events.Publish(new ThreatKnowledgeChanged(npc, new ThreatMoved(known.LastSeen))); }
             }
             if (known.Threat.Key.Entity is Character or Item && !RadiationSources.IsAreaEmitter(known.Threat.Key.Entity))
