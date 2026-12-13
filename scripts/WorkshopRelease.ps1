@@ -211,12 +211,80 @@ function Assert-WorkshopApproval([string] $Fingerprint, $Published, [string] $Ap
     }
 }
 
-function ConvertTo-WorkshopVdfValue([string] $Value) {
+function Assert-WorkshopText([string] $Value) {
     if ($Value -match '[\x00-\x08\x0B\x0C\x0E-\x1F]') { throw 'Workshop metadata contains an unsupported control character.' }
+}
+
+function ConvertTo-WorkshopVdfValue([string] $Value) {
+    Assert-WorkshopText $Value
     $Value.Replace("`r`n", "`n").Replace("`r", "`n").Replace('\', '\\').Replace('"', '\"')
 }
 
+function Get-WorkshopInlineText($Container) {
+    $parts = foreach ($inline in $Container) {
+        if ($inline -is [Markdig.Syntax.Inlines.ContainerInline]) {
+            $label = Get-WorkshopInlineText $inline
+            if ($inline -is [Markdig.Syntax.Inlines.LinkInline] -and $inline.Url -and $inline.Url -cne $label) {
+                if ($label) { "$label ($($inline.Url))" } else { $inline.Url }
+            } else {
+                $label
+            }
+        } else {
+            switch ($inline.GetType().Name) {
+                'LineBreakInline' { "`n" }
+                'CodeInline' { $inline.Content }
+                'HtmlEntityInline' { $inline.Transcoded.ToString() }
+                'HtmlInline' { if ($inline.Tag -match '^<br\s*/?>$') { "`n" } }
+                'TaskList' { if ($inline.Checked) { '[x]' } else { '[ ]' } }
+                default { $inline.ToString() }
+            }
+        }
+    }
+    return $parts -join ''
+}
+
+function Get-WorkshopBlockText($Block) {
+    if ($Block -is [Markdig.Syntax.ListBlock]) {
+        $number = [int]$Block.OrderedStart
+        $items = foreach ($item in $Block) {
+            $marker = if ($Block.IsOrdered) { "$number. " } else { '- ' }
+            $indent = ' ' * $marker.Length
+            $text = Get-WorkshopBlockText $item
+            $marker + ($text -replace "`n(?!`n)", "`n$indent")
+            $number++
+        }
+        if ($Block.IsLoose) { return $items -join "`n`n" }
+        return $items -join "`n"
+    }
+    if ($Block -is [Markdig.Syntax.ContainerBlock]) {
+        $separator = switch ($Block.GetType().Name) {
+            'ListItemBlock' { if ($Block.Parent.IsLoose) { "`n`n" } else { "`n" } }
+            'TableRow' { ' | ' }
+            'Table' { "`n" }
+            default { "`n`n" }
+        }
+        $parts = foreach ($child in $Block) {
+            $text = Get-WorkshopBlockText $child
+            if ($text) { $text }
+        }
+        return $parts -join $separator
+    }
+    if ($Block.Inline) { return Get-WorkshopInlineText $Block.Inline }
+    if ($Block -is [Markdig.Syntax.HtmlBlock] -and $Block.Type -eq 'Comment') { return '' }
+    if ($Block -is [Markdig.Syntax.LeafBlock]) { return $Block.Lines.ToString() }
+    return ''
+}
+
+function ConvertTo-WorkshopPlainText([string] $Notes) {
+    if ([string]::IsNullOrWhiteSpace($Notes)) { return '' }
+    # Validate before parsing, since Markdown can discard or replace control characters.
+    Assert-WorkshopText $Notes
+    $markdown = ConvertFrom-Markdown -InputObject ($Notes -replace '\r\n?', "`n")
+    return Get-WorkshopBlockText $markdown.Tokens
+}
+
 function Get-WorkshopChangeNote([string] $Notes, [Version] $Version) {
+    $Notes = ConvertTo-WorkshopPlainText $Notes
     if ([string]::IsNullOrWhiteSpace($Notes)) { $Notes = "Version $Version" }
     ConvertTo-WorkshopVdfValue $Notes
 }
