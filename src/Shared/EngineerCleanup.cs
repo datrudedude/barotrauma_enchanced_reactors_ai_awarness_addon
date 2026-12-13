@@ -86,7 +86,11 @@ internal sealed class EngineerCleanup
 
     internal void ChangeChoice(Choice choice, double now)
     {
-        if (ResponseTrace.Enabled) { ResponseTrace.Write($"cleanup npc={engineer.ID} rod={Rod.ID} dest={choice.Destination?.ID} airlock={choice.Ocean?.Airlock.ID} grip={choice.Tongs?.ID}"); }
+        if (ResponseTrace.Enabled)
+        {
+            ResponseTrace.Write($"cleanup npc={engineer.ID} rod={Rod.ID} dest={choice.Destination?.ID} " +
+                $"type={choice.Destination?.Prefab.Identifier} airlock={choice.Ocean?.Airlock.ID} grip={choice.Tongs?.ID}");
+        }
         if (ocean != choice.Ocean) { ocean?.CloseExit(); }
         if (destination != choice.Destination)
         {
@@ -219,6 +223,7 @@ internal sealed class EngineerCleanup
             }
             bool continuing = ocean.Continue(engineer, Rod, move, stop, out bool released);
             Completed = released;
+            if (ResponseTrace.Enabled && released) { ResponseTrace.Write($"released rod={Rod.ID} through airlock={ocean.Airlock.ID}"); }
             return continuing;
         }
         if (destination == null) { return false; }
@@ -251,6 +256,7 @@ internal sealed class EngineerCleanup
             if (deconstructor.InputContainer?.Inventory.TryPutItem(Rod, engineer) == true)
             {
                 deconstructor.SetActive(true, engineer, createNetworkEvent: true);
+                if (ResponseTrace.Enabled) { ResponseTrace.Write($"loaded rod={Rod.ID} deconstructor={destination.ID}"); }
                 processingUntil = now + DeconstructorSeconds;
                 return true;
             }

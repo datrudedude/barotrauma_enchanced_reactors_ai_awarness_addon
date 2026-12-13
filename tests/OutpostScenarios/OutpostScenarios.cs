@@ -179,7 +179,7 @@ internal sealed partial class OutpostScenarios
                 }
                 foreach (Item item in items)
                 {
-                    Console.Error.WriteLine($"  {item.Prefab.Identifier}: room={item.CurrentHull?.ID}, position={item.WorldPosition}, parent={item.ParentInventory?.Owner}, shielded={item.HasTag(Shielding)}");
+                    Console.Error.WriteLine($"  {item.Prefab.Identifier} id={item.ID}: room={item.CurrentHull?.ID}, position={item.WorldPosition}, parent={item.ParentInventory?.Owner}, removed={item.Removed}, shielded={item.HasTag(Shielding)}");
                 }
             }
             finally
