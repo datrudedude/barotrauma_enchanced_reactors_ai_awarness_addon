@@ -59,6 +59,14 @@ For a reset or movement issue, capture the full console message and stack. The D
 
 `OutpostScenarios.Run` lists all **96 scenarios** by name. Set `ENHANCED_REACTOR_SCENARIO_FILTER` to run matching scenarios during local debugging. Use `response refactor` to select the eight scenarios for shared responses.
 
+Set `ENHANCED_REACTOR_RESPONSE_TRACE=1` for a diagnostic run. The trace is off by default. It prints scenario boundaries, game time, entity IDs, threat updates, candidate scores, route costs and exposure limits, task changes, reservations, pickup methods, and spray samples. Match the IDs to the failure dump. Use the filters `reroutes shower`, `carried outpost rod`, and `compartment with a known carried rod` in separate processes to compare isolated cases with a full run.
+
+The filtered passenger shower case can start before the Dugong has a usable path through a mandatory intermediate compartment. Three isolated runs failed during route selection before the hazard appeared. The fixture now waits up to five seconds for the original path predicate, before placing supplies or starting the treatment timers. A missing route still fails the case.
+
+In a grouped handoff run the engineer lost the equipped tongs before assignment. The trace showed a score of 2.8 for the engineer versus 2.4 for the assistant, who completed cleanup before the order. The tongs were in a cabinet. Both handoff fixtures disable automatic unequipping of the initial tongs until pickup and restore the original setting before the player order. Selection, pickup, interruption and transfer still run through the game.
+
+In a full outpost run the worker picked up the rod and transferred it to a deconstructor in the same update. The deconstructor route cost 5.39 versus 7.26 for fetching the crate. The outpost handoff fixture now puts the crate beside the rod so it can be used in place. The deconstructor and airlock remain available. The test still requires an observable carry, the wait order, release of the rod and confirmed disposal by the backup.
+
 | Group | Behavior under test |
 | --- | --- |
 | Geiger alerts | Real ER effects verify held and inventoried counters, silence on the floor and in a nested bag, depletion, and one isolated signal. Separate scenarios cover station-wide warnings, independent all-clears, and re-alerting from the same source. On the submarine they cover local speech, matching and mismatched radio channels, source movement, and work and fire priorities. |

@@ -19,7 +19,15 @@ internal sealed class ResponseTasks
     {
         events.Raised += occurrence =>
         {
-            if (occurrence is ThreatKnowledgeChanged knowledge) { changed.Add(knowledge.Npc); }
+            if (occurrence is ThreatKnowledgeChanged knowledge)
+            {
+                changed.Add(knowledge.Npc);
+                if (ResponseTrace.Enabled)
+                {
+                    var threat = knowledge.Observation.Threat;
+                    ResponseTrace.Write($"npc={knowledge.Npc.ID} {knowledge.Observation.GetType().Name} source={threat.Key.Entity?.ID} level={threat.Level} room={threat.Place?.Room.ID}");
+                }
+            }
         };
     }
 
@@ -32,6 +40,7 @@ internal sealed class ResponseTasks
         if (!CanStart(npc, kind)) { return false; }
         Stop(npc);
         active.Add(npc, new(kind, owner, stop, valid));
+        if (ResponseTrace.Enabled) { ResponseTrace.Write($"start npc={npc.ID} task={kind}"); }
         return true;
     }
 
@@ -54,6 +63,7 @@ internal sealed class ResponseTasks
         if (resources.Any(resource => resource != null && IsReserved(resource, owner))) { return false; }
         foreach (var resource in resources)
         {
+            if (ResponseTrace.Enabled && resource != null) { ResponseTrace.Write($"reserve {resource.ID} for {owner.GetType().Name}"); }
             if (resource != null) { reservations[resource] = owner; }
         }
         return true;
@@ -65,6 +75,7 @@ internal sealed class ResponseTasks
             .Select(pair => pair.Key).ToArray())
         {
             reservations.Remove(resource);
+            if (ResponseTrace.Enabled) { ResponseTrace.Write($"release {resource.ID} from {owner.GetType().Name}"); }
         }
     }
 
@@ -75,6 +86,7 @@ internal sealed class ResponseTasks
         if (item != null && reservations.TryGetValue(item, out var reserved) && ReferenceEquals(owner, reserved))
         {
             reservations.Remove(item);
+            if (ResponseTrace.Enabled) { ResponseTrace.Write($"release {item.ID} from {owner.GetType().Name}"); }
         }
     }
 
@@ -130,7 +142,11 @@ internal sealed class ResponseTasks
 
     private void Stop(Character npc)
     {
-        if (active.Remove(npc, out var task)) { task.Stop(); }
+        if (active.Remove(npc, out var task))
+        {
+            if (ResponseTrace.Enabled) { ResponseTrace.Write($"interrupt npc={npc.ID} task={task.Kind}"); }
+            task.Stop();
+        }
     }
 
     private sealed record Assignment(ResponseTaskKind Kind, object Owner, Action Stop, Func<bool>? Valid);

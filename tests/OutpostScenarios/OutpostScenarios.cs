@@ -163,6 +163,7 @@ internal sealed partial class OutpostScenarios
             try
             {
                 reputation.SetReputation(reputation.ReputationAtRoundStart);
+                if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_RESPONSE_TRACE") == "1") { Console.WriteLine($"BEGIN {name}"); }
                 test();
                 Console.WriteLine("PASS " + name);
             }
@@ -170,14 +171,15 @@ internal sealed partial class OutpostScenarios
             {
                 failures++;
                 Console.Error.WriteLine($"FAIL {name}: {exception.Message}");
+                if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_RESPONSE_TRACE") == "1") { Console.Error.WriteLine(exception.StackTrace); }
                 foreach (Character npc in characters)
                 {
                     var goal = (npc.AIController as HumanAIController)?.ObjectiveManager.CurrentObjective;
-                    Console.Error.WriteLine($"  {npc.Name}: room={npc.CurrentHull?.ID}, position={npc.WorldPosition}, goal={goal?.DebugTag}, removed={npc.Removed}, incapacitated={npc.IsIncapacitated}, inventory={string.Join(",", npc.Inventory.AllItems.Select(item => item.Prefab.Identifier))}");
+                    Console.Error.WriteLine($"  {npc.Name} id={npc.ID}: room={npc.CurrentHull?.ID}, position={npc.WorldPosition}, goal={goal?.DebugTag}, removed={npc.Removed}, incapacitated={npc.IsIncapacitated}, inventory={string.Join(",", npc.Inventory.AllItems.Select(item => item.Prefab.Identifier))}");
                 }
                 foreach (Item item in items)
                 {
-                    Console.Error.WriteLine($"  {item.Prefab.Identifier}: room={item.CurrentHull?.ID}, position={item.WorldPosition}, parent={item.ParentInventory?.Owner}, shielded={item.HasTag(Shielding)}");
+                    Console.Error.WriteLine($"  {item.Prefab.Identifier} id={item.ID}: room={item.CurrentHull?.ID}, position={item.WorldPosition}, parent={item.ParentInventory?.Owner}, removed={item.Removed}, shielded={item.HasTag(Shielding)}");
                 }
             }
             finally

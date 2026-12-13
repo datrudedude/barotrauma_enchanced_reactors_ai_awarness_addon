@@ -86,6 +86,11 @@ internal sealed class EngineerCleanup
 
     internal void ChangeChoice(Choice choice, double now)
     {
+        if (ResponseTrace.Enabled)
+        {
+            ResponseTrace.Write($"cleanup npc={engineer.ID} rod={Rod.ID} dest={choice.Destination?.ID} " +
+                $"type={choice.Destination?.Prefab.Identifier} airlock={choice.Ocean?.Airlock.ID} grip={choice.Tongs?.ID}");
+        }
         if (ocean != choice.Ocean) { ocean?.CloseExit(); }
         if (destination != choice.Destination)
         {
@@ -218,6 +223,7 @@ internal sealed class EngineerCleanup
             }
             bool continuing = ocean.Continue(engineer, Rod, move, stop, out bool released);
             Completed = released;
+            if (ResponseTrace.Enabled && released) { ResponseTrace.Write($"released rod={Rod.ID} through airlock={ocean.Airlock.ID}"); }
             return continuing;
         }
         if (destination == null) { return false; }
@@ -250,6 +256,7 @@ internal sealed class EngineerCleanup
             if (deconstructor.InputContainer?.Inventory.TryPutItem(Rod, engineer) == true)
             {
                 deconstructor.SetActive(true, engineer, createNetworkEvent: true);
+                if (ResponseTrace.Enabled) { ResponseTrace.Write($"loaded rod={Rod.ID} deconstructor={destination.ID}"); }
                 processingUntil = now + DeconstructorSeconds;
                 return true;
             }
@@ -439,6 +446,7 @@ internal sealed class EngineerCleanup
                 Rod.ParentInventory == grip)
             {
                 pickedUpWithTongs = true;
+                if (ResponseTrace.Enabled) { ResponseTrace.Write($"pickup rod={Rod.ID} npc={engineer.ID} tongs={tongs.ID}"); }
                 return true;
             }
             tongsRejected = true;
@@ -451,6 +459,7 @@ internal sealed class EngineerCleanup
         // This uses the normal pickup interaction and therefore keeps the source mod's burns
         // and inventory restrictions when suitable tools are unavailable.
         bool pickedUp = Rod.GetComponent<Pickable>()?.Pick(engineer) == true && Rod.GetRootInventoryOwner() == engineer;
+        if (ResponseTrace.Enabled) { ResponseTrace.Write($"manual pickup rod={Rod.ID} npc={engineer.ID} success={pickedUp}"); }
         if (!pickedUp) { MarkFailed(); }
         return pickedUp;
     }

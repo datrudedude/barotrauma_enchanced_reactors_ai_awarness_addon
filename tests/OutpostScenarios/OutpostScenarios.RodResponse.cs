@@ -115,11 +115,21 @@ internal sealed partial class OutpostScenarios
         worker.GodMode = backup.GodMode = true;
         SuspendNativeEvacuation(worker);
         SuspendNativeEvacuation(backup);
-        var crate = SpawnItem(CrateId, 100, compartment);
+        // Keep the outpost crate usable in place. A nearby deconstructor can otherwise
+        // receive the rod in the pickup tick, before the player can interrupt the carry.
+        var crate = SpawnItem(CrateId, onOutpost ? -30 : 100, compartment);
         var tongs = SpawnItem(TongsId, -30, compartment);
         Check(worker.Inventory.TryPutItem(tongs, worker, Hands), "Could not equip the first responder's tongs.");
-        var rod = SpawnItem(SpentRodId, -50, compartment);
-        Until(() => rod.ParentInventory?.Owner == tongs, 12, "The first responder did not start carrying the rod in tongs.");
+        // Native idle work can stow the tongs before the first threat scan and change the winning responder.
+        bool automatic = tongs.UnequipAutomatically;
+        Item rod;
+        try
+        {
+            tongs.UnequipAutomatically = false;
+            rod = SpawnItem(SpentRodId, -50, compartment);
+            Until(() => rod.ParentInventory?.Owner == tongs, 12, "The first responder did not start carrying the rod in tongs.");
+        }
+        finally { tongs.UnequipAutomatically = automatic; }
 
         GivePlayerWaitOrder(worker, captain);
         RunPluginUpdate();
@@ -546,6 +556,15 @@ internal sealed partial class OutpostScenarios
             .CreateDelegate(raised.EventHandlerType!, captured);
         raised.GetAddMethod(nonPublic: true)!.Invoke(events, new[] { listener });
         try { test(captured); }
+        catch
+        {
+            foreach (var entry in captured.Where(e => e.GetType().Name is "RodCleanupStarted" or "RodCleanupFinished"))
+            {
+                Console.Error.WriteLine($"  {entry.GetType().Name} rod={(Property(entry, "Rod") as Item)?.ID} " +
+                    $"worker={(Property(entry, "Responder") as Character)?.ID}");
+            }
+            throw;
+        }
         finally { raised.GetRemoveMethod(nonPublic: true)!.Invoke(events, new[] { listener }); }
     }
 
