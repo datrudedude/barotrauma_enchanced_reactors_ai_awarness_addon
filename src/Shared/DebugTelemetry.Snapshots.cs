@@ -72,7 +72,7 @@ internal sealed partial class DebugTelemetry
             tasks = jobs.Select(j => new { npc = j.Npc.ID, kind = j.Kind.ToString(), j.Step, target = j.Target?.ID,
                 taskId = active.GetValueOrDefault(j.Npc).Task, attemptId = active.GetValueOrDefault(j.Npc).Attempt,
                 transition = Diagnostics.Level == LogLevel.Diagnostic ? j.Timer?.Snapshot() : null,
-                assignmentRemaining = j.Remaining,
+                assignmentRemaining = j.Remaining, queue = tasks.QueueDetails(j.Npc).ToArray(),
                 plannedPickups = Diagnostics.Level == LogLevel.Diagnostic
                     ? j.Plan?.Routes.Where(r => r.Travel.Pickup).Select(r => new
                     {

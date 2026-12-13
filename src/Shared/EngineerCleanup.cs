@@ -156,7 +156,7 @@ internal sealed class EngineerCleanup
         if (destination != choice.Destination)
         {
             DeselectCrate();
-            if (destination?.GetRootInventoryOwner() == engineer) { destination.Drop(engineer); }
+            // Borrowed crates are released after the replacement sequence has reserved its gear.
             crateReady = false;
         }
         destination = choice.Destination;
@@ -367,10 +367,7 @@ internal sealed class EngineerCleanup
             // Leave the source recoverable if a transfer failed or the NPC was incapacitated.
             Rod.Drop(engineer);
         }
-        if (destination is { Removed: false } && destination.GetRootInventoryOwner() == engineer)
-        {
-            destination.Drop(engineer);
-        }
+        // The end-of-update equipment pass handles the empty crate after all new reservations.
     }
 
     internal bool ConfirmTransfer(double now)

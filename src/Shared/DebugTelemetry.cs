@@ -17,7 +17,7 @@ internal sealed partial class DebugTelemetry
         internal readonly ResponseTaskKind Kind = kind;
         internal string Reason = reason;
         internal double Updated = Now;
-        internal Character? Worker;
+        internal readonly HashSet<Character> Workers = new();
         internal readonly Dictionary<Character, Candidate> Candidates = new();
         internal Candidate For(Character npc)
         {
@@ -63,13 +63,16 @@ internal sealed partial class DebugTelemetry
     internal void Begin(Entity source, ResponseTaskKind kind, string reason)
     {
         BeginTask(source, kind, reason);
-        if (Diagnostics.Detailed) { Decisions[source] = new(kind, reason); }
+        if (Diagnostics.Detailed && (!Decisions.TryGetValue(source, out var old) || old.Workers.Count == 0))
+        {
+            Decisions[source] = new(kind, reason);
+        }
     }
 
     internal void Wait(Entity source, ResponseTaskKind kind, string reason)
     {
         BeginTask(source, kind, reason);
-        if (!Decisions.TryGetValue(source, out var job) || job.Worker != null)
+        if (!Decisions.TryGetValue(source, out var job) || job.Workers.Count != 0)
         {
             Decisions[source] = job = new(kind, reason);
         }
@@ -99,7 +102,7 @@ internal sealed partial class DebugTelemetry
     internal void Reject(Character npc, Entity source, string why)
     {
         if (!Diagnostics.Detailed) { return; }
-        if (Decisions.TryGetValue(source, out var job) && job.Worker == null)
+        if (Decisions.TryGetValue(source, out var job) && job.Workers.Count == 0)
         {
             job.For(npc).Outcome = $"rejected: {why}";
             job.Reason = why;
@@ -115,7 +118,7 @@ internal sealed partial class DebugTelemetry
         RouteDecision(npc, source, selected, overLimit, limit, blocked, reason);
         if (!Decisions.TryGetValue(source, out var job)) { return; }
         // Preserve the comparison from dispatch. Live route changes are read from the active job.
-        if (job.Worker != null)
+        if (job.Workers.Count != 0)
         {
             if (selected == null)
             {
@@ -134,9 +137,8 @@ internal sealed partial class DebugTelemetry
     {
         if (Decisions.TryGetValue(target, out var job) && job.Kind == kind)
         {
-            job.Worker = npc;
-            job.For(npc).Outcome = kind == ResponseTaskKind.Firefighting ? "selected by fire priority" :
-                "selected: first feasible by rank, then ID";
+            job.Workers.Add(npc);
+            job.For(npc).Outcome = "selected by remaining route cost";
         }
         StartAttempt(npc, target, kind, step);
         var selected = job?.Kind == kind ? job.Candidates.GetValueOrDefault(npc) : null;
@@ -147,7 +149,7 @@ internal sealed partial class DebugTelemetry
     internal void Ended(Character npc, ResponseTaskKind kind, Entity? target, string reason)
     {
         FinishAttempt(npc, target, kind, reason);
-        if (target != null && Decisions.TryGetValue(target, out var job) && job.Kind == kind && job.Worker == npc)
+        if (target != null && Decisions.TryGetValue(target, out var job) && job.Kind == kind && job.Workers.Remove(npc) && job.Workers.Count == 0)
         {
             Decisions.Remove(target);
         }
@@ -210,7 +212,7 @@ internal sealed partial class DebugTelemetry
     {
         foreach (var (entity, job) in Decisions.ToArray())
         {
-            if (entity.Removed || job.Worker == null && Now - job.Updated > 1.5) { Decisions.Remove(entity); }
+            if (entity.Removed || job.Workers.Count == 0 && Now - job.Updated > 1.5) { Decisions.Remove(entity); }
         }
         foreach (var (key, value) in Cleared.ToArray()) { if (Now - value.At > 3) { Cleared.Remove(key); } }
         foreach (var key in Learned.Keys.Where(k => k.Item1.Removed || k.Item2.Entity?.Removed == true).ToArray())

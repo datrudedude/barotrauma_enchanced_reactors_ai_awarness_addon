@@ -26,10 +26,10 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
     internal IEnumerable<CleanupObjective> InOutposts(bool outposts) =>
         active.Values.Where(objective => objective.Submarine.Info.IsOutpost == outposts);
 
-    internal (Character Responder, EngineerCleanup Job)? Assign(Item rod, Submarine submarine,
-        IEnumerable<Character> candidates, Func<Item[]> getItems, double now, bool allowOcean = false)
+    internal void Assign(Item rod, Submarine submarine, IEnumerable<Character> candidates,
+        double now, bool allowOcean = false, Action<Character>? prepare = null)
     {
-        if (IsAssigned(rod)) { return null; }
+        if (IsAssigned(rod)) { return; }
         foreach (var key in failed.Keys.Where(key => key.Rod.Removed || key.Responder.Removed || failed[key] <= now).ToArray())
         {
             failed.Remove(key);
@@ -42,8 +42,7 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
         var responders = candidates.Where(responder =>
         {
             string? reason = !ResponseEligibility.CanWork(responder) ? "unavailable" :
-                tasks.Blocker(responder, ResponseTaskKind.RodCleanup) is { } blocked ? blocked :
-                ThreatAvoidance.HasEmergencyWork(responder) ? "emergency" :
+                (!tasks.Managed(responder) && ThreatAvoidance.HasEmergencyWork(responder)) ? "emergency" :
                 failed.ContainsKey((rod, responder)) ? "retry cooldown" : null;
             if (Diagnostics.Enabled)
             {
@@ -57,38 +56,50 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
         })
             .OrderBy(npc => planner.Rank(npc, rod, ExposedRod.GetRoom(rod),
                 npc.GetEquippedItem(OutpostEquipment.Tongs))).ThenBy(npc => npc.ID);
-        Item[]? items = null;
-        foreach (Character responder in responders)
+        bool Relevant() => jobs.ContainsKey(rod) || ExposedRod.IsExposed(rod) &&
+            ExposedRod.GetRoom(rod)?.Submarine == submarine &&
+            (allowOcean ? ExposedRod.GetCarrier(rod) is not { IsIncapacitated: false, IsHandcuffed: false } :
+                rod.ParentInventory == null && !SubmarineRodResponse.PlayerPresent(ExposedRod.GetRoom(rod)));
+        tasks.Offer(new ResponseTask(new(ResponseTaskKind.RodCleanup, rod),
+            () => 2 * candidates.Where(n => !n.Removed).Select(n => planner.Level(n, rod)).DefaultIfEmpty().Max(),
+            Relevant, () => responders, EvaluateCandidate) { RouteSettings = _ => RouteProfile.Cleanup });
+
+        TaskPlan? EvaluateCandidate(Character responder, PlanningState state)
         {
-            items ??= getItems().Where(item => !tasks.IsReserved(item) &&
-                !failedDestinations.ContainsKey((rod, item))).ToArray();
-            if (FindPlan(responder, rod, submarine, items, allowOcean) is not { } selected) { continue; }
-            var job = new EngineerCleanup(responder, rod, submarine, selected.Choice, now)
-            {
-                Protection = protection,
-                Inspect = inspect,
-                Route = selected.Plan
-            };
-            if (!tasks.Reserve(responder, job, selected.Choice.Resources))
-            {
-                if (Diagnostics.Enabled)
+            if (jobs.ContainsKey(rod) || responder.CurrentHull?.Submarine != submarine ||
+                ExposedRod.GetRoom(rod) is not { } room || !planner.Knows(responder, rod, room) ||
+                room.FireSources.Count > 0 && !state.Resolved.Contains(room)) { return null; }
+            var items = Item.ItemList.Where(item => !item.Removed && OutpostEquipment.IsInSubmarine(item, submarine) &&
+                !tasks.IsReserved(item) &&
+                !state.Consumed.Contains(item) && !failedDestinations.ContainsKey((rod, item))).ToArray();
+            if (FindPlan(responder, rod, submarine, items, allowOcean, state: state) is not { } selected) { return null; }
+            EngineerCleanup? job = null;
+            return new(selected.Plan, selected.Choice.Resources.Append(state.Suit).ToArray(), Activate,
+                projection =>
                 {
-                    try
-                    {
-                        DebugTelemetry.Current?.Reject(responder, rod, "resource reserved");
-                    }
-                    catch (System.Exception error) { Diagnostics.Fault(error); }
-                }
-                continue;
+                    projection.Resolved.Add(rod);
+                    if (selected.Choice.Destination is { } destination) { projection.Deposit(destination); }
+                }, () => job == null ? null :
+                    Evaluate(responder, rod, submarine, new[] { job.CurrentChoice }, job)?.Plan);
+
+            bool Activate()
+            {
+                if (jobs.ContainsKey(rod) || room.FireSources.Count > 0) { return false; }
+                job = new EngineerCleanup(responder, rod, submarine, selected.Choice, Timing.TotalTimeUnpaused)
+                {
+                    Protection = protection, Inspect = inspect, Route = selected.Plan
+                };
+                if (!tasks.Reserve(responder, job, selected.Choice.Resources)) { return false; }
+                jobs.Add(rod, job);
+                prepare?.Invoke(responder);
+                Start(job, submarine);
+                return active.ContainsKey(responder);
             }
-            jobs.Add(rod, job);
-            return (responder, job);
         }
-        return null;
     }
 
     private (EngineerCleanup.Choice Choice, RadiationPlan Plan)? FindPlan(Character npc, Item rod, Submarine submarine,
-        Item[] items, bool allowOcean, EngineerCleanup? job = null)
+        Item[] items, bool allowOcean, EngineerCleanup? job = null, PlanningState? state = null)
     {
         var available = items.Where(item => job?.Skipped(item) != true && tasks.CanPlan(item, npc)).ToArray();
         var choices = available.Where(item => (!submarine.Info.IsOutpost || item.GetComponent<Reactor>() == null) &&
@@ -137,7 +148,7 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
             {
                 ordered = tier.Select(choice => choice with { Tongs = tongs != null && job.UsesTongs(tongs) ? tongs : null });
             }
-            return Evaluate(npc, rod, submarine, ordered, job);
+            return Evaluate(npc, rod, submarine, ordered, job, state);
         }
 
         IEnumerable<EngineerCleanup.Choice> Gear(EngineerCleanup.Choice choice)
@@ -153,13 +164,13 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
     }
 
     private (EngineerCleanup.Choice Choice, RadiationPlan Plan)? Evaluate(Character npc, Item rod, Submarine submarine,
-        IEnumerable<EngineerCleanup.Choice> choices, EngineerCleanup? job) =>
+        IEnumerable<EngineerCleanup.Choice> choices, EngineerCleanup? job, PlanningState? state = null) =>
         planner.Choose(npc, rod, submarine, RouteProfile.Cleanup,
             choices.Select(choice => job?.AvailableGear(choice) ?? choice).Distinct().Select(choice =>
             new RadiationRoutePlanner.Variant<EngineerCleanup.Choice>(choice,
                 job?.Remaining(choice) ?? EngineerCleanup.Travel(npc, rod, choice), choice.Tongs)),
-            room => room.Submarine == submarine && room.FireSources.Count == 0 &&
-                !((HumanAIController)npc.AIController).UnsafeHulls.Contains(room), job?.IsCarrying == true);
+            room => room.Submarine == submarine && (state?.Resolved.Contains(room) == true || room.FireSources.Count == 0 &&
+                !((HumanAIController)npc.AIController).UnsafeHulls.Contains(room)), job?.IsCarrying == true, state);
 
     private bool ReviewRoute(EngineerCleanup job, double now)
     {
@@ -216,6 +227,17 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
         tasks.Describe(job.Responder, job.Rod, "Prepare cleanup");
         ai.ObjectiveManager.AddObjective(objective);
         ai.ObjectiveManager.SortObjectives();
+    }
+
+    internal void FinishDispatch()
+    {
+        if (active.Count == 0) { return; }
+        foreach (var objective in active.Values.ToArray())
+        {
+            if (objective.Job.IsConfirming || ExposedRod.GetRoom(objective.Job.Rod)?.FireSources.Count is not > 0) { continue; }
+            objective.DebugReason = "fire in source room";
+            objective.Cancel();
+        }
     }
 
     internal void Update()

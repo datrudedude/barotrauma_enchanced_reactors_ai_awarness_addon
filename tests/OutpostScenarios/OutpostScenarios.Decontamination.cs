@@ -761,7 +761,7 @@ internal sealed partial class OutpostScenarios
     private void DecontaminationHandoff()
     {
         RemoveDecontaminationSupplies();
-        var engineer = SpawnCharacter("engineer", -110);
+        var engineer = SpawnCharacter("engineer", -195);
         var helper = SpawnCharacter("assistant", -65);
         var subject = SpawnCharacter("assistant", 70);
         var observer = SpawnCharacter("assistant", 120, player: true);
@@ -777,7 +777,12 @@ internal sealed partial class OutpostScenarios
         ((HumanAIController)engineer.AIController).ObjectiveManager.ClearForcedOrder();
         ((HumanAIController)helper.AIController).ObjectiveManager.ClearForcedOrder();
         Until(() => Property(TreatmentOf(helper), "Target") == subject, 5,
-            "The assistant with lower subjective threat did not get the treatment assignment.");
+            "The assistant with lower subjective threat did not get the treatment assignment.", () =>
+            {
+                if (TreatmentOf(engineer) != null || TreatmentOf(helper) != null) { return; }
+                engineer.TeleportTo(RoomCenter(room) + new Vector2(-195, 0));
+                helper.TeleportTo(RoomCenter(room) + new Vector2(-65, 0));
+            });
         Check(TreatmentOf(engineer) == null, "Two responders accepted the same treatment.");
         HoldPosition(helper);
         Until(() => TreatmentOf(helper) == null && Property(TreatmentOf(engineer), "Target") == subject, 8,

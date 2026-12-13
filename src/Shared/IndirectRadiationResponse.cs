@@ -734,11 +734,11 @@ internal sealed class IndirectRadiationResponse
         var task = avoidance.Get(npc, AvoidanceMode.Geiger);
         var wait = avoidance.Get(npc, AvoidanceMode.ContaminatedWait);
         var idleDetour = avoidance.Get(npc, AvoidanceMode.GeigerIdle);
-        if (npc.IsIncapacitated || npc.IsHandcuffed || ResponseTasks.IsFeasible(manager.CurrentOrder) ||
+        if (!avoidance.Busy(npc) && (npc.IsIncapacitated || npc.IsHandcuffed || ResponseTasks.IsFeasible(manager.CurrentOrder) ||
             ThreatAvoidance.HasEmergencyWork(npc) ||
             (objective is { Abandon: false, IsCompleted: false } && objective != task?.Goal && objective != wait?.Goal &&
                 objective != idleDetour?.Goal &&
-                !(objective is AIObjectiveIdle idle && (idle.Behavior != AIObjectiveIdle.BehaviorType.StayInHull || npc.IsEscorted))))
+                !(objective is AIObjectiveIdle idle && (idle.Behavior != AIObjectiveIdle.BehaviorType.StayInHull || npc.IsEscorted)))))
         {
             StopMovement(npc);
             return;

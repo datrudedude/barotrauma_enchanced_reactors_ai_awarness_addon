@@ -32,15 +32,18 @@ public sealed class Plugin : IBarotraumaPlugin
         threats = new RadiationThreats(events);
         radiationResponse = new IndirectRadiationResponse(events, threats, avoidance);
         protection = new ProtectionGear(tasks, radiationResponse.InspectInventory, NeedsProtection, HasNearbyRadiation);
-        firefighting = new FirefighterPreference(protection, threats, tasks);
         var planner = new RadiationRoutePlanner(radiationResponse);
+        firefighting = new FirefighterPreference(protection, threats, tasks, planner);
         cleanup = new CleanupAssignments(protection, events, tasks, radiationResponse.InspectInventory, planner);
         decontamination = new Decontamination(radiationResponse, protection, cleanup, tasks, planner);
+        tasks.PatientChanged = decontamination.RequestReview;
         radiationResponse.IsAwaitingSelfTreatment = decontamination.IsAwaitingSelfTreatment;
         tasks.HasKnownThreat = npc => radiationResponse.PlanningKnowledge(npc, npc.CurrentHull?.Submarine).Length != 0 ||
             npc.CurrentHull is { } room && radiationResponse.IsPendingDanger(npc, room);
         npcCounters = new NpcGeigerCounters(radiationResponse, cleanup, tasks);
         tasks.UsesCounter = npcCounters.UsesCounter;
+        avoidance.NeedsTreatment = npc => decontamination.IsAwaitingSelfTreatment(npc) ||
+            radiationResponse.KnownContamination(npc).Contains(npc);
         avoidance.IsKnownDanger = radiationResponse.IsKnownDanger;
         avoidance.IsPendingDanger = radiationResponse.IsPendingDanger;
         response = new OutpostResponse(events, threats, avoidance, firefighting, cleanup, protection, radiationResponse, tasks);
@@ -144,6 +147,9 @@ public sealed class Plugin : IBarotraumaPlugin
             submarineResponse.Update(deltaTime);
             decontamination.Update();
             npcCounters.Update();
+            tasks.Schedule();
+            cleanup.FinishDispatch();
+            response.FinishAssignments();
             tasks.ReleaseUnusedEquipment();
         }
         else

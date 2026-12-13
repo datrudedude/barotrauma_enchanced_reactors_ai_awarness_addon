@@ -143,19 +143,21 @@ internal sealed class OutpostResponse
         }
         UpdateCasualties(session.Campaign, now);
 
-        AssignEngineers(activeRods, staff, items, station, now);
+        AssignEngineers(activeRods, staff, station, now);
         items = items.Where(item => !tasks.IsReserved(item)).ToArray();
         var addressedSuspects = new HashSet<Character>();
         foreach (Character npc in staff)
         {
             if (firefighterPreference.HasFireWork(npc))
             {
-                StopTask(npc);
+                if (tasks.Managed(npc)) { Retreat(npc, station, items, now); }
+                else { StopTask(npc); }
                 SuspendMerchantOrder(npc);
                 continue;
             }
             if (cleanupAssignments.IsResponding(npc))
             {
+                Retreat(npc, station, items, now);
                 SuspendMerchantOrder(npc);
                 continue;
             }
@@ -167,11 +169,12 @@ internal sealed class OutpostResponse
         {
             StopTask(npc);
         }
-        RestoreMerchantOrders(staff);
+        pendingRestoration = staff;
     }
 
     internal void Reset(bool keepStock = false)
     {
+        pendingRestoration = null;
         foreach (var npc in arrests.Keys.ToArray()) { StopArrest(npc); }
         foreach (var cleanup in cleanupAssignments.InOutposts(true).ToArray()) { cleanup.Cancel(); }
         avoidance.Reset(AvoidanceMode.OutpostRod);
@@ -207,6 +210,16 @@ internal sealed class OutpostResponse
             ai.ObjectiveManager.ClearForcedOrder();
             ai.ObjectiveManager.WaitTimer = 0;
         }
+    }
+
+    private Character[]? pendingRestoration;
+
+    internal void FinishAssignments()
+    {
+        if (pendingRestoration is not { } staff) { return; }
+        pendingRestoration = null;
+        foreach (var npc in staff.Where(firefighterPreference.HasFireWork)) { SuspendMerchantOrder(npc); }
+        RestoreMerchantOrders(staff);
     }
 
     private void RestoreMerchantOrders(Character[] staff)
@@ -353,7 +366,7 @@ internal sealed class OutpostResponse
             StopTask(guard);
             return true;
         }
-        if (!tasks.CanStart(guard, ResponseTaskKind.Arrest)) { return false; }
+        if (!tasks.CanStart(guard)) { return false; }
         var target = suspects.Where(pair => pair.Key.CurrentHull?.Submarine == outpost &&
                 !pair.Key.IsIncapacitated && pair.Value.Expires > now &&
                 !pair.Value.AttemptedGuards.Contains(guard))
@@ -412,7 +425,7 @@ internal sealed class OutpostResponse
 
     private void Retreat(Character npc, Submarine station, Item[] items, double now)
     {
-        if (ResponseTasks.HasPlayerOrder(npc) || ThreatAvoidance.HasEmergencyWork(npc))
+        if (ResponseTasks.HasPlayerOrder(npc) || !tasks.Managed(npc) && ThreatAvoidance.HasEmergencyWork(npc))
         {
             StopTask(npc);
             return;
@@ -474,23 +487,18 @@ internal sealed class OutpostResponse
             (place.Room == npc.CurrentHull || npc.CanSeeTarget(place.Room));
     }
 
-    private void AssignEngineers(Item[] rods, Character[] staff, Item[] items, Submarine station, double now)
+    private void AssignEngineers(Item[] rods, Character[] staff, Submarine station, double now)
     {
         foreach (var objective in cleanupAssignments.In(station).ToArray())
         {
-            var job = objective.Job;
-            var npc = job.Responder;
-            if (objective.Abandon || !staff.Contains(npc) ||
-                firefighterPreference.HasFireWork(npc) || !job.IsConfirming &&
-                ExposedRod.GetRoom(job.Rod)?.FireSources.Count > 0)
+            if (objective.Abandon || !staff.Contains(objective.Job.Responder))
             {
                 objective.Cancel();
             }
         }
         foreach (Item rod in rods)
         {
-            if (ExposedRod.GetRoom(rod)?.FireSources.Count > 0 ||
-                ExposedRod.GetCarrier(rod) is { IsIncapacitated: false, IsHandcuffed: false } ||
+            if (ExposedRod.GetCarrier(rod) is { IsIncapacitated: false, IsHandcuffed: false } ||
                 rod.ParentInventory?.Owner is Item parent &&
                     parent.Prefab.Identifier == OutpostEquipment.Crate ||
                 cleanupAssignments.IsAssigned(rod) ||
@@ -510,8 +518,7 @@ internal sealed class OutpostResponse
             {
                 string? reason = !ResponseEligibility.CanWork(npc) ? "unavailable" :
                     !radiation.KnowsRodAt(npc, rod, ExposedRod.GetRoom(rod)) ? "location unknown" :
-                    cleanupAssignments.IsResponding(npc) ? "already cleaning" : npc.BothHandsDisabled ? "hands disabled" :
-                    firefighterPreference.HasFireWork(npc) ? "fire emergency" :
+                    npc.BothHandsDisabled ? "hands disabled" :
                     npc.AIController is not HumanAIController ai ? "no human AI" :
                     ai.ObjectiveManager.Objectives.Any(goal => goal is AIObjectiveCombat &&
                         !goal.Abandon && !goal.IsCompleted) ? "combat" : null;
@@ -526,12 +533,8 @@ internal sealed class OutpostResponse
                 return reason == null;
             });
             incident.RetryAt = now + 1;
-            var assignment = cleanupAssignments.Assign(rod, station, candidates, () => items, now, allowOcean: true);
-            if (assignment is { } selected)
-            {
-                SuspendMerchantOrder(selected.Responder);
-                cleanupAssignments.Start(selected.Job, station);
-            }
+            cleanupAssignments.Assign(rod, station, candidates, now, allowOcean: true,
+                prepare: SuspendMerchantOrder);
         }
     }
 

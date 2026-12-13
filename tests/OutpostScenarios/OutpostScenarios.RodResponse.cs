@@ -160,7 +160,7 @@ internal sealed partial class OutpostScenarios
         if (onOutpost) { RemoveEmergencyGear(); }
         Hull compartment = onOutpost ? room : GetSubmarineRoom();
         var worker = SpawnCharacter("engineer", -30, compartment: compartment);
-        var backup = SpawnCharacter("assistant", 75, compartment: compartment);
+        var backup = SpawnCharacter("assistant", 165, compartment: compartment);
         var captain = SpawnCharacter("captain", onOutpost ? -90 : 0, player: true,
             compartment: onOutpost ? compartment : NearbyRoom(compartment));
         worker.GodMode = backup.GodMode = true;
@@ -177,8 +177,16 @@ internal sealed partial class OutpostScenarios
         try
         {
             tongs.UnequipAutomatically = false;
+            void PositionCandidates()
+            {
+                if (CleanupObjective(worker) != null || CleanupObjective(backup) != null) { return; }
+                worker.TeleportTo(RoomCenter(compartment) + new Vector2(-30, 0));
+                backup.TeleportTo(RoomCenter(compartment) + new Vector2(165, 0));
+            }
+            PositionCandidates();
             rod = SpawnItem(SpentRodId, -50, compartment);
-            Until(() => rod.ParentInventory?.Owner == tongs, 12, "The first responder did not start carrying the rod in tongs.");
+            Until(() => rod.ParentInventory?.Owner == tongs, 12, "The first responder did not start carrying the rod in tongs.",
+                PositionCandidates);
         }
         finally { tongs.UnequipAutomatically = automatic; }
 
@@ -498,10 +506,11 @@ internal sealed partial class OutpostScenarios
         if (onOutpost) { RemoveEmergencyGear(); }
         Hull compartment = onOutpost ? room : GetSubmarineRoom();
         float edge = Math.Min(185, compartment.WorldRect.Width / 2f - 35);
-        var primary = SpawnCharacter("assistant", -edge, compartment: compartment);
-        var backup = SpawnCharacter("engineer", edge - 55, compartment: compartment);
+        // Keep the first trip outside pickup range while making it cheaper than the backup's.
+        var primary = SpawnCharacter("assistant", -edge / 2, compartment: compartment);
+        var backup = SpawnCharacter("engineer", -edge, compartment: compartment);
         backup.GodMode = true;
-        Vector2 primaryStart = RoomCenter(compartment) - new Vector2(edge, 0);
+        Vector2 primaryStart = RoomCenter(compartment) - new Vector2(edge / 2, 0);
         SuspendNativeEvacuation(primary);
         SuspendNativeEvacuation(backup);
         var crate = SpawnItem(CrateId, edge - 30, compartment);

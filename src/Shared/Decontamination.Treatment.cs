@@ -804,7 +804,7 @@ internal sealed partial class Decontamination
             LeaveShower();
             if (character.Removed || character.IsDead || Device.Removed || Shower ||
                 Device.GetRootInventoryOwner() != character) { return; }
-            if (borrowed) { return; }
+            if (borrowed || coordinator.protection.Tasks.Retained(character, Device)) { return; }
             if (!character.Inventory.TryPutItem(Device, character, new[] { InvSlotType.Any }) &&
                 character.HeldItems.Contains(Device))
             {

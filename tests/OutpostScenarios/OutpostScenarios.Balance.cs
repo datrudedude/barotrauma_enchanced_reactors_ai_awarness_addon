@@ -57,7 +57,7 @@ internal sealed partial class OutpostScenarios
         var originalTongs = tongs.GetValue(null);
         try
         {
-            cleanup.SetValue(null, Activator.CreateInstance(profile, weight, fixture.Limit ?? 45d, false));
+            cleanup.SetValue(null, Activator.CreateInstance(profile, weight, fixture.Limit ?? 22.5d, false));
             tongs.SetValue(null, protection);
             PickupStudy("reactorcab", fixture.Route, fixture.Gear, fixture, weight, protection);
         }
@@ -123,7 +123,7 @@ internal sealed partial class OutpostScenarios
         Console.WriteLine("BALANCE " + JsonSerializer.Serialize(new
         {
             fixture.Name, fixture.Limit, prediction, budget, weight, protection, worker = worker.ID, rod = rod.ID, start, cost, exposure,
-            movement = cost - weight * exposure, choseSuit, choseTongs, wore, held,
+            movement = cost - exposure, choseSuit, choseTongs, wore, held,
             manual, used, delivered = rod.ParentInventory?.Owner == destination, pickup, attempts, changes,
             elapsed = Timing.TotalTimeUnpaused - start, sicknessDelta = Sickness() - initial, wallMs = timer.Elapsed.TotalMilliseconds
         }));

@@ -257,17 +257,30 @@ internal sealed partial class DebugTelemetry
         return id;
     }
 
+    internal void CloseTask(TaskKey key)
+    {
+        if (!jobs.TryGetValue((key.Kind, key.Target), out int id) || active.Values.Any(a => a.Task == id)) { return; }
+        jobs.Remove((key.Kind, key.Target));
+        waiting.Remove(id);
+        retries.Remove(id);
+        lastWorker.Remove(id);
+        if (pending.GetValueOrDefault(key.Target) == id) { pending.Remove(key.Target); }
+        Decisions.Remove(key.Target);
+        Record("task.closed", null, key.Target, new { kind = key.Kind.ToString() }, taskId: id);
+    }
+
     private void StartAttempt(Character npc, Entity target, ResponseTaskKind kind, string step)
     {
         int id = BeginTask(target, kind, "direct assignment");
         waiting.Remove(id);
         active[npc] = (id, ++ids, Now);
-        if (lastWorker.TryGetValue(id, out ushort prior) && prior != npc.ID) { reassignments++; }
+        bool additional = active.Any(pair => pair.Key != npc && pair.Value.Task == id);
+        if (lastWorker.TryGetValue(id, out ushort prior) && prior != npc.ID && !additional) { reassignments++; }
         lastWorker[id] = npc.ID;
         var total = totals.GetValueOrDefault(id);
         totals[id] = (total.Attempts + 1, total.Duration);
         Record("attempt.started", npc, target, new { kind = kind.ToString(), step, worker = Identity(npc),
-            priorWorker = prior == 0 ? (ushort?)null : prior,
+            additional, priorWorker = additional || prior == 0 ? (ushort?)null : prior,
             reservations = Diagnostics.Detailed ? tasks.DebugJobs.Where(j => j.Npc == npc).SelectMany(j => j.Resources)
                 .Where(reserved.ContainsKey).Select(r => reserved[r]).ToArray() : null });
         if (Diagnostics.Detailed && Decisions.TryGetValue(target, out var job))
@@ -275,7 +288,7 @@ internal sealed partial class DebugTelemetry
             foreach (var (candidate, decision) in job.Candidates)
             {
                 Record("candidate.result", candidate, target, new { decision.Rank, decision.Outcome,
-                    selected = candidate == npc, blocked = decision.Blocked?.ID });
+                    selected = job.Workers.Contains(candidate), blocked = decision.Blocked?.ID });
             }
         }
         CheckRetry(id);
@@ -293,6 +306,7 @@ internal sealed partial class DebugTelemetry
     private void FinishAttempt(Character npc, Entity? target, ResponseTaskKind kind, string reason)
     {
         if (!active.TryGetValue(npc, out var a)) { return; }
+        if (kind == ResponseTaskKind.Firefighting && target is Hull { FireSources.Count: 0 }) { reason = "fire cleared"; }
         var total = totals.GetValueOrDefault(a.Task);
         totals[a.Task] = (total.Attempts, total.Duration + Now - a.Start);
         ended++;
@@ -302,8 +316,9 @@ internal sealed partial class DebugTelemetry
         bool complete = reason is "completed" or "arrived" or "arrest complete" or "counter collected" or "fire cleared";
         Record(complete ? "attempt.completed" : "attempt.ended", npc, target,
             new { kind = kind.ToString(), reason, duration = Now - a.Start }, taskId: a.Task);
-        if (target != null && pending.GetValueOrDefault(target) == a.Task) { pending.Remove(target); }
-        if (complete && target != null)
+        bool last = !active.Any(pair => pair.Key != npc && pair.Value.Task == a.Task);
+        if (last && target != null && pending.GetValueOrDefault(target) == a.Task) { pending.Remove(target); }
+        if (complete && last && target != null)
         {
             jobs.Remove((kind, target));
             retries.Remove(a.Task);
@@ -313,7 +328,7 @@ internal sealed partial class DebugTelemetry
                 completed[target] = Now;
             }
         }
-        else if (Diagnostics.Level == LogLevel.Diagnostic &&
+        else if (!complete && Diagnostics.Level == LogLevel.Diagnostic &&
             reason is not ("danger or refuge changed" or "handoff" or "confirming transfer") &&
             !reason.StartsWith("superseded", StringComparison.Ordinal))
         {
