@@ -63,6 +63,8 @@ Set `ENHANCED_REACTOR_RESPONSE_TRACE=1` for a diagnostic run. The trace is off b
 
 The filtered passenger shower case can start before the Dugong has a usable path through a mandatory intermediate compartment. Three isolated runs failed during route selection before the hazard appeared. The fixture now waits up to five seconds for the original path predicate, before placing supplies or starting the treatment timers. A missing route still fails the case.
 
+In a grouped handoff run the engineer lost the equipped tongs before assignment. The trace showed a score of 2.8 for the engineer versus 2.4 for the assistant, who completed cleanup before the order. The tongs were in a cabinet. Both handoff fixtures disable automatic unequipping of the initial tongs until pickup and restore the original setting before the player order. Selection, pickup, interruption and transfer still run through the game.
+
 | Group | Behavior under test |
 | --- | --- |
 | Geiger alerts | Real ER effects verify held and inventoried counters, silence on the floor and in a nested bag, depletion, and one isolated signal. Separate scenarios cover station-wide warnings, independent all-clears, and re-alerting from the same source. On the submarine they cover local speech, matching and mismatched radio channels, source movement, and work and fire priorities. |

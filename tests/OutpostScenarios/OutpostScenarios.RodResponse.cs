@@ -118,8 +118,16 @@ internal sealed partial class OutpostScenarios
         var crate = SpawnItem(CrateId, 100, compartment);
         var tongs = SpawnItem(TongsId, -30, compartment);
         Check(worker.Inventory.TryPutItem(tongs, worker, Hands), "Could not equip the first responder's tongs.");
-        var rod = SpawnItem(SpentRodId, -50, compartment);
-        Until(() => rod.ParentInventory?.Owner == tongs, 12, "The first responder did not start carrying the rod in tongs.");
+        // Native idle work can stow the tongs before the first threat scan and change the winning responder.
+        bool automatic = tongs.UnequipAutomatically;
+        Item rod;
+        try
+        {
+            tongs.UnequipAutomatically = false;
+            rod = SpawnItem(SpentRodId, -50, compartment);
+            Until(() => rod.ParentInventory?.Owner == tongs, 12, "The first responder did not start carrying the rod in tongs.");
+        }
+        finally { tongs.UnequipAutomatically = automatic; }
 
         GivePlayerWaitOrder(worker, captain);
         RunPluginUpdate();
