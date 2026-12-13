@@ -151,12 +151,21 @@ internal sealed partial class OutpostScenarios
         var idle = ai.ObjectiveManager.GetObjective<AIObjectiveIdle>();
         idle.Behavior = AIObjectiveIdle.BehaviorType.StayInHull;
         idle.TargetHull = start;
-        var (tankRoom, intermediate) = start.GetConnectedHulls(includingThis: false, ignoreClosedGaps: true)
+        // A filtered run starts immediately after round creation, before native paths settle.
+        (Hull End, Hull Blocked) FindTankRoute() => start.GetConnectedHulls(includingThis: false, ignoreClosedGaps: true)
             .Where(hull => hull.Submarine == start.Submarine && hull.WaterPercentage < 5 && hull.WorldRect.Width > 100)
             .SelectMany(end => FindPath(end).Nodes.Select(point => point.CurrentHull).OfType<Hull>()
                 .Where(hull => hull != start && hull != end && hull.WorldRect.Width > 100).Distinct()
                 .Select(blocked => (End: end, Blocked: blocked)))
-            .First(pair => !FindPath(pair.End).Unreachable && FindPath(pair.End, pair.Blocked).Unreachable);
+            .FirstOrDefault(pair => !FindPath(pair.End).Unreachable && FindPath(pair.End, pair.Blocked).Unreachable);
+        var route = FindTankRoute();
+        for (int attempt = 0; route.End == null && attempt < 20; attempt++)
+        {
+            Advance(0.25f);
+            route = FindTankRoute();
+        }
+        if (route.End == null) { throw new InvalidOperationException("No tank route with a mandatory intermediate hull after 5 seconds."); }
+        var (tankRoom, intermediate) = route;
         var witness = SpawnCharacter("assistant", -30, compartment: intermediate);
         HoldPosition(witness);
         EquipRadio(witness, intermediate, 31);

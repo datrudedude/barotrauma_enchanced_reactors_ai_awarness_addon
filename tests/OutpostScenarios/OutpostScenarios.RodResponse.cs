@@ -546,6 +546,15 @@ internal sealed partial class OutpostScenarios
             .CreateDelegate(raised.EventHandlerType!, captured);
         raised.GetAddMethod(nonPublic: true)!.Invoke(events, new[] { listener });
         try { test(captured); }
+        catch
+        {
+            foreach (var entry in captured.Where(e => e.GetType().Name is "RodCleanupStarted" or "RodCleanupFinished"))
+            {
+                Console.Error.WriteLine($"  {entry.GetType().Name} rod={(Property(entry, "Rod") as Item)?.ID} " +
+                    $"worker={(Property(entry, "Responder") as Character)?.ID}");
+            }
+            throw;
+        }
         finally { raised.GetRemoveMethod(nonPublic: true)!.Invoke(events, new[] { listener }); }
     }
 

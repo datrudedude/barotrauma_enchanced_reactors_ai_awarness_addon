@@ -15,6 +15,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
     internal static readonly Identifier SprayerId = "sprayer".ToIdentifier();
     internal static readonly Identifier TankId = "deconsoltank".ToIdentifier();
     private static readonly Identifier Deconsol = "deconsol".ToIdentifier();
+    private const float SprayApproachFraction = 0.45f;
     private readonly ProtectionGear protection = protection;
     private readonly CleanupAssignments cleanup = cleanup;
     private readonly RadiationRoutePlanner planner = planner;
@@ -40,7 +41,9 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
             {
                 if (!job.IsCompleted && !job.Target.Removed) { job.ObserveTreatment(); }
                 if (!job.Abandon && !job.IsCompleted && TryReplacePlan(job)) { continue; }
-                Stop(job, retry: job.Abandon);
+                // A rejected route is already filtered by Evaluate. Keep the device
+                // available if a different supply becomes reachable at the next search.
+                Stop(job, retry: job.Abandon && !job.RouteRejected);
             }
         }
         if (now < nextSearch) { return; }
@@ -151,6 +154,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
             }
         }
         job.ReplacePlan(replacement);
+        if (ResponseTrace.Enabled) { ResponseTrace.Write($"replan npc={npc.ID} device={replacement.Device.ID} tank={replacement.Tank.ID}"); }
         return true;
     }
 
@@ -179,7 +183,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
         yield return new RadiationTravel(AccessPoint(choice.Device));
         if (!shower)
         {
-            yield return new RadiationTravel(target, CloseEnough: choice.Device.GetComponent<RepairTool>()?.Range * 0.45f ?? 0);
+            yield return new RadiationTravel(target, CloseEnough: choice.Device.GetComponent<RepairTool>()?.Range * SprayApproachFraction ?? 0);
         }
     }
 
@@ -214,6 +218,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
             return false;
         }
         jobs.Add(npc, job);
+        if (ResponseTrace.Enabled) { ResponseTrace.Write($"assign npc={npc.ID} patient={job.Target.ID} tank={job.Tank?.ID}"); }
         manager.AddObjective(job);
         manager.SortObjectives();
         return true;
@@ -222,6 +227,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
     private void Stop(Treatment job, bool retry = false)
     {
         if (!jobs.Remove(job.Worker)) { return; }
+        if (ResponseTrace.Enabled) { ResponseTrace.Write($"stop npc={job.Worker.ID} room={job.Worker.CurrentHull?.ID} retry={retry} abandoned={job.Abandon} complete={job.IsCompleted}"); }
         tasks.End(job.Worker, job);
         tasks.Release(job);
         job.Release();

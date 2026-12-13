@@ -27,6 +27,7 @@ internal sealed partial class Decontamination
         private float? previousContamination;
         private float? previousCharge;
         private Item? previousTank;
+        private double nextSprayTrace;
 
         internal Character Worker => character;
         internal Character Target => episode.Target;
@@ -35,6 +36,7 @@ internal sealed partial class Decontamination
         internal Item? Tank { get; private set; } = plan.Tank;
         internal Item? Suit { get; private set; } = plan.Suit;
         internal bool Shower => shower;
+        internal bool RouteRejected { get; private set; }
         internal bool CanWork => ResponseEligibility.CanWork(character) && !Target.Removed &&
             character.CurrentHull is { } room &&
             ThreatAvoidance.IsSafeFor(character, room) && !ResponseTasks.IsFeasible(objectiveManager.CurrentOrder) &&
@@ -272,10 +274,14 @@ internal sealed partial class Decontamination
             var aim = Target.AnimController.GetLimb(LimbType.Torso)?.WorldPosition ?? Target.WorldPosition;
             var from = character.AnimController.AimSourceWorldPos;
             Vector2 offset = aim - from;
-            if (character.CurrentHull != Target.CurrentHull || offset.LengthSquared() > nozzle.Range * nozzle.Range * 0.64f ||
+            // Approach the planned working distance. At the edge of the cone the tool can
+            // spend Deconsol on an intervening character without treating the patient.
+            float approach = nozzle.Range * SprayApproachFraction;
+            float reach = approach + 30;
+            if (character.CurrentHull != Target.CurrentHull || offset.LengthSquared() > reach * reach ||
                 !character.CanSeeTarget(Target))
             {
-                GoTo(Target, deltaTime, closeEnough: nozzle.Range * 0.45f);
+                GoTo(Target, deltaTime, closeEnough: approach);
                 return;
             }
             if (Math.Abs(offset.X) < 90 && !character.InWater && !character.IsClimbing)
@@ -292,6 +298,11 @@ internal sealed partial class Decontamination
             var direction = Device.body.Rotation + (Device.body.Dir < 0 ? MathF.PI : 0);
             var forward = new Vector2(MathF.Cos(direction), MathF.Sin(direction));
             var line = aim - barrel;
+            if (ResponseTrace.Enabled && Timing.TotalTimeUnpaused >= nextSprayTrace)
+            {
+                nextSprayTrace = Timing.TotalTimeUnpaused + 0.5;
+                ResponseTrace.Write($"spray npc={character.ID} offset={offset} line={line} forward={forward} charge={Tank?.Condition} contamination={RadiationSources.Contamination(Target)}");
+            }
             noProgressSince ??= Timing.TotalTimeUnpaused;
             if (line.LengthSquared() < 1 || Vector2.Dot(Vector2.Normalize(line), forward) < 0.985f) { return; }
             if (!announcedSpray) { announcedSpray = Say(character, "spray.started", Target); }
@@ -329,13 +340,20 @@ internal sealed partial class Decontamination
                     new[] { new Plan(Device, Tank, Suit) });
                 if (plan == null)
                 {
+                    if (ResponseTrace.Enabled) { ResponseTrace.Write($"no route npc={character.ID} to={destination.ID}"); }
+                    SteeringManager.Reset();
                     HumanAIController.PathSteering.ResetPath();
                     travel = null;
                     if (!optional && coordinator.TryReplacePlan(this)) { return false; }
-                    if (!optional) { Abandon = true; }
+                    if (!optional)
+                    {
+                        RouteRejected = true;
+                        Abandon = true;
+                    }
                     return false;
                 }
                 approvedPlan = plan.Value.Plan;
+                if (ResponseTrace.Enabled) { ResponseTrace.Write($"move npc={character.ID} room={character.CurrentHull?.ID} target={destination.ID} exposure={approvedPlan.Exposure}"); }
                 approved = approvedPlan.Routes.FirstOrDefault(leg => leg.Travel.Target == destination);
                 if (approved != null) { RadiationRoutePlanner.Install(HumanAIController, character, approved); }
             }

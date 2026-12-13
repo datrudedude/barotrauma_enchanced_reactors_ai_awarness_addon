@@ -35,7 +35,9 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
     internal double Rank(Character npc, Entity source, Hull? room, Item? tongs = null)
     {
         var field = new ThreatField(knowledge.PlanningKnowledge(npc, room?.Submarine), source);
-        return Risk(npc, null) * field.Level(room, false, tongs != null && npc.HasEquippedItem(tongs));
+        double rank = Risk(npc, null) * field.Level(room, false, tongs != null && npc.HasEquippedItem(tongs));
+        if (ResponseTrace.Enabled) { ResponseTrace.Write($"candidate={npc.ID} source={source.ID} rank={rank:F3} tongs={tongs?.ID}"); }
+        return rank;
     }
 
     internal (T Choice, RadiationPlan Plan)? Choose<T>(Character npc, Entity source, Submarine? scope,
@@ -79,6 +81,11 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
             var plan = Evaluate(variant, search, alternateStep);
             if (plan == null || !seen.Add((variant.Choice, Signature(plan)))) { return; }
             found++;
+            if (ResponseTrace.Enabled)
+            {
+                ResponseTrace.Write($"npc={npc.ID} source={source.ID} cost={plan.Cost:F2} exposure={plan.Exposure:F2}/{profile.Limit} " +
+                    $"steps={string.Join(",", plan.Routes.Select(r => (r.Travel.Target as Entity)?.ID))} tongs={variant.Tongs?.ID}");
+            }
             if (plan.Exposure <= profile.Limit && (best == null || plan.Cost < best.Value.Plan.Cost))
             {
                 best = (variant.Choice, plan);

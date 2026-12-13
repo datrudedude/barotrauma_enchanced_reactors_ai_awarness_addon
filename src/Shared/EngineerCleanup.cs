@@ -86,6 +86,7 @@ internal sealed class EngineerCleanup
 
     internal void ChangeChoice(Choice choice, double now)
     {
+        if (ResponseTrace.Enabled) { ResponseTrace.Write($"cleanup npc={engineer.ID} rod={Rod.ID} dest={choice.Destination?.ID} airlock={choice.Ocean?.Airlock.ID} grip={choice.Tongs?.ID}"); }
         if (ocean != choice.Ocean) { ocean?.CloseExit(); }
         if (destination != choice.Destination)
         {
@@ -439,6 +440,7 @@ internal sealed class EngineerCleanup
                 Rod.ParentInventory == grip)
             {
                 pickedUpWithTongs = true;
+                if (ResponseTrace.Enabled) { ResponseTrace.Write($"pickup rod={Rod.ID} npc={engineer.ID} tongs={tongs.ID}"); }
                 return true;
             }
             tongsRejected = true;
@@ -451,6 +453,7 @@ internal sealed class EngineerCleanup
         // This uses the normal pickup interaction and therefore keeps the source mod's burns
         // and inventory restrictions when suitable tools are unavailable.
         bool pickedUp = Rod.GetComponent<Pickable>()?.Pick(engineer) == true && Rod.GetRootInventoryOwner() == engineer;
+        if (ResponseTrace.Enabled) { ResponseTrace.Write($"manual pickup rod={Rod.ID} npc={engineer.ID} success={pickedUp}"); }
         if (!pickedUp) { MarkFailed(); }
         return pickedUp;
     }
