@@ -178,8 +178,10 @@ internal sealed partial class OutpostScenarios
                 Check(fireAttempts.Count == 2 && fireAttempts.Values.Any(group => group.Count == 2),
                     "Independent fires shared a task ID or teammates received separate task IDs.");
                 Check(codes.Contains("queue.change") && codes.Contains("queue.personal"), "Queue events missing.");
+                Check(codes.Contains("objective.selection"), "Missing objective selection.");
                 if (!level.Equals("Basic", StringComparison.OrdinalIgnoreCase))
                 {
+                    Check(codes.Contains("objective.travel"), "Missing travel handoff evidence.");
                     Check(codes.Contains("queue.candidate") && codes.Contains("equipment.retained") &&
                         codes.Contains("fire.knowledge"), "Missing detailed planning evidence.");
                 }

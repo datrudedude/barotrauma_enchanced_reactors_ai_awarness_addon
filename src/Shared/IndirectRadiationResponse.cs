@@ -738,7 +738,7 @@ internal sealed class IndirectRadiationResponse
             ThreatAvoidance.HasEmergencyWork(npc) ||
             (objective is { Abandon: false, IsCompleted: false } && objective != task?.Goal && objective != wait?.Goal &&
                 objective != idleDetour?.Goal &&
-                !(objective is AIObjectiveIdle idle && (idle.Behavior != AIObjectiveIdle.BehaviorType.StayInHull || npc.IsEscorted)))))
+                !ResponseObjectives.Background(npc, manager, objective))))
         {
             StopMovement(npc);
             return;
@@ -775,12 +775,14 @@ internal sealed class IndirectRadiationResponse
         }
         avoidance.Stop(npc, AvoidanceMode.GeigerIdle);
         if (now < listener.RetryAt) { return; }
+        // Throttle failed searches and pending requests. A successful start must not delay a later restart.
         listener.RetryAt = now + 2;
         RefugeSearches++;
         var anchor = avoidance.FindGroundDestination(npc, room, Blocked, allowCurrentRoom: false);
         if (anchor?.CurrentHull is not { } refuge) { return; }
         avoidance.Move(npc, refuge, room, AvoidanceMode.Geiger, anchor: anchor,
-            allowNode: point => point.CurrentHull is { } hull && (hull == npc.CurrentHull || !Blocked(hull)));
+            allowNode: point => point.CurrentHull is { } hull && (hull == npc.CurrentHull || !Blocked(hull)),
+            onStarted: () => listener.RetryAt = 0);
     }
 
     private void GuardIdleRoute(Character npc, Listener listener, Hull room, HumanAIController ai, AIObjectiveIdle? idle,

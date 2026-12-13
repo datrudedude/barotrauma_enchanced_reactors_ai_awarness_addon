@@ -28,7 +28,7 @@ internal sealed class ThreatAvoidance(ResponseTasks assignments)
         tasks.Where(pair => pair.Value.Mode == mode).Select(pair => pair.Key);
 
     internal void Move(Character npc, Hull refuge, Hull? sourceRoom, AvoidanceMode mode, double until = double.PositiveInfinity,
-        WayPoint? anchor = null, Func<WayPoint, bool>? allowNode = null, bool hold = false)
+        WayPoint? anchor = null, Func<WayPoint, bool>? allowNode = null, bool hold = false, Action? onStarted = null)
     {
         if (tasks.TryGetValue(npc, out var previous))
         {
@@ -68,8 +68,8 @@ internal sealed class ThreatAvoidance(ResponseTasks assignments)
             }
             assignments.Describe(npc, refuge, mode.ToString());
             tasks[npc] = new(mode, refuge, sourceRoom, goal, until, new MovementProgress(), anchor, hold);
-            manager.AddObjective(goal);
-            manager.SortObjectives();
+            ResponseObjectives.Activate(npc, goal);
+            onStarted?.Invoke();
             return true;
         }
     }
@@ -228,18 +228,18 @@ internal sealed class ThreatAvoidanceMovement : AIObjectiveGoTo
         {
             case AvoidanceMode.ContaminatedWait:
                 IsWaitOrder = true;
-                PriorityGetter = () => 1.5f;
+                PriorityGetter = () => ResponseObjectives.Priority(npc, manager, 1.5f);
                 break;
             case AvoidanceMode.OutpostRod:
                 ForceHighestPriority = true;
                 break;
             case AvoidanceMode.SubmarineRod:
-                PriorityGetter = () => FirefighterPreference.HasFireWork(manager) ? 0f : 2f;
+                PriorityGetter = () => FirefighterPreference.HasFireWork(manager) ? 0f : ResponseObjectives.Priority(npc, manager, 2f);
                 break;
             case AvoidanceMode.Geiger:
             case AvoidanceMode.GeigerIdle:
                 IsWaitOrder = hold;
-                PriorityGetter = () => 1.5f;
+                PriorityGetter = () => ResponseObjectives.Priority(npc, manager, 1.5f);
                 break;
         }
     }

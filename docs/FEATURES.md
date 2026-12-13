@@ -75,6 +75,8 @@ A higher priority job can interrupt lower priority work. If interrupted while ca
 
 Retreat and counter collection stay with the original NPC at the end of the queue. They do not consume the shared limits. The worker checks whether each response is still needed and feasible before acting. A temporary interruption preserves the request.
 
+Once a response is ready, the NPC can break off wandering, item cleanup, autonomous repairs and other routine work. A ready follow-up starts before the next AI action, without a detour into ordinary work. Orders, emergency reactions and scripted duties retain their existing rules. When the response ends, routine work can resume. An NPC can still wait for a safe route or for a required cancellation step.
+
 Workers reserve equipment when assigned and check the available options again at the start of each job. They keep borrowed gear needed by a later assignment. Returning unused gear is part of finishing or interrupting work.
 
 ## Cleanup and firefighting

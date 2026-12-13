@@ -152,8 +152,7 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
         }
         tasks.Describe(npc, room, suit == null ? "Fight fire" : "Acquire suit for fire");
         dispatched.Add(key, new Assignment(scope, npc, objective));
-        manager.AddObjective(objective);
-        manager.SortObjectives();
+        ResponseObjectives.Activate(npc, objective);
         return true;
     }
 

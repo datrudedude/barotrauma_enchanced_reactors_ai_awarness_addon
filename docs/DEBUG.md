@@ -119,6 +119,12 @@ Use `queue.change` to follow an assignment through selection, activation and rem
 
 To reproduce a handoff, filter server scenarios on `task planning`. In the two-firefighter case both responders start together. After the first dies the second keeps the original objective. In the two-rod case only the head starts. Inspect the queue on the worker's snapshot and compare the second activation against its earlier forecast.
 
+### Checking a pause between jobs
+
+Compare the times of `attempt.ended`, `queue.change` or `queue.personal`, and `objective.selection` for the NPC. Basic records the previous, requested and selected objective types, whether the previous goal was background work and whether the requested instance won. Use the task and attempt IDs to distinguish successive goals of the same type.
+
+Detailed adds `objective.travel` with priorities, the wait timer and path changes. A changed path with `reset=false` can mean native selection already replaced or cleared it. Diagnostic timelines include the native wait and sort timers alongside the current objective, subobjective, path nodes and velocity. Selection alone does not establish that the NPC moved.
+
 ## Extending diagnostics
 
 Choose the lowest level that needs each fact. Levels are cumulative. Detailed includes Basic, and Diagnostic includes both. Keep the main event small and link additional evidence through the relevant threat, task, attempt, plan or interaction IDs. Keep the task ID when another worker retries the same job and give each attempt a new ID.
