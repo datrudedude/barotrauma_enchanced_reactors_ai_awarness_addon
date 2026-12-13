@@ -65,6 +65,10 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
         }
     }
 
+    internal static bool PlayerPresent(Hull? room) =>
+        room != null && Character.CharacterList.Any(c => c.CurrentHull == room && c.IsPlayer &&
+            !c.Removed && !c.IsDead && !c.IsUnconscious);
+
     private void AssignCleanups(ExposedRod[] hazards, double now)
     {
         foreach (var task in cleanupAssignments.InOutposts(false).ToArray())
@@ -72,6 +76,11 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
             var job = task.Job;
             Character npc = job.Responder;
             Item rod = job.Rod;
+            if (task.ShouldYieldToPlayer())
+            {
+                task.Cancel();
+                continue;
+            }
             if (task.Abandon || !CanRespond(npc) || !ResponseEligibility.CanWork(npc) || npc.BothHandsDisabled ||
                 npc.CurrentHull?.Submarine != task.Submarine ||
                 (job.IsClosingCrate
@@ -98,7 +107,8 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
         {
             if (hazard.Rod.ParentInventory != null || hazard.Room?.Submarine is not { } sub ||
                 hazard.Room.FireSources.Count != 0 ||
-                retryAt.ContainsKey(hazard.Rod) || cleanupAssignments.IsAssigned(hazard.Rod))
+                retryAt.ContainsKey(hazard.Rod) || cleanupAssignments.IsAssigned(hazard.Rod) ||
+                PlayerPresent(hazard.Room))
             {
                 continue;
             }

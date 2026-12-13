@@ -30,9 +30,12 @@ internal sealed class CleanupObjective(EngineerCleanup job, Submarine submarine,
 
     protected override bool CheckObjectiveState() => false;
 
+    internal bool ShouldYieldToPlayer() => !IsOutpost && !Job.IsConfirming && Job.Rod.ParentInventory == null &&
+        SubmarineRodResponse.PlayerPresent(ExposedRod.GetRoom(Job.Rod));
+
     protected override void Act(float deltaTime)
     {
-        if (Abandon || ResponseTasks.HasPlayerOrder(character) ||
+        if (Abandon || ResponseTasks.HasPlayerOrder(character) || ShouldYieldToPlayer() ||
             !Job.IsConfirming && ExposedRod.GetRoom(Job.Rod)?.FireSources.Count > 0)
         {
             Cancel();

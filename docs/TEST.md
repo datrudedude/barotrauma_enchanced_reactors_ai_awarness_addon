@@ -47,7 +47,7 @@ Install a [local Debug build](DEBUG.md), then enable Enhanced Reactors and the l
 
 Use `erai_test start rod-floor none no-npcs` aboard Dugong to test the existing engineer with the supplies already on board. After `reset`, run `erai_test start rod-floor none spawn-npcs` to compare with the scenario engineer.
 
-On Barsuk, leave a radioactive empty fuel rod on the floor with a fuel rod crate available. Try a crate on the floor and a crate stowed on a shelf. The NPC should take the rod, load it, release the crate, and announce completion once it has closed and stopped the radiation. To check reassignment, have a player open the reserved crate before the NPC reaches it and leave another crate available.
+On Barsuk, leave a radioactive empty fuel rod on the floor with a fuel rod crate available. Try a crate on the floor and a crate stowed on a shelf. Have all conscious players leave the rod's compartment. The NPC should take the rod, load it, release the crate, and announce completion once it has closed and stopped the radiation. To check reassignment, have a player open the reserved crate in a neighboring compartment before the NPC reaches it and leave another crate available.
 
 Use `rod-carry` on Dugong and `rod-floor` at both locations to verify chat reports. A witness should report a floor rod once, and a successful pickup and disposal should produce the responder's start and finish reports. Check submarine reception with and without a matching headset.
 
@@ -59,7 +59,11 @@ For a reset or movement issue, capture the full console message and stack. The D
 
 ## Coverage
 
-`OutpostScenarios.Run` lists all **96 scenarios** by name. Set `ENHANCED_REACTOR_SCENARIO_FILTER` to run matching scenarios during local debugging. Use `response refactor` to select the eight scenarios for shared responses.
+`OutpostScenarios.Run` lists all **98 scenarios** by name. Set `ENHANCED_REACTOR_SCENARIO_FILTER` to run matching scenarios during local debugging. Use `response refactor` to select the eight scenarios for shared responses.
+
+Use `player presence` to check submarine cleanup with multiple players, death, loss of consciousness and recovery. The second case moves a player between compartments before and after pickup. It checks immediate reassignment on departure and delivery in tongs after re-entry. The outpost order handoff case still requires pickup beside a conscious player.
+
+Two submarine fixtures originally placed a conscious captain in the loose rod's hull, as confirmed by the server dumps. With the presence rule, `CrewRetriesCrate` failed before the first reservation and `PlayerOrderHandsOffRod(false)` timed out before pickup with the tongs still equipped. The captain now stands in a neighboring compartment in both cases. In the crate scenario both crates are there too, so the captain can occupy the reserved crate while the rod's compartment remains clear. The original assertions and time limits still apply.
 
 Set `ENHANCED_REACTOR_RESPONSE_TRACE=1` for a diagnostic run. The trace is off by default. It prints scenario boundaries, game time, entity IDs, threat updates, candidate scores, route costs and exposure limits, task changes, reservations, pickup methods, and spray samples. Match the IDs to the failure dump. Use the filters `reroutes shower`, `carried outpost rod`, and `compartment with a known carried rod` in separate processes to compare isolated cases with a full run.
 

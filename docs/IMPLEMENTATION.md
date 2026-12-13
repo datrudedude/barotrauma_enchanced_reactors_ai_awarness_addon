@@ -84,6 +84,8 @@ The Geiger response checks the remaining vanilla idle waypoints after a retreat.
 | Cleanup | Both areas use one cleanup executor. The coordinator ranks informed responders and plans their equipment and disposal stops. The NPC reserves the destination before fetching equipment or picking up the rod. Cancelling a transfer in progress releases the rod where a replacement can recover it. [CleanupAssignments](../src/Shared/CleanupAssignments.cs) · [CleanupObjective](../src/Shared/CleanupObjective.cs) · [EngineerCleanup](../src/Shared/EngineerCleanup.cs) |
 | Ocean disposal | [OutpostOceanDisposal](../src/Shared/OutpostOceanDisposal.cs) supplies an outpost disposal option. It checks airlock and door access, closes the inner doors, releases the rod outside the outer hatch, and closes the hatch if it opened it. The responder approaches from inside. |
 
+On submarines, a living player with `IsUnconscious == false` in the loose rod's current hull blocks assignment. Both the submarine update and the cleanup objective check for player entry before pickup. Cancellation releases reservations without adding a retry delay. Carrying and transfer confirmation continue under the usual rules. The check leaves the threat sample and vanilla housekeeping protection intact.
+
 `Character.IsEscorted` identifies mission passengers. Their role multiplier is 2 for cleanup and treatment. They are eligible for these assignments, while preferred firefighting has separate crew rules. Active orders and emergency work retain their normal priority.
 
 `OutpostEquipment.FindSuits` supplies the equipment candidates. The cleanup planner considers a reinforced suit for ocean disposal when available. Suit access depends on item availability and vanilla NPC movement.

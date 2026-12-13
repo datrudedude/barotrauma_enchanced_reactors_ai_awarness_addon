@@ -145,7 +145,9 @@ internal sealed partial class OutpostScenarios
             ("response refactor: a stopped deconstructor keeps the rod alert until it processes the rod", DeconstructorConfirmation),
             ("response refactor: a player order releases preferred firefighting until dismissed", PlayerOrderDefersFirefighting),
             ("response refactor: a player order releases the guard without erasing the incident", PlayerOrderDefersArrest),
-            ("response refactor: a scene reset releases the rod and lets a new job start", ResetRodResponse)
+            ("response refactor: a scene reset releases the rod and lets a new job start", ResetRodResponse),
+            ("player presence: only conscious players block submarine pickup", PlayerConsciousnessDuringCleanup),
+            ("player presence: entering before pickup cancels cleanup but carrying continues", PlayerEntersDuringCleanup)
         };
         string? filter = Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER");
         if (!string.IsNullOrEmpty(filter))
