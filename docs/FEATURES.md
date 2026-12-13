@@ -10,7 +10,8 @@ NPCs can spot an exposed rod on the floor, in someone's hands or tongs, or in an
 
 ## Witnesses and radiation alerts
 
-- NPCs can hear the Enhanced Reactors counter in someone's hands or directly in their inventory, including a player's counter. A silent, switched-off, depleted, dropped, or nested counter does not raise an alert in the supported ER version. New alerts start at the medium reading. Nearby NPCs identify the item, character, or area producing the reading. An unidentified reading marks the measurement point.
+- NPCs can hear the Enhanced Reactors counter in someone's hands or directly in their inventory, including a player's counter. A silent, switched-off, depleted, dropped, or nested counter does not raise an alert in the supported ER version. New alerts start at the medium reading.
+- A counter can identify sources within emission range even through a bulkhead. NPCs mark each source in its own compartment. Shielding one rod clears its alert while other sources remain known. NPCs mark the counter's location only when they cannot identify a source.
 - Outpost residents share alerts and all-clears across the station. Submarine NPCs share them over local speech or compatible equipped radios. Each witness learns independently and a report updates the recipients' last known location. NPCs can share updates during a chat cooldown and while following player orders.
 - A feasible explicit player order takes precedence over addon tasks, including retreat, cleanup, preferred firefighting and arrests. The interrupted NPC frees its equipment and any held rod so another eligible NPC can take over. Native emergency work follows the game's own priorities.
 - Retreats and idle detours avoid compartments with radiation known to the NPC. NPCs can start rod cleanup after seeing the rod or receiving a report that identifies it. Shielding or removing a rod ends its hazard response.
@@ -27,13 +28,26 @@ NPCs can spot an exposed rod on the floor, in someone's hands or tongs, or in an
 - An NPC keeps the counter on near a visible exposed rod or a known source or last known location. It keeps measuring briefly after leaving or hearing an all-clear. NPCs can verify known locations along their normal route. A feasible explicit player order ends an automatic scan and releases the switch if the addon enabled it. A manually enabled counter keeps its setting.
 - Idle NPCs show an automatic scan by holding the counter in a free hand. At the end of the scan or when work arrives, they stow it or switch it off and drop it if their inventory is full. Collecting a counter from the floor or a cabinet requires ordinary inventory space.
 
+## Recovering equipment
+
+NPCs look for their own gear and accessible shared supplies first. If they cannot find a usable option, they can collect equipment from an unconscious ally (including a player) or any accessible body, even an enemy's. This applies both to new work and when another worker takes over. Stun, paralysis or handcuffs alone do not make someone's gear available.
+
+Workers can recover Deconsol, sprayers, empty tongs and shielding crates, charged counters and usable hazmat suits. Living players keep their worn suits. A friendly NPC, conscious or unconscious, can give up a worn suit only if the surroundings are safe and the owner has no outstanding radiation reports, including reports from other compartments. Workers take only the needed item from an accessible bag and keep a loaded sprayer together with its tank.
+
+As a last resort, a friendly NPC can drop reserved equipment if their current action, assignment and orders do not require it. Unrelated work can continue. The same rule applies when an NPC wakes during collection. Cancelling the assignment cancels the drop. A player who wakes up keeps their gear. The worker must then find another supply or give up the assignment.
+
+After the last assignment, workers drop tools and spare supplies they picked up for work. They retain personal gear and counters used for regular checks. They leave shielded rods in place. Borrowed suits go back into a nearby accessible cabinet after five safe seconds, or onto the floor if storage is unavailable.
+
 ## Decontamination
 
 - NPCs compare routes to available showers and spray equipment, including trips to fetch a separate Deconsol tank. They can cross a known irradiated compartment when the expected exposure stays within the task's limit. If a new hazard changes the remaining route, they can detour, switch supplies, or release the assignment.
-- An informed NPC can use a sprayer on a friendly contaminated NPC or corpse. The worker with the lowest subjective threat and a viable route gets the assignment. The patient's radiation, protective clothing, medication, health and role can change the choice. The worker can fetch a hazmat suit if it improves the plan.
+- Workers count 5% of the strongest known radiation from contaminated NPCs, players and bodies in each compartment throughout the trip, including supply runs. Health and protective gear affect this remaining risk. Other hazards still count, including a rod carried by a contaminated character. Workers still receive radiation normally.
+- An informed NPC can spray a contaminated teammate controlled by a player, including an unconscious teammate. Players retain control of movement and never receive automatic shower assignments. A friendly visitor from a different team is ineligible for automatic player treatment. Friendly NPCs and contaminated bodies remain eligible. The worker with the lowest subjective threat and a viable route gets the assignment. The patient's radiation, protective clothing, medication, health and role can change the choice. The worker can fetch a hazmat suit if it improves the plan.
+- Before spending Deconsol, the worker checks which character or obstacle the spray would reach first. When a bystander blocks the spray, the worker can aim at another body part, change sides or defer the job. If a patient dies during treatment, the worker can continue treating the body.
+- Workers can climb ladders to reach a patient, but must step off before aiming or spraying. They can treat someone still on a ladder from a nearby landing with a clear view and enough room to aim. If no suitable position is reachable, the worker releases the supplies and waits five seconds before trying that patient again. Another worker can take over immediately.
 - Orders, firefighting, combat, rescue, and immediate environmental danger take priority. A treatment with a viable exposure plan takes priority over autonomous radiation retreat or waiting because of contamination.
 - NPCs replace empty tanks and cartridges for other substances, setting the old cartridge down beside the device. They use any remaining Deconsol and fetch a refill when it runs out. If supplies run out, unfinished treatment can resume when more Deconsol becomes available, even below the threshold for a fresh Geiger alert.
-- NPCs announce the start of spraying and successful treatment. Confirmed completion clears that character's radiation alert. Spraying also clears the radiation emitted by a treated corpse. Workers try to put borrowed gear away after treatment.
+- NPCs announce the start of spraying and successful treatment. Confirmed completion clears that character's radiation alert. Spraying also clears the radiation emitted by a treated corpse.
 
 ## Outposts
 

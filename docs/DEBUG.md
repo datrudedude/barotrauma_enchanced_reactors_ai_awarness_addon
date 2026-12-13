@@ -30,6 +30,12 @@ Hover over a world label for details. **Alt + left click** pins a label or a tas
 
 Compact NPC labels show the worker and current addon task, falling back to the native objective. Detailed labels include native objective priority and the addon step when applicable. Pin a worker to see the full native objective chain, order, gear, reservations and route. The priority index within the addon is separate from native objective priority. Larger indices can displace smaller ones.
 
+For player treatment, compare the patient team with the worker's. A friendly visitor from another crew should produce `player outside crew`. Spray entries include patient state, aim point, worker position, the first obstruction or predicted contact, and sampled changes in charge and contamination. Check `progress` to distinguish actual treatment from an attempt. Try a prone patient beside a ladder with a bystander between the worker and the patient. The charge should stay steady while the line is blocked.
+
+During spray treatment, `Move off ladder` shows the trip to a landing. Check that the tank stays reserved and its charge remains steady while the worker climbs. `No reachable spray position` indicates a five-second delay for this worker and patient. The supplies should be free for other assignments.
+
+For an equipment handoff, pin the replacement worker. Look for `Reserved equipment` and the original holder ID. With no usable alternative, a friendly bot can drop idle equipment after assignment. On a voluntary handoff or when that NPC wakes, `Awake NPC dropped reserved equipment` should keep the reservation on the same item. `Collected equipment` records a direct transfer and `Equipment access changed` indicates a change of holder or loss of access, including a player waking up.
+
 | Mark | Meaning |
 | --- | --- |
 | Solid cyan line, yellow point, white diamond | Remaining native path, next waypoint and end. Orange and red segments enter rooms with known radiation. |
@@ -58,4 +64,4 @@ Use the Debug package for Barotrauma `1.15.38.1`. In a `rod-floor` scene aboard 
 
 To test order priority, issue **Wait** once the responder has the rod in hand or in tongs. Verify they release the rod and follow the order. Leave the dropped rod's compartment so another informed crew member can take over if a suitable destination is available.
 
-To check route exposure, use `geiger character` to create a patient and let a worker hear the alert. Place a charged sprayer nearby. Repeat with a reported source in a room on the way and compare where the worker goes. Record the rooms the worker actually enters, the worker's gear, and which reports they heard. A short crossing can still fit the task's exposure limit. For cleanup, make the current destination unavailable while the worker is carrying the rod and watch for a new delivery destination.
+To check route exposure, use `geiger character` to create a patient and let a worker hear the alert. Place a charged sprayer nearby. Repeat with a reported source in a room on the way and compare where the worker goes. Record the rooms the worker actually enters, the worker's gear, and which reports they heard. Character sources contribute 5% of their strongest reported level per compartment during treatment. Rods and unidentified readings retain their full contribution. A short crossing can still fit the task's exposure limit. For cleanup, make the current destination unavailable while the worker is carrying the rod and watch for a new delivery destination.

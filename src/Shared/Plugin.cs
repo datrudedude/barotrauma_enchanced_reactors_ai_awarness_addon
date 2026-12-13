@@ -43,7 +43,10 @@ public sealed class Plugin : IBarotraumaPlugin
         cleanup = new CleanupAssignments(protection, events, tasks, radiationResponse.InspectInventory, planner);
         decontamination = new Decontamination(radiationResponse, protection, cleanup, tasks, planner);
         radiationResponse.IsAwaitingSelfTreatment = decontamination.IsAwaitingSelfTreatment;
+        tasks.HasKnownThreat = npc => radiationResponse.PlanningKnowledge(npc, npc.CurrentHull?.Submarine).Length != 0 ||
+            npc.CurrentHull is { } room && radiationResponse.IsPendingDanger(npc, room);
         npcCounters = new NpcGeigerCounters(radiationResponse, cleanup, tasks);
+        tasks.UsesCounter = npcCounters.UsesCounter;
         avoidance.IsKnownDanger = radiationResponse.IsKnownDanger;
         avoidance.IsPendingDanger = radiationResponse.IsPendingDanger;
         response = new OutpostResponse(events, threats, avoidance, firefighting, cleanup, protection, radiationResponse, tasks);
@@ -129,6 +132,7 @@ public sealed class Plugin : IBarotraumaPlugin
             submarineResponse.Update(deltaTime);
             decontamination.Update();
             npcCounters.Update();
+            tasks.ReleaseUnusedEquipment();
         }
         else
         {

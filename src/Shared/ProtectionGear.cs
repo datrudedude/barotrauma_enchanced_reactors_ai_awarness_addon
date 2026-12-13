@@ -10,15 +10,19 @@ namespace EnhancedReactorAI;
 internal sealed class ProtectionGear(ResponseTasks tasks, Action<Character, Inventory?> inspect,
     Func<Character, bool> isResponding, Func<Character, Hull, bool> hasRadiation)
 {
+    internal ResponseTasks Tasks => tasks;
     private readonly Dictionary<Character, Loan> loans = new();
     private double nextCheck;
 
     internal bool Equip(Character npc, Item suit, IEnumerable<Item> hazards)
     {
         if (npc.HasEquippedItem(suit, InvSlotType.OuterClothes)) { return true; }
+        if (!OutpostEquipment.CanAccess(suit, npc, tasks) || tasks.IsReservedForOther(suit, npc)) { return false; }
+        bool personal = suit.GetRootInventoryOwner() == npc;
         var storage = suit.ParentInventory?.Owner as Item;
         inspect(npc, suit.ParentInventory);
         if (!npc.Inventory.TryPutItem(suit, npc, new[] { InvSlotType.OuterClothes })) { return false; }
+        if (personal) { return true; }
         loans[npc] = new Loan(suit, storage, hazards.ToArray());
 #if CLIENT && DEBUG
         DebugTelemetry.Current?.Log(npc, suit, "Equipped protection");
@@ -33,7 +37,7 @@ internal sealed class ProtectionGear(ResponseTasks tasks, Action<Character, Inve
         nextCheck = now + 0.25;
         foreach (var (npc, loan) in loans.ToArray())
         {
-            if (npc.Removed || npc.IsDead || loan.Suit.Removed ||
+            if (npc.Removed || npc.IsDead || npc.IsPlayer || !npc.IsBot || loan.Suit.Removed ||
                 !npc.HasEquippedItem(loan.Suit, InvSlotType.OuterClothes))
             {
                 loans.Remove(npc);
@@ -43,7 +47,7 @@ internal sealed class ProtectionGear(ResponseTasks tasks, Action<Character, Inve
                 !ThreatAvoidance.IsSafeFor(npc, room) || npc.InWater || isResponding(npc) ||
                 !tasks.CanStart(npc, ResponseTaskKind.ProtectionReturn) ||
                 loan.Hazards.Any(rod => ExposedRod.IsExposed(rod) && ExposedRod.GetRoom(rod)?.Submarine == room.Submarine) ||
-                hasRadiation(npc, room))
+                hasRadiation(npc, room) || tasks.HasKnownThreat(npc))
             {
                 loan.SafeSince = null;
                 continue;

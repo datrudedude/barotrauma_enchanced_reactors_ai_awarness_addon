@@ -317,14 +317,14 @@ internal sealed class IndirectRadiationResponse
             candidates = RadiationSources.Capture(sources.Rods).ToArray();
         }
 
-        var matchedRods = new Dictionary<Item, (ThreatPlace Place, float Range)>();
+        var matchedRods = new Dictionary<Item, ThreatPlace>();
         var matched = new Dictionary<Entity, (ThreatPlace Place, float Range)>();
         foreach (var candidate in candidates)
         {
             if (Match(candidate.Entity, candidate.Range) is not { } place) { continue; }
             if (candidate.IsRod && candidate.Entity is Item rod)
             {
-                if (sources.Rods.ContainsKey(rod)) { matchedRods[rod] = (place, candidate.Range); }
+                if (sources.Rods.ContainsKey(rod)) { matchedRods[rod] = place; }
                 continue;
             }
             matched[candidate.Entity] = (place, candidate.Range);
@@ -376,17 +376,16 @@ internal sealed class IndirectRadiationResponse
                     history.LastNearAt = now;
                     history.LastNearPlace = match.Place;
                 }
-                ResolveProvisional(counter, history, threat, now);
             }
+            if (matched.Count == 1 && !explicitRod) { ResolveProvisional(counter, history, threat, now); }
         }
-        if (matched.Count == 0 && matchedRods.Count == 1)
+        foreach (var (rod, place) in matchedRods)
         {
-            var (rod, match) = matchedRods.Single();
             var source = sources.Rods[rod];
-            var threat = Observe(source.Description.Key, match.Place, scope, witnesses, level, source.Description.Range, now);
-            ResolveProvisional(counter, history, threat, now);
+            var threat = Observe(source.Description.Key, place, scope, witnesses, level, source.Description.Range, now);
+            if (matched.Count == 0 && matchedRods.Count == 1) { ResolveProvisional(counter, history, threat, now); }
         }
-        else if (matched.Count == 0 && carrier.CurrentHull is { } hull)
+        if (matched.Count == 0 && !explicitRod && carrier.CurrentHull is { } hull)
         {
             var place = ThreatPlace.At(hull, carrier.WorldPosition);
             // ER can still play the tail of a reading after the emitter stops. Keep the local
@@ -412,9 +411,9 @@ internal sealed class IndirectRadiationResponse
                 return null;
             }
             var (room, position) = RadiationSources.Locate(entity);
+            // ER already produced a pulse. A bulkhead can block sight without blocking the reading.
             return room != null && Scope(room) == scope &&
-                Vector2.DistanceSquared(position, carrier.WorldPosition) <= range * range &&
-                (room == carrier.CurrentHull || carrier.CanSeeTarget(entity))
+                Vector2.DistanceSquared(position, carrier.WorldPosition) <= range * range
                 ? ThreatPlace.At(room, position) : null;
         }
 
@@ -429,24 +428,15 @@ internal sealed class IndirectRadiationResponse
         }
     }
 
-    private static bool NearbyEmitter(Character source, Character carrier, float range)
-    {
-        if (source.CurrentHull is not { } sourceRoom || carrier.CurrentHull is not { } carrierRoom ||
-            Vector2.DistanceSquared(source.WorldPosition, carrier.WorldPosition) > range * range)
-        {
-            return false;
-        }
-        return sourceRoom == carrierRoom || carrier.CanSeeTarget(source) ||
-            Gap.GapList.Any(gap => gap.IsRoomToRoom && gap.Open > 0 &&
-                gap.linkedTo.Contains(sourceRoom) && gap.linkedTo.Contains(carrierRoom));
-    }
+    private static bool NearbyEmitter(Character source, Character carrier, float range) =>
+        Vector2.DistanceSquared(source.WorldPosition, carrier.WorldPosition) <= range * range &&
+        Scope(carrier.CurrentHull) is { } scope && Scope(source.CurrentHull) == scope;
 
     private void ResolveProvisional(Item counter, CounterHistory history, Threat identified, double now)
     {
         if (history.Provisional is not { } point || now - point.CreatedAt > ProvisionalSignalSeconds ||
             point.ProvisionalCounter != counter || point.SharedProvisional || point.Scope != identified.Scope ||
-            point.Place.Room != identified.Place.Room ||
-            Vector2.DistanceSquared(point.Place.Offset, identified.Place.Offset) >
+            Vector2.DistanceSquared(point.Place.WorldPosition, identified.Place.WorldPosition) >
                 PulseConfirmationRange * PulseConfirmationRange ||
             !ReferenceEquals(threats.GetValueOrDefault(point.Key), point))
         {

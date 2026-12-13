@@ -8,10 +8,10 @@ using Microsoft.Xna.Framework;
 
 namespace EnhancedReactorAI;
 
-internal readonly record struct RouteProfile(double Weight, double Limit)
+internal readonly record struct RouteProfile(double Weight, double Limit, bool Decontamination = false)
 {
-    internal static readonly RouteProfile Shower = new(0.5, 27);
-    internal static readonly RouteProfile Spray = new(0.5, 24);
+    internal static readonly RouteProfile Shower = new(0.5, 27, Decontamination: true);
+    internal static readonly RouteProfile Spray = new(0.5, 24, Decontamination: true);
     internal static readonly RouteProfile Cleanup = new(0.5, 45);
 }
 
@@ -26,6 +26,7 @@ internal sealed record RadiationPlan(RadiationRoute[] Routes, double Cost, doubl
 internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
 {
     private static readonly Identifier Sickness = "radiationsickness".ToIdentifier();
+    private const double DecontaminationProtection = 0.95;
     private const double TongsProtection = 0.5;
     private const int VariantLimit = 20;
     private const int NativeQueryLimit = 80;
@@ -47,7 +48,7 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
         RouteProfile profile, IEnumerable<Variant<T>> variants, Func<Hull, bool> canEnter, bool carrying = false)
     {
         if (npc.AIController is not HumanAIController ai) { return null; }
-        var field = new ThreatField(knowledge.PlanningKnowledge(npc, scope), source);
+        var field = new ThreatField(knowledge.PlanningKnowledge(npc, scope), source, profile);
         var choices = variants.Take(VariantLimit).ToArray();
         var seen = new HashSet<(T, string)>();
         var queries = new Dictionary<RouteQuery, RadiationRoute?>();
@@ -186,7 +187,7 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
     {
         if (ai.PathSteering.CurrentPath is not { Unreachable: false } current ||
             approved.Path is { } path && SameRemainingPath(current, path)) { return true; }
-        var field = new ThreatField(knowledge.PlanningKnowledge(npc, npc.CurrentHull?.Submarine), source);
+        var field = new ThreatField(knowledge.PlanningKnowledge(npc, npc.CurrentHull?.Submarine), source, profile);
         double risk = Risk(npc, null);
         double exposure = plan.Exposure - approved.Exposure;
         var position = npc.WorldPosition;
@@ -227,7 +228,7 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
         var start = from.World;
         var end = to.World;
         if (from == to) { return new RadiationRoute(step, null, start, 0, 0); }
-        if (from.Room == to.Room && from.Room != null && Submarine.CheckVisibility(
+        if (step.Target is not WayPoint && from.Room == to.Room && from.Room != null && Submarine.CheckVisibility(
                 Relative(start, from.Submarine), Relative(end, from.Submarine)) == null)
         {
             var arrival = StopShort(start, end, step.CloseEnough);
@@ -287,7 +288,7 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
             from.Submarine, startHull: from.Room,
             startNodeFilter: from == PositionOf(npc) ? ai.PathSteering.IsStartNodeOnCharactersSide :
                 node => node.Waypoint.CurrentHull == from.Room,
-            endNodeFilter: node => node.Waypoint.CurrentHull == to.Room,
+            endNodeFilter: node => step.Target is WayPoint anchor ? node.Waypoint == anchor : node.Waypoint.CurrentHull == to.Room,
             nodeFilter: node => node.Waypoint != excluded &&
                 (node.Waypoint.CurrentHull is { } hull ? canEnter(hull) : from.Room == null || to.Room == null));
 
@@ -391,15 +392,21 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
     {
         private readonly Dictionary<Hull, (double Task, double Environment)> rooms = new();
         private readonly double sourceLevel;
+        private readonly bool decontamination;
 
+        // Rank workers before applying the virtual protection used for treatment travel.
         internal ThreatField(IEnumerable<RadiationThreat> threats, Entity source)
+            : this(threats, source, default) { }
+
+        internal ThreatField(IEnumerable<RadiationThreat> threats, Entity source, RouteProfile profile)
         {
+            decontamination = profile.Decontamination;
             foreach (var threat in threats)
             {
                 if (threat.Level == RadiationLevel.Quiet || threat.Place is not { } place) { continue; }
                 double level = 1 << ((int)threat.Level - 1);
                 var (task, environment) = rooms.GetValueOrDefault(place.Room);
-                if (threat.Key.Entity == source)
+                if (threat.Key.Entity == source || (decontamination && threat.Key.Entity is Character))
                 {
                     task = Math.Max(task, level);
                     sourceLevel = Math.Max(sourceLevel, level);
@@ -414,7 +421,8 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
         internal double Level(Hull? room, bool carrying, bool usingTongs)
         {
             var (task, environment) = room == null ? default : rooms.GetValueOrDefault(room);
-            return CombineThreat(environment, carrying ? sourceLevel : task, usingTongs ? TongsProtection : 0);
+            double toolProtection = decontamination ? DecontaminationProtection : usingTongs ? TongsProtection : 0;
+            return CombineThreat(environment, carrying ? sourceLevel : task, toolProtection);
         }
     }
 

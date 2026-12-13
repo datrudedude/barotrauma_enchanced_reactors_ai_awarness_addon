@@ -57,6 +57,16 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
         }
         foreach (var (npc, pickup) in pickups.ToArray())
         {
+            if (!npc.Removed && !pickup.Item.Removed && pickup.Goal.Target != RadiationRoutePlanner.AccessPoint(pickup.Item) &&
+                CanCollect(npc, pickup.Item))
+            {
+                var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
+                pickup.Goal.Abandon = true;
+                manager.Objectives.Remove(pickup.Goal);
+                pickup.Goal = PickupGoal(npc, pickup.Item);
+                manager.AddObjective(pickup.Goal);
+                manager.SortObjectives();
+            }
             bool failedTravel = now >= pickup.Expires || pickup.Goal.Abandon && !pickup.Goal.IsCompleted;
             if (!eligible.Contains(npc) || !CanSearch(npc) || !CanCollect(npc, pickup.Item) ||
                 failedTravel || GeigerCounter.FreeSlot(npc.Inventory, pickup.Item.Prefab) < 0)
@@ -105,26 +115,24 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
             }
             available ??= Item.ItemList.Where(GeigerCounter.IsCharged).ToArray();
             var target = available.Where(item => !tasks.IsReserved(item) && CanCollect(npc, item))
-                .OrderBy(item => Vector2.DistanceSquared(npc.WorldPosition, (item.RootContainer ?? item).WorldPosition)).FirstOrDefault();
+                .OrderBy(item => OutpostEquipment.SupplyTier(item, npc))
+                .ThenBy(item => Vector2.DistanceSquared(npc.WorldPosition, RadiationRoutePlanner.AccessPoint(item).WorldPosition))
+                .FirstOrDefault(item => OutpostEquipment.HasPickupRoute(npc, item));
             if (target == null) { continue; }
             var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
-            var goal = new AIObjectiveGoTo(target.RootContainer ?? target, npc, manager, getDivingGearIfNeeded: false)
-            {
-                PriorityGetter = () => ResponseTasks.HasPlayerOrder(npc) ? 0f : 3f,
-                AllowGoingOutside = false,
-                SpeakIfFails = false
-            };
-            if (!tasks.Reserve(goal, target)) { continue; }
-            if (!tasks.TryStart(npc, ResponseTaskKind.CounterPickup, goal, () => StopPickup(npc), () =>
+            var goal = PickupGoal(npc, target);
+            var pickup = new Pickup(target, goal, now + SearchTimeout);
+            if (!tasks.Reserve(npc, pickup, target)) { continue; }
+            if (!tasks.TryStart(npc, ResponseTaskKind.CounterPickup, pickup, () => StopPickup(npc), () =>
                 ResponseEligibility.CanWork(npc) && !target.Removed && GeigerCounter.FreeSlot(npc.Inventory, target.Prefab) >= 0))
             {
-                tasks.Release(goal);
+                tasks.Release(pickup);
                 continue;
             }
 #if CLIENT && DEBUG
             tasks.Describe(npc, target, "Collect charged counter");
 #endif
-            pickups.Add(npc, new Pickup(target, goal, now + SearchTimeout));
+            pickups.Add(npc, pickup);
             manager.AddObjective(goal);
             manager.SortObjectives();
         }
@@ -160,12 +168,16 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
             pickups.GetValueOrDefault(npc)?.Goal == current;
     }
 
+    internal bool UsesCounter(Character npc, Item item) =>
+        users.TryGetValue(npc, out var use) && use.Counter == item;
+
     private bool CanCollect(Character npc, Item item)
     {
-        if (!GeigerCounter.IsCharged(item) || item.GetRootInventoryOwner() is Character ||
-            !OutpostEquipment.IsAvailableTo(item, npc)) { return false; }
-        Item source = item.RootContainer ?? item;
-        return (source == item || OutpostEquipment.StoragePriority(source) > 0) && source.CurrentHull is { } room &&
+        if (!GeigerCounter.IsCharged(item) || item.GetRootInventoryOwner() == npc ||
+            !tasks.CanPlan(item, npc)) { return false; }
+        var source = RadiationRoutePlanner.AccessPoint(item);
+        return (source == item || source is Character || source is Item storage && OutpostEquipment.StoragePriority(storage) > 0) &&
+            RadiationRoutePlanner.RoomOf(source) is { } room &&
             room.Submarine == npc.CurrentHull?.Submarine && ThreatAvoidance.IsSafeFor(npc, room) &&
             !radiation.IsKnownDanger(npc, room) && !((HumanAIController)npc.AIController).UnreachableHulls.Contains(room);
     }
@@ -173,8 +185,8 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
     private void StopPickup(Character npc)
     {
         if (!pickups.Remove(npc, out var pickup)) { return; }
-        tasks.End(npc, pickup.Goal);
-        tasks.Release(pickup.Goal);
+        tasks.End(npc, pickup);
+        tasks.Release(pickup);
         if (!npc.Removed)
         {
             pickup.Goal.Abandon = true;
@@ -313,7 +325,22 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
         }
     }
 
-    private sealed record Pickup(Item Item, AIObjectiveGoTo Goal, double Expires);
+    private static AIObjectiveGoTo PickupGoal(Character npc, Item item) =>
+        new(RadiationRoutePlanner.AccessPoint(item), npc, ((HumanAIController)npc.AIController).ObjectiveManager,
+            getDivingGearIfNeeded: false)
+        {
+            PriorityGetter = () => ResponseTasks.HasPlayerOrder(npc) ? 0f : 3f,
+            IgnoreIfTargetDead = false,
+            AllowGoingOutside = false,
+            SpeakIfFails = false
+        };
+
+    private sealed class Pickup(Item item, AIObjectiveGoTo goal, double expires)
+    {
+        internal Item Item { get; } = item;
+        internal AIObjectiveGoTo Goal { get; set; } = goal;
+        internal double Expires { get; } = expires;
+    }
 
     private readonly record struct Presentation(int OriginalSlot, bool UnequipAutomatically);
 

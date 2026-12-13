@@ -10,6 +10,88 @@ internal sealed partial class OutpostScenarios
     private static readonly Identifier SprayerId = "sprayer".ToIdentifier();
     private static readonly Identifier DeconsolId = "deconsoltank".ToIdentifier();
 
+    private enum LadderCase { Worker, Patient, Ascent, Moving, NoLanding }
+
+    private void LadderTreatment(LadderCase scenario)
+    {
+        RemoveDecontaminationSupplies();
+        // Select by the seeded outpost's geometry. The upper exit starts below its floor,
+        // while the tall, narrow shaft has no ground waypoint in range of its top rung.
+        var rung = WayPoint.WayPointList.First(p => p.Ladders != null && p.CurrentHull?.Submarine == outpost &&
+            (scenario switch
+            {
+                LadderCase.Ascent => p.CurrentHull.WorldRect.Width == 864 && p.WorldPosition.Y < RoomCenter(p.CurrentHull).Y,
+                LadderCase.NoLanding => p.CurrentHull.WorldRect.Width == 256 && p.WorldPosition.Y - RoomCenter(p.CurrentHull).Y > 230,
+                _ => p.CurrentHull.WorldRect.Width > 1000 && p.WorldPosition.Y - RoomCenter(p.CurrentHull).Y is > 140 and < 180
+            }));
+        var hull = rung.CurrentHull;
+        float x = rung.WorldPosition.X - hull.WorldPosition.X;
+        var worker = SpawnCharacter("engineer", x, compartment: hull);
+        float spacing = scenario == LadderCase.NoLanding ? 75 : 115;
+        var patient = SpawnCharacter("assistant", x + spacing, compartment: hull);
+        var floor = RoomCenter(hull) + new Vector2(x, 45);
+        patient.TeleportTo(floor + new Vector2(spacing, 0));
+        worker.TeleportTo(floor);
+        HoldPosition(worker);
+        HoldPosition(patient);
+        var sprayer = SpawnItem(SprayerId, x, hull);
+        var tank = SpawnItem(DeconsolId, x, hull);
+        Check(sprayer.OwnInventory.TryPutItem(tank, worker) &&
+            worker.Inventory.TryPutItem(sprayer, worker, Hands), "Could not equip the loaded sprayer.");
+        var observer = SpawnCharacter("assistant", x + spacing, player: true, compartment: hull);
+        observer.TeleportTo(floor + new Vector2(spacing, 0));
+        var counter = CarryCounter(observer);
+        Contaminate(patient, 40);
+        Until(() => Knows(worker, patient), 5, "The worker did not learn about the patient.");
+        counter.Remove();
+        observer.Remove();
+        ((HumanAIController)worker.AIController).ObjectiveManager.ClearForcedOrder();
+        Until(() => TreatmentOf(worker) != null, 3, "The worker did not accept treatment.");
+        var job = TreatmentOf(worker);
+        var coordinator = Field(ModUpdate.Target, "decontamination");
+        var reservations = (IDictionary)Field(Field(ModUpdate.Target, "tasks"), "reservations")!;
+        bool patientClimbs = scenario is LadderCase.Patient or LadderCase.NoLanding;
+        var climber = patientClimbs ? patient : worker;
+        if (patientClimbs) { worker.TeleportTo(floor - new Vector2(spacing, 0)); }
+        climber.TeleportTo(scenario == LadderCase.Patient ? floor + new Vector2(0, 35) : rung.WorldPosition);
+        climber.SelectedSecondaryItem = rung.Ladders.Item;
+        Check(rung.Ladders.Select(climber) && climber.IsClimbing, "The NPC did not mount the ladder.");
+        float charge = tank.Condition;
+        if (scenario == LadderCase.NoLanding)
+        {
+            Until(() => TreatmentOf(worker) == null, 2, "The unreachable patient kept the sprayer reserved.");
+            Check(Property(job, "NoSprayPosition") is true && tank.Condition == charge && !Announced(worker, "spray.started"),
+                "No landing should defer this patient without firing.");
+            Check(!reservations.Contains(sprayer) && !reservations.Contains(tank) &&
+                !((IDictionary)Field(coordinator, "retries")!).Contains((worker, sprayer)),
+                "A blocked landing left supplies reserved or put the device on cooldown.");
+            Advance(3);
+            Check(TreatmentOf(worker) == null && tank.Condition == charge, "The same pair retried too early.");
+            return;
+        }
+        bool sawMove = false;
+        bool moved = false;
+        bool treatedOnLadder = false;
+        Until(() =>
+        {
+            sawMove |= Field(job, "landing") != null;
+            if (Field(job, "landing") != null)
+            {
+                Check(reservations[sprayer] == job && reservations[tank] == job, "The landing trip lost its supplies.");
+            }
+            if (scenario == LadderCase.Moving && sawMove && !moved)
+            {
+                patient.TeleportTo(floor - new Vector2(180, 0));
+                moved = true;
+            }
+            if (worker.IsClimbing) { Check(tank.Condition == charge && !Announced(worker, "spray.started"), "The sprayer fired while climbing."); }
+            treatedOnLadder |= patient.IsClimbing && ContaminationOf(patient) < 40 && tank.Condition < charge;
+            return ContaminationOf(patient) <= 0 || TreatmentOf(worker) != job;
+        }, 25, null);
+        Check((patientClimbs ? treatedOnLadder : sawMove) && ContaminationOf(patient) <= 0 && tank.Condition < charge,
+            $"Treatment failed. Landing {Field(job, "landing")}, climbing {worker.IsClimbing}, remaining {ContaminationOf(patient)}.");
+    }
+
     private void RadiationPlannerModel()
     {
         var type = ModAssembly.GetType("EnhancedReactorAI.RadiationRoutePlanner", throwOnError: true)!;
@@ -23,6 +105,11 @@ internal sealed partial class OutpostScenarios
             "The example from the subjective threat specification did not produce 75.");
         Check(Threat(50, 0, 1) == 50 && Threat(0, 100, 0) == 100 && Threat(0, 0, 0.5) == 0,
             "A task tool reduced unrelated exposure or introduced exposure without a source.");
+
+        double Residual(double gear, double vulnerability) => Threat(0, 100, 0.95) *
+            (double)protection.Invoke(null, new object[] { gear, 0d, vulnerability, 1d })!;
+        Check(Residual(0.5, 0) < Residual(0, 0) && Residual(0, 0) < Residual(0, 0.5),
+            "Residual character exposure must reflect equipment and vulnerability.");
 
         var source = SpawnItem(SpentRodId, 0);
         var nearby = SpawnItem(SpentRodId, 20);
@@ -50,13 +137,75 @@ internal sealed partial class OutpostScenarios
         Check(LevelAt(otherRoom, carried: true, withTongs: true) == 10 && LevelAt(null, carried: true, withTongs: true) == 2,
             "A carried source was omitted from a new compartment or from the exterior.");
 
+        var patient = SpawnCharacter("assistant", 0);
+        var player = SpawnCharacter("assistant", 50, player: true);
+        var corpse = SpawnCharacter("assistant", -50, compartment: otherRoom);
+        corpse.Kill(CauseOfDeathType.Unknown, null);
+        known.SetValue(NewThreat(patient, room, "High"), 0);
+        known.SetValue(NewThreat(player, room, "Extreme"), 1);
+        known.SetValue(NewThreat(corpse, otherRoom, "High"), 3);
+        var profileType = ModAssembly.GetType("EnhancedReactorAI.RouteProfile", throwOnError: true)!;
+        foreach (string name in new[] { "Shower", "Spray" })
+        {
+            var profile = profileType.GetField(name, flags)!.GetValue(null)!;
+            field = Activator.CreateInstance(fieldType, BindingFlags.Instance | BindingFlags.NonPublic, null,
+                new object[] { known, patient, profile }, null);
+            Check(Math.Abs(LevelAt(room) - 2.4) < 1e-6 && Math.Abs(LevelAt(otherRoom) - 0.2) < 1e-6,
+                $"{name} should retain the medium rod and 5% of the strongest character in each room.");
+        }
+
         object? NewThreat(Entity emitter, Hull location, string severity)
         {
             var key = Activator.CreateInstance(keyType, new object?[]
-                { Enum.Parse(kindType, "ExposedRod"), emitter, null, Point.Zero });
+                { Enum.Parse(kindType, emitter is Character ? "GeigerDetected" : "ExposedRod"), emitter, null, Point.Zero });
             var place = Activator.CreateInstance(placeType, new object[] { location, Vector2.Zero });
             return Activator.CreateInstance(threatType, new[] { key, place, 750f, Enum.Parse(levelType, severity) });
         }
+    }
+
+    private void CharacterRadiationRoute(bool shower)
+    {
+        RemoveDecontaminationSupplies();
+        RemoveEmergencyGear();
+        var worker = SpawnCharacter("engineer", -75);
+        var patient = shower ? worker : SpawnCharacter("assistant", 65);
+        HoldPosition(worker);
+        if (!shower) { HoldPosition(patient); }
+        var supplyRoom = room.GetConnectedHulls(includingThis: false, ignoreClosedGaps: true)
+            .Where(hull => hull.Submarine == outpost && hull.WorldRect.Width >= 160 && hull.WaterPercentage < 5)
+            .OrderBy(hull => Vector2.DistanceSquared(hull.WorldPosition, room.WorldPosition)).First();
+        var bystander = SpawnCharacter("assistant", 0, compartment: supplyRoom);
+        HoldPosition(bystander);
+        var device = SpawnItem(shower ? ShowerId : SprayerId, 80);
+        if (shower) { device.GetComponent<Holdable>().AttachToWall(); }
+        var tank = SpawnItem(DeconsolId, 15, supplyRoom);
+        ReportCharacter(worker, patient);
+        ((HumanAIController)worker.AIController).ObjectiveManager.ClearForcedOrder();
+        Until(() => Property(TreatmentOf(worker), "Tank") == tank, 5, "No treatment reserved the remote tank.");
+        var job = TreatmentOf(worker);
+        ReportCharacter(worker, bystander);
+        Until(() => Field(job, "approvedPlan") != null, 4, "The worker did not plan the tank trip.");
+        var previous = Field(job, "approvedPlan");
+        Until(() => Field(job, "approvedPlan") != previous, 3, "The route was not reviewed after the new report.");
+        Check(TreatmentOf(worker) == job && Property(Field(job, "approvedPlan"), "Exposure") is double exposure && exposure > 0 && double.IsFinite(exposure) &&
+            Knows(worker, bystander), "A contaminated bystander changed the assignment or left no residual exposure.");
+        Until(() => ContaminationOf(patient) <= (shower ? 1 : 0) && TreatmentOf(worker) == null, 60,
+            "The worker did not finish treatment after the second report.");
+        Check(tank.Condition < tank.MaxCondition, "Treatment did not use the reserved tank.");
+    }
+
+    // Seed distinct reports so overlapping sources cannot produce an anonymous Geiger site.
+    private void ReportCharacter(Character worker, Character emitter)
+    {
+        Contaminate(emitter, 80);
+        Type ModType(string name) => ModAssembly.GetType("EnhancedReactorAI." + name, throwOnError: true)!;
+        var key = Activator.CreateInstance(ModType("ThreatKey"), Enum.Parse(ModType("RadiationThreatKind"), "GeigerDetected"),
+            emitter, null, Point.Zero);
+        var place = Activator.CreateInstance(ModType("ThreatPlace"), emitter.CurrentHull, Vector2.Zero);
+        RadiationResponse!.GetType().GetMethod("Observe", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(RadiationResponse, new object?[] { key, place, outpost, new[] { worker },
+                Enum.Parse(ModType("RadiationLevel"), "Extreme"), 200f, Timing.TotalTimeUnpaused, null });
+        Check(Knows(worker, emitter), "The worker missed a character report.");
     }
 
     private void ProtectedPassengerTreatment(bool withRod)
@@ -280,6 +429,102 @@ internal sealed partial class OutpostScenarios
         Check(refill.Condition < refill.MaxCondition && tank.ParentInventory == null && !Knows(worker, subject) &&
             sprayer.GetRootInventoryOwner() != worker, "The completed job did not clear the threat or put equipment away.");
         Until(() => Announced(worker, "spray.finished"), 2, "The engineer did not announce completed treatment.");
+    }
+
+    private enum PlayerCase { Awake, Unconscious, Visitor, Dies, Left, Right, Blocked, Inaccessible }
+
+    private void PlayerSpray(PlayerCase mode)
+    {
+        RemoveDecontaminationSupplies();
+        RemoveEmergencyGear();
+        bool body = mode is PlayerCase.Left or PlayerCase.Right;
+        var rung = WayPoint.WayPointList.First(p => p.Ladders != null && p.CurrentHull?.Submarine == outpost &&
+            p.CurrentHull.WorldRect.Width > 1000 && p.WorldPosition.Y - RoomCenter(p.CurrentHull).Y is > 140 and < 180);
+        var hull = body ? rung.CurrentHull : room;
+        float x = body ? rung.WorldPosition.X - hull.WorldPosition.X : 50;
+        float side = mode == PlayerCase.Right ? 1 : -1;
+        var worker = SpawnCharacter("engineer", x + side * 135, compartment: hull);
+        HoldPosition(worker);
+        var patient = SpawnCharacter("captain", x, player: true, compartment: hull);
+        if (mode != PlayerCase.Visitor) { worker.TeamID = patient.TeamID; }
+        var device = SpawnItem(SprayerId, x + side * 120, hull);
+        var tank = SpawnItem(DeconsolId, x + side * 120, hull);
+        Check(device.OwnInventory.TryPutItem(tank, worker) && worker.Inventory.TryPutItem(device, worker, Hands),
+            "Could not prepare the player's treatment.");
+        Item? emitter = null;
+        if (body)
+        {
+            KillPatient();
+            Advance(3);
+            patient.AnimController.BodyInRest = true;
+        }
+        else
+        {
+            Contaminate(patient, 40);
+            if (mode == PlayerCase.Unconscious) { patient.Oxygen = -40; }
+        }
+        var observer = SpawnCharacter("assistant", x - side * 90, player: true, compartment: hull);
+        var counter = CarryCounter(observer);
+        Until(() => Knows(worker, patient), 5, "Missing player contamination report.");
+        counter.Remove();
+        ((HumanAIController)worker.AIController).ObjectiveManager.ClearForcedOrder();
+        if (mode == PlayerCase.Visitor)
+        {
+            Advance(3);
+            Check(TreatmentOf(worker) == null && tank.Condition == tank.MaxCondition &&
+                ContaminationOf(patient) > 0, "An allied visitor was treated as crew.");
+            return;
+        }
+        Until(() => Property(TreatmentOf(worker), "Target") == patient, 5, "No treatment for the captain.");
+        var job = TreatmentOf(worker);
+        if (mode == PlayerCase.Dies) { KillPatient(); }
+        if (mode is PlayerCase.Blocked or PlayerCase.Inaccessible)
+        {
+            // Keep the bystander between the nozzle and the patient while the worker adjusts aim.
+            var origin = patient.WorldPosition;
+            worker.TeleportTo(origin - new Vector2(145, 0));
+            observer.TeleportTo(origin - new Vector2(35, 0));
+            bool changedAim = false;
+            Until(() =>
+            {
+                changedAim |= (int)Field(job, "aimIndex")! != 0;
+                if (mode == PlayerCase.Inaccessible)
+                {
+                    if (Vector2.Distance(worker.WorldPosition, origin - new Vector2(145, 0)) > 8)
+                    {
+                        worker.TeleportTo(origin - new Vector2(145, 0));
+                    }
+                }
+                return TreatmentOf(worker) != job || changedAim && mode == PlayerCase.Blocked;
+            }, 8, null);
+            Check(changedAim && tank.Condition == tank.MaxCondition && observer.LastDamageSource != device,
+                "The worker used Deconsol through a bystander or never adjusted aim.");
+            if (mode == PlayerCase.Inaccessible)
+            {
+                Check(TreatmentOf(worker) == null && Knows(worker, patient) && ContaminationOf(patient) > 0,
+                    "The blocked worker did not defer the patient.");
+                return;
+            }
+            observer.TeleportTo(origin + new Vector2(125, 0));
+        }
+        Until(() =>
+        {
+            if (mode == PlayerCase.Unconscious) { patient.Oxygen = -40; }
+            return TreatmentOf(worker) != job;
+        }, 25, null);
+        Until(() => Announced(worker, "spray.finished"), 2, null);
+        Check(ContaminationOf(patient) <= 0 && emitter?.Removed != false && !Knows(worker, patient) &&
+            tank.Condition < tank.MaxCondition && tank.Condition > 75 && Announced(worker, "spray.finished"),
+            $"Incomplete treatment, contamination {ContaminationOf(patient)}, tank {tank.Condition}, " +
+            $"rest {patient.AnimController.BodyInRest}, emitter removed {emitter?.Removed}, source {patient.LastDamageSource}.");
+
+        void KillPatient()
+        {
+            patient.Kill(CauseOfDeathType.Unknown, null);
+            emitter = new Item(ItemPrefab.Prefabs["corpseirradiator2".ToIdentifier()], patient.Position, patient.Submarine);
+            items.Add(emitter);
+            Check(patient.Inventory.TryPutItem(emitter, patient, new[] { InvSlotType.HealthInterface }), "Missing emitter.");
+        }
     }
 
     private void CorpseDecontamination()

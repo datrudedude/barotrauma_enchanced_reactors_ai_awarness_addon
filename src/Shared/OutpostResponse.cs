@@ -364,10 +364,6 @@ internal sealed class OutpostResponse
         if (target.Key == null) { return false; }
         addressedSuspects.Add(target.Key);
 
-        if (rods.Any(rod => IsKnownNearby(guard, rod)))
-        {
-            OutpostEquipment.EquipNearbySuit(guard, items, protection, rods.Where(rod => IsKnownNearby(guard, rod)));
-        }
         StopTask(guard);
         if (activeCombat == null)
         {
@@ -389,6 +385,10 @@ internal sealed class OutpostResponse
                     tasks.Describe(guard, target.Key, "Arrest suspect");
 #endif
                     arrests.Add(guard, objective);
+                    if (rods.Any(rod => IsKnownNearby(guard, rod)))
+                    {
+                        OutpostEquipment.EquipNearbySuit(guard, items, protection, rods.Where(rod => IsKnownNearby(guard, rod)));
+                    }
                     suspect.AttemptedGuards.Add(guard);
                 }
                 else { objective.Abandon = true; }

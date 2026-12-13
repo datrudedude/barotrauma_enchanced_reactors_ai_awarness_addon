@@ -44,6 +44,56 @@ internal sealed partial class OutpostScenarios
         Check(!Knows(wrongChannel!, nextRod), "The rod report reached a different radio channel.");
     }
 
+    private void BulkheadGeigerReading()
+    {
+        var carrier = SpawnCharacter("assistant", 0, player: true);
+        var witness = SpawnCharacter("assistant", 35);
+        HoldPosition(witness);
+        var adjacent = Hull.HullList.Where(hull => hull != room && hull.Submarine == outpost &&
+                hull.WaterPercentage < 5 && hull.WorldRect.Width > 130 && hull.WorldRect.Height > 80)
+            .OrderBy(hull => Vector2.DistanceSquared(RoomCenter(hull), carrier.WorldPosition))
+            .First(hull => !carrier.CanSeeTarget(hull));
+        var locker = SpawnItem("mediumsteelcabinet".ToIdentifier(), 0, adjacent);
+        var crate = SpawnItem(CrateId, 0, adjacent);
+        var first = HideRod();
+        Advance(0.75f);
+        Check(!Knows(witness, first) && !carrier.CanSeeTarget(first) && carrier.CurrentHull != adjacent &&
+            Vector2.Distance(carrier.WorldPosition, locker.WorldPosition) < 1500,
+            $"The rod must be in range and out of sight. Visible: {carrier.CanSeeTarget(first)}, known: {Knows(witness, first)}.");
+        var counter = CarryCounter(carrier);
+        Until(() => IsDetecting(counter), 2, "The counter did not activate.");
+        Pulse();
+        Until(() => KnownRoom(witness, first) == adjacent, 2,
+            "The counter did not locate the hidden rod across the bulkhead.");
+        var second = HideRod();
+        Advance(1.25f);
+        Pulse();
+        Until(() => KnownRoom(witness, second) == adjacent, 2, "The second rod was not identified.");
+        counter.Remove();
+        Check(crate.OwnInventory.TryPutItem(first, user: null), "Could not shield the first rod.");
+        Until(() => !Knows(witness, first), 2, "The first rod stayed in memory.");
+        Check(Knows(witness, second), "Shielding one rod cleared the other.");
+        Check(crate.OwnInventory.TryPutItem(second, user: null), "Could not shield the second rod.");
+        Until(() => !Knows(witness, second), 2, "The second rod stayed in memory.");
+        Check(!((IDictionary)Field(RadiationResponse, "threats")!).Keys.Cast<object>()
+            .Any(key => Property(key, "Site") == room), "A phantom hazard remained at the counter.");
+
+        Item HideRod()
+        {
+            var rod = SpawnItem(SpentRodId, 0, adjacent);
+            Check(locker.OwnInventory.TryPutItem(rod, user: null), "Could not hide the rod.");
+            rod.AddTag(Active);
+            return rod;
+        }
+
+        void Pulse()
+        {
+            var pulse = AfflictionPrefab.Prefabs["radiationsoundmedium".ToIdentifier()].Effects
+                .SelectMany(effect => effect.StatusEffects).Single(effect => effect.Duration == 0.6f);
+            StatusEffect.DurationList.Add(new DurationListElement(pulse, carrier, new[] { carrier }, pulse.Duration, null));
+        }
+    }
+
     private void HiddenRodWitness()
     {
         Hull compartment = GetSubmarineRoom();
