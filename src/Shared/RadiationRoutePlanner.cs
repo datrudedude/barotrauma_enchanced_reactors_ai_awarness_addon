@@ -14,6 +14,7 @@ internal readonly record struct RouteProfile(double Kv, double Limit, bool Decon
     internal static readonly RouteProfile Spray = new(0.5, 12, Decontamination: true);
     // Private setters allow isolated scenario runs to compare profiles without a runtime setting.
     internal static RouteProfile Cleanup { get; private set; } = new(0.5, 22.5);
+    internal static RouteProfile Refuge => Cleanup;
     internal static readonly RouteProfile Fire = new(0.25, 22.5);
 }
 
@@ -242,6 +243,69 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
         }
     }
 
+    internal sealed record RefugePlan(Hull Start, Hull Destination, double Level, RadiationRoute Route, RadiationThreat[] Threats);
+
+    internal bool KnowledgeChanged(Character npc, RefugePlan plan)
+    {
+        var current = knowledge.PlanningKnowledge(npc, plan.Start.Submarine);
+        return current.Length != plan.Threats.Length || current.Where((t, i) =>
+            t.Key != plan.Threats[i].Key || t.Level != plan.Threats[i].Level ||
+            t.Place?.Room != plan.Threats[i].Place?.Room).Any();
+    }
+
+    internal RefugePlan? ChooseRefuge(Character npc, Hull start, IEnumerable<Hull> rooms, Func<Hull, bool> canEnter)
+    {
+        var ai = (HumanAIController)npc.AIController;
+        var threats = knowledge.PlanningKnowledge(npc, start.Submarine);
+        var profile = RouteProfile.Refuge;
+        // Self-contamination travels with the bot. Moving cannot escape it.
+        var field = new ThreatField(threats.Where(t => t.Key.Entity != npc), start, profile) { ExcludedRoom = start };
+        var from = PositionOf(npc);
+        var alternatives = threats.Any(t => t.Place?.Room != start && t.Key.Entity != npc);
+        RefugePlan? best = null;
+        foreach (var group in rooms.GroupBy(room => field.Level(room, false, false)).OrderBy(g => g.Key))
+        {
+            foreach (var room in group.OrderBy(h => h == start ? -1 : h.ID))
+            {
+                var step = new RadiationTravel(room, TravelStep.Refuge, room);
+                if (room == start)
+                {
+                    best = new(start, start, group.Key, new(step, null, from.World, 0, 0, 0), threats);
+                    break;
+                }
+                foreach (var search in Enum.GetValues<Search>())
+                {
+                    var route = FindRoute(ai, npc, field, profile,
+                        new(from, PositionOf(room), step, null, false, false, search, null), canEnter);
+                    if (Diagnostics.Detailed)
+                    {
+                        try
+                        {
+                            DebugTelemetry.Current?.Record("refuge.candidate", npc, room, new
+                            {
+                                level = group.Key, search = search.ToString(), route?.Cost, route?.Exposure,
+                                profile.Limit, excluded = start.ID,
+                                reason = route == null ? "unreachable" : route.Exposure > profile.Limit ? "over limit" : "feasible"
+                            }, confidence: "Calculated");
+                        }
+                        catch (Exception error) { Diagnostics.Fault(error); }
+                    }
+                    if (route != null && route.Exposure <= profile.Limit && (best == null || route.Cost < best.Route.Cost))
+                    {
+                        best = new(start, room, group.Key, route with { OverridePath = true }, threats);
+                    }
+                    if (!alternatives || (route == null && search == Search.Base) || route?.Exposure == 0) { break; }
+                }
+            }
+            if (best != null) { break; }
+        }
+        if (ResponseTrace.Enabled)
+        {
+            ResponseTrace.Write(() => $"refuge npc={npc.ID} start={start.ID} target={best?.Destination.ID} cost={best?.Route.Cost} exposure={best?.Route.Exposure}");
+        }
+        return best;
+    }
+
     internal static Hull? RoomOf(ISpatialEntity target) => target switch
     {
         Character npc => npc.CurrentHull,
@@ -437,13 +501,14 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
         foreach (var (room, portion) in Split(a, b))
         {
             double level = field.Level(room, carrying, usingTongs);
+            bool excluded = room != null && room == field.ExcludedRoom;
             if (!route && level == 0) { continue; }
             bool swimming = room == null || room.WaterPercentage >= 50;
             float speed = swimming ? npc.AnimController.GetSpeed(AnimationType.SwimSlow) :
                 ladder ? npc.AnimController.WalkParams.ClimbSpeed : npc.AnimController.GetSpeed(AnimationType.Walk);
             double duration = length * portion / Math.Max(0.1, speed);
             seconds += duration;
-            double contribution = risk * level * duration * kv;
+            double contribution = excluded ? 0 : risk * level * duration * kv;
             dose += contribution;
             if (Diagnostics.Detailed)
             {
@@ -452,7 +517,8 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
                     DebugTelemetry.Current?.Record("risk.segment", npc, room, new
                     {
                         first = first?.ID, second = second?.ID, risk, level, carrying, usingTongs, length,
-                        portion, swimming, ladder, speed, duration, route, kv, contribution, dose, factors = field.Factors(room, carrying, usingTongs)
+                        portion, swimming, ladder, speed, duration, route, kv, excluded, excludedDose = excluded ? risk * level * duration * kv : 0,
+                        contribution, dose, factors = field.Factors(room, carrying, usingTongs)
                     }, true, "Calculated");
                 }
                 catch (Exception error) { Diagnostics.Fault(error); }
@@ -563,6 +629,7 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
         private readonly double sourceLevel;
         private readonly bool decontamination;
         internal readonly double Kv;
+        internal Hull? ExcludedRoom { get; init; }
 
         // Rank workers before applying the virtual protection used for treatment travel.
         internal ThreatField(IEnumerable<RadiationThreat> threats, Entity source)

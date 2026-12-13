@@ -359,6 +359,7 @@ internal sealed partial class ResponseTasks
         foreach (var npc in active.Keys.ToArray()) { Stop(npc); }
         sequences.Clear();
         offers.Clear();
+        orderedCandidates.Clear();
         retry.Clear();
         dirty.Clear();
         personal.Clear();

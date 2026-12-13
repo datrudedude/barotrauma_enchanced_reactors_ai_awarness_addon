@@ -64,7 +64,7 @@ For an equipment handoff, pin the replacement worker. Look for `Reserved equipme
 | Gray, yellow, orange or red marker | Unreported physical source, legacy unidentified signal, detected threat or high severity. A resolved marker lasts up to three seconds. |
 | Amber memory marker and dashed connector | The selected bot plans around a different location from the physical source. |
 
-The circle shows the source range. Actual detection also depends on the sensing rules. Knowledge counts use living human bots in the round. A report records its broadcast channel. A recipient may also have heard it locally. The risk value for a single source is a baseline before any route-specific gear changes or combined exposure.
+The circle shows the source range. Living emitters have a physical circle starting at 10 units. When treatment takes the dose below 10, a retained patient record has no emission circle. Actual detection also depends on the sensing rules. Knowledge counts use living human bots in the round. A report records its broadcast channel. A recipient may also have heard it locally. The risk value for a single source is a baseline before any route-specific gear changes or combined exposure.
 
 The task panel lists active assignments and recent requests still waiting for a worker or resources. Pin a worker or source for the last candidate comparison. Preliminary rank and ID determine which three candidates enter the comparison. The lowest feasible remaining cost wins. A ranked candidate whose route was never tested is marked `ranked, not tried`. Route cost and exposure are separate checks. An otherwise cheap plan can exceed the exposure limit.
 
@@ -113,6 +113,16 @@ Basic shows confirmed threat outcomes. Detailed adds one `geiger.match` per meas
 
 Diagnostic adds `geiger.state` transitions (Started, Ready, Stopped) and pulse timing and positions at sampling. Compare the estimated onset with Started plus 0.6 seconds. A pulse that began earlier can still be playing at Ready. Routine misses do not trigger snapshots.
 
+### Personal exposure
+
+Use the `personal exposure` server filter. For a manual check, keep counters off, conceal an active rod in an ordinary cabinet and watch a nearby bot. The overlay shows `symptoms` for direct recognition and `known exposure` for the patient's own discovery. Other bots can learn from local or radio reports.
+
+For the `player exposure` cases, look for `player symptoms` on the source and `player exposure` on the patient in the overlay. In the report, `npcId` identifies the witness. Symptom, window, match and contact events include `data.patientId`. A contamination event targets the player and links to the source via `data.causeThreatId`. For a late discovery, compare `data.delayed` and `data.room` with the last visible player position. Check the next sighting and the treatment attempt after confirmation.
+
+- **Basic** records `exposure.symptoms` for the inferred source and `exposure.contamination` when a patient recognizes the cause, changes emission band or completes the episode. Use `speech.allowed` and `speech.dropped` to distinguish addon speech decisions from delivery of knowledge. The game can still suppress an allowed line. Follow `data.causeThreatId` back to the source and `threatId` forward to the patient's `task.created` and treatment attempt. An inference can have several plausible causes. The selected key explains which known source was sufficient.
+- **Detailed** adds `exposure.window` with the sampled strength, baseline, elapsed seconds and growth. `exposure.match` counts matches, candidates outside range and candidates in other response areas. It lists qualified contamination causes separately. Follow `exposure.contact` by NPC and target ID for contact start, interruption and qualification. The duration uses unpaused seconds. A qualified contact requires Medium or higher for at least three seconds and a dose increase. Qualification may precede both source identification and the 10-unit alert threshold. Compare `knowledge.learn`, `risk.source` and queue events to see how the observation affected a decision. A `queue.orderReleased` event identifies the worker whose order ended and the treatment task due for reconsideration.
+- **Diagnostic** captures a rate-limited `radiation symptoms` snapshot and follows the bot in the existing timeline for three seconds. Check health, position and the selected objective. The window event supplies the earlier sickness baseline even if the bot was idle before detection.
+
 ### Checking the queue
 
 Use `queue.change` to follow an assignment through selection, activation and removal. Compare the assignment ID with the task and attempt IDs. A second responder has a distinct attempt for the same task. In Detailed, `queue.candidate` shows the retained prefix, cancellation cost, remaining cost and exposure and whether the aggregate limits applied. `queue.personal` tracks personal requests and pauses. `equipment.retained` shows a reservation carried over into another assignment. `equipment.return.wait` records the safe interval before a borrowed suit can be returned. `equipment.return` records a tool drop. `fire.knowledge` distinguishes vanilla visibility and reports from known radiation. `task.closed` retires a pending task when its source is no longer eligible.
@@ -124,6 +134,16 @@ To reproduce a handoff, filter server scenarios on `task planning`. In the two-f
 Compare the times of `attempt.ended`, `queue.change` or `queue.personal`, and `objective.selection` for the NPC. Basic records the previous, requested and selected objective types, whether the previous goal was background work and whether the requested instance won. Use the task and attempt IDs to distinguish successive goals of the same type.
 
 Detailed adds `objective.travel` with priorities, the wait timer and path changes. A changed path with `reset=false` can mean native selection already replaced or cleared it. Diagnostic timelines include the native wait and sort timers alongside the current objective, subobjective, path nodes and velocity. Selection alone does not establish that the NPC moved.
+
+## Ladder exits
+
+Use the `ladder refuge` server filter. In an enabled report, follow the patient by `npcId` and inspect `avoidance.landing` events during the personal avoidance attempt. The mode distinguishes treatment waits from retreats. Compare the current room, refuge, chosen waypoint and its room. The reasons `local` and `adjacent` describe path selection, `unsafe` and `reselect` explain a discarded point, and `descend` or `retry` describes the fallback. Only `grounded` confirms that the patient is off the ladder and on the floor. For a spray attempt, match its target ID to the patient and check `treatment.result`. A failed worker approach alone does not establish that the patient was climbing.
+
+## Refuge and treatment decisions
+
+Basic records `refuge.selected` with the starting compartment, destination, hold flag, cost and weighted exposure. A held position has zero travel cost. Check treatment rejection and stop reasons for a patient carrying an exposed rod or a compartment above Medium.
+
+Detailed adds `refuge.candidate` for each route search. Compare costs within the same threat level and check feasibility against the limit. In `risk.segment`, an excluded starting segment retains its duration and reports the omitted dose in `excludedDose`. For `treatment.environment`, compare the task and environment bands and check the source, rod and tongs fields. Only the environment band controls the Medium threshold.
 
 ## Extending diagnostics
 

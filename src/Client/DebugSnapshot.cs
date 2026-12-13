@@ -59,6 +59,13 @@ internal sealed class DebugSnapshot
             source.IsRod ? RadiationThreatKind.ExposedRod : RadiationThreatKind.GeigerDetected, source.Entity))
             .ToDictionary(group => group.Key, group => group.Max(source => source.Range));
         foreach (var rod in rods.Values) { sources[rod.Description.Key] = rod.Description.Range; }
+        foreach (var npc in Character.CharacterList)
+        {
+            if (!npc.Removed && !npc.IsDead && RadiationSources.Contamination(npc) >= RadiationSources.AlertDose)
+            {
+                sources[new(RadiationThreatKind.GeigerDetected, npc)] = RadiationSources.ContaminatedCharacterRange;
+            }
+        }
         var detected = radiation.DebugThreats.ToDictionary(t => t.Key);
         var markers = new List<Marker>();
         foreach (var key in sources.Keys.Union(detected.Keys).Union(trace.Cleared.Keys))
@@ -67,7 +74,9 @@ internal sealed class DebugSnapshot
             RadiationThreat? threat = detected.TryGetValue(key, out var observed) ? observed : null;
             bool cleared = !physical && threat == null;
             if (cleared) { threat = trace.Cleared[key].Threat; }
-            markers.Add(new(key, threat, physical ? range : threat?.Range ?? 0, physical, cleared,
+            if (!physical && key.Entity is Character { IsDead: false } && threat?.Level == RadiationLevel.Quiet) { continue; }
+            if (!physical && key.Entity is not Character { IsDead: false }) { range = threat?.Range ?? 0; }
+            markers.Add(new(key, threat, range, physical, cleared,
                 Bots.Where(bot => bot.Known.Any(t => t.Key == key)).ToArray()));
         }
         Markers = markers.ToArray();

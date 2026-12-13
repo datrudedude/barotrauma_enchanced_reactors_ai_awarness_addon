@@ -33,6 +33,7 @@ public sealed class Plugin : IBarotraumaPlugin
         radiationResponse = new IndirectRadiationResponse(events, threats, avoidance);
         protection = new ProtectionGear(tasks, radiationResponse.InspectInventory, NeedsProtection, HasNearbyRadiation);
         var planner = new RadiationRoutePlanner(radiationResponse);
+        avoidance.Planner = planner;
         firefighting = new FirefighterPreference(protection, threats, tasks, planner);
         cleanup = new CleanupAssignments(protection, events, tasks, radiationResponse.InspectInventory, planner);
         decontamination = new Decontamination(radiationResponse, protection, cleanup, tasks, planner);
@@ -42,8 +43,7 @@ public sealed class Plugin : IBarotraumaPlugin
             npc.CurrentHull is { } room && radiationResponse.IsPendingDanger(npc, room);
         npcCounters = new NpcGeigerCounters(radiationResponse, cleanup, tasks);
         tasks.UsesCounter = npcCounters.UsesCounter;
-        avoidance.NeedsTreatment = npc => decontamination.IsAwaitingSelfTreatment(npc) ||
-            radiationResponse.KnownContamination(npc).Contains(npc);
+        avoidance.NeedsTreatment = radiationResponse.NeedsSelfTreatment;
         avoidance.IsKnownDanger = radiationResponse.IsKnownDanger;
         avoidance.IsPendingDanger = radiationResponse.IsPendingDanger;
         response = new OutpostResponse(events, threats, avoidance, firefighting, cleanup, protection, radiationResponse, tasks);
@@ -172,6 +172,7 @@ public sealed class Plugin : IBarotraumaPlugin
         if (!keepOutpostStock) { Diagnostics.Guard(() => overlay?.Disable()); }
 #endif
         if (!keepOutpostStock) { Diagnostics.End(); }
+        NpcSpeechLimiter.Reset();
         response.Reset(keepOutpostStock);
         submarineResponse.Reset();
         decontamination.Reset();

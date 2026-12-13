@@ -212,15 +212,42 @@ internal sealed partial class OutpostScenarios
     private void SeedPatientKnowledge(Character worker, Character emitter, Submarine? scope = null,
         string level = "Medium", Vector2? offset = null)
     {
+        SeedEmitter(worker, emitter, emitter.CurrentHull, scope ?? outpost, level, offset);
+    }
+
+    private void SeedEmitter(Character worker, Entity emitter, Hull location, Submarine scope, string level, Vector2? offset = null)
+    {
         Type ModType(string name) => ModAssembly.GetType("EnhancedReactorAI." + name, throwOnError: true)!;
         var key = Activator.CreateInstance(ModType("ThreatKey"), Enum.Parse(ModType("RadiationThreatKind"), "GeigerDetected"),
             emitter, null, Point.Zero);
-        var place = Activator.CreateInstance(ModType("ThreatPlace"), emitter.CurrentHull,
-            offset ?? (emitter.WorldPosition - emitter.CurrentHull.WorldPosition));
+        var place = Activator.CreateInstance(ModType("ThreatPlace"), location,
+            offset ?? (emitter.WorldPosition - location.WorldPosition));
         RadiationResponse!.GetType().GetMethod("Observe", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(RadiationResponse, new object?[] { key, place, scope ?? outpost, new[] { worker },
+            .Invoke(RadiationResponse, new object?[] { key, place, scope, new[] { worker },
                 Enum.Parse(ModType("RadiationLevel"), level), 200f, Timing.TotalTimeUnpaused, null });
-        Check(Knows(worker, emitter), "The worker missed a character report.");
+        Check(Knows(worker, emitter), "The worker missed a source report.");
+    }
+
+    private void TreatmentEnvironment()
+    {
+        var worker = SpawnCharacter("assistant", 0);
+        HoldPosition(worker);
+        var patient = SpawnCharacter("captain", 40, player: true);
+        var other = SpawnCharacter("assistant", -40, player: true);
+        var hazard = SpawnItem(SpentRodId, 50);
+        var coordinator = Field(ModUpdate.Target, "decontamination")!;
+        var gate = coordinator.GetType().GetMethod("RadiationBlocker", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        bool Blocked() => gate.Invoke(coordinator, new object[] { worker, patient, true }) != null;
+        SeedPatientKnowledge(worker, patient, outpost, "Extreme");
+        SeedPatientKnowledge(worker, other, outpost, "High");
+        hazard.AddTag(Active);
+        Check(!Blocked(), "A character or unknown source blocked treatment.");
+        SeedEmitter(worker, hazard, room, outpost, "Medium");
+        Check(!Blocked(), "Medium must remain eligible.");
+        SeedEmitter(worker, hazard, room, outpost, "High");
+        Check(Blocked(), "High background did not block treatment.");
+        SeedEmitter(worker, hazard, room, outpost, "Extreme");
+        Check(Blocked(), "Extreme background did not block treatment.");
     }
 
     private void ProtectedPassengerTreatment(bool withRod)
@@ -257,6 +284,13 @@ internal sealed partial class OutpostScenarios
         counter.Remove();
         ((HumanAIController)engineer.AIController).ObjectiveManager.ClearForcedOrder();
         ((HumanAIController)passenger.AIController).ObjectiveManager.ClearForcedOrder();
+        if (rod != null)
+        {
+            for (int i = 0; i < 5; i++) { RunPluginUpdate(); }
+            Check(TreatmentOf(passenger) == null && TreatmentOf(engineer) == null && tank.Condition == tank.MaxCondition,
+                "A known carried rod did not block treatment in the patient's compartment.");
+            rod.Remove();
+        }
         Until(() => Property(TreatmentOf(passenger), "Target") == patient, 8,
             "The protected passenger did not get the treatment assignment.");
         Check(TreatmentOf(engineer) == null, "The unprotected engineer was assigned instead of the passenger.");
@@ -544,7 +578,7 @@ internal sealed partial class OutpostScenarios
             "Corpse memory does not match the actual emitter.");
     }
 
-    private enum PlayerCase { Collapse, Wakes, MidDeath, Awake, Unconscious, Visitor, Dies, Left, Right, Blocked, Inaccessible }
+    private enum PlayerCase { Rod, Tongs, Collapse, Wakes, MidDeath, Awake, Unconscious, Visitor, Dies, Left, Right, Blocked, Inaccessible }
 
     private void PlayerSpray(PlayerCase mode)
     {
@@ -589,7 +623,26 @@ internal sealed partial class OutpostScenarios
             Until(() => Knows(worker, patient), 5, "Missing player contamination report.");
             counter.Remove();
         }
-        ((HumanAIController)worker.AIController).ObjectiveManager.ClearForcedOrder();
+        if (mode != PlayerCase.Rod) { ((HumanAIController)worker.AIController).ObjectiveManager.ClearForcedOrder(); }
+        if (mode is PlayerCase.Rod or PlayerCase.Tongs)
+        {
+            if (mode == PlayerCase.Tongs)
+            {
+                Until(() => tank.Condition < tank.MaxCondition && ContaminationOf(patient) < 37, 5, "No initial dose.");
+            }
+            var rod = SpawnItem(SpentRodId, x, hull);
+            rod.AddTag(Active);
+            var grip = mode == PlayerCase.Rod ? rod : SpawnItem(TongsId, x, hull);
+            Check(patient.Inventory.TryPutItem(grip, patient, Hands) &&
+                (grip == rod || grip.OwnInventory.TryPutItem(rod, patient)), "Could not equip the patient's rod.");
+            if (mode == PlayerCase.Rod) { ((HumanAIController)worker.AIController).ObjectiveManager.ClearForcedOrder(); }
+            float charge = tank.Condition;
+            Advance(2);
+            Check(TreatmentOf(worker) == null && tank.Condition == charge, "The worker sprayed a rod carrier.");
+            rod.Remove();
+            Until(() => tank.Condition < charge, 10, "Treatment did not resume after removing the rod.");
+            return;
+        }
         if (mode == PlayerCase.Visitor)
         {
             Advance(3);

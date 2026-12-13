@@ -150,19 +150,19 @@ internal sealed class OutpostResponse
         {
             if (firefighterPreference.HasFireWork(npc))
             {
-                if (tasks.Managed(npc)) { Retreat(npc, station, items, now); }
+                if (tasks.Managed(npc)) { Retreat(npc, now); }
                 else { StopTask(npc); }
                 SuspendMerchantOrder(npc);
                 continue;
             }
             if (cleanupAssignments.IsResponding(npc))
             {
-                Retreat(npc, station, items, now);
+                Retreat(npc, now);
                 SuspendMerchantOrder(npc);
                 continue;
             }
             if (npc.IsSecurity && RespondAsGuard(npc, activeRods, items, addressedSuspects, now)) { continue; }
-            Retreat(npc, station, items, now);
+            Retreat(npc, now);
         }
         foreach (Character npc in avoidance.Responders(AvoidanceMode.OutpostRod)
             .Where(npc => !staff.Contains(npc)).ToArray())
@@ -326,6 +326,7 @@ internal sealed class OutpostResponse
         switch (occurrence)
         {
             case ThreatWitnessed witness when witness.Threat.Kind == RadiationThreatKind.ExposedRod:
+                if (!NpcSpeechLimiter.Allow(witness.Observer, "rod.warning")) { break; }
                 var line = WarningLines[Random.Shared.Next(WarningLines.Length)];
                 witness.Observer.Speak(TextManager.Get(line).Value, identifier: Warning, minDurationBetweenSimilar: 5);
                 break;
@@ -423,7 +424,7 @@ internal sealed class OutpostResponse
         ((HumanAIController)guard.AIController).ObjectiveManager.Objectives.Remove(goal);
     }
 
-    private void Retreat(Character npc, Submarine station, Item[] items, double now)
+    private void Retreat(Character npc, double now)
     {
         if (ResponseTasks.HasPlayerOrder(npc) || !tasks.Managed(npc) && ThreatAvoidance.HasEmergencyWork(npc))
         {
@@ -435,43 +436,29 @@ internal sealed class OutpostResponse
         if (nearby == null)
         {
             if (avoidance.Get(npc, AvoidanceMode.OutpostRod) is { SourceRoom: { } hazardRoom } oldTask &&
-                now < oldTask.Until && knownRods.Any(rod => radiation.KnownRodRoom(npc, rod) == hazardRoom) &&
-                ThreatAvoidance.IsSafeFor(npc, oldTask.Refuge) &&
-                !IsExposedRoom(oldTask.Refuge) &&
-                avoidance.IsKnownDanger?.Invoke(npc, oldTask.Refuge) != true)
-            {
-                // Hold a refuge for a short time instead of returning straight into the hazard.
-                OutpostEquipment.EquipNearbySuit(npc, items, protection,
-                    knownRods.Where(rod => radiation.KnownRodRoom(npc, rod) == hazardRoom));
-                return;
-            }
+                (now < oldTask.Until || oldTask.Goal.ExitingLadder) &&
+                knownRods.Any(rod => radiation.KnownRodRoom(npc, rod) == hazardRoom) &&
+                avoidance.ValidRefuge(npc, oldTask)) { return; }
             StopTask(npc);
             return;
         }
         if (npc.CurrentHull is not { } room) { return; }
         var sourceRoom = radiation.KnownRodRoom(npc, nearby);
         var previous = avoidance.Get(npc, AvoidanceMode.OutpostRod);
-        var refuge = previous is { Goal: { Abandon: false, IsCompleted: false } } &&
-            ThreatAvoidance.IsSafeFor(npc, previous.Refuge) && !IsExposedRoom(previous.Refuge) &&
-            avoidance.IsKnownDanger?.Invoke(npc, previous.Refuge) != true
-            ? previous.Refuge
-            : FindRefuge(ignoreClosedGaps: true);
-        if (refuge == null && IsMerchant(npc)) { refuge = FindRefuge(ignoreClosedGaps: false); }
-        if (refuge != null)
+        if (previous != null && avoidance.ValidRefuge(npc, previous))
         {
-            SuspendMerchantOrder(npc);
-            avoidance.Move(npc, refuge, sourceRoom, AvoidanceMode.OutpostRod, now + 4);
+            avoidance.Move(npc, previous.Refuge, sourceRoom, previous.Mode, now + 4, hold: previous.Hold);
+            return;
         }
-        else { StopTask(npc); }
-
-        bool IsExposedRoom(Hull hull) => knownRods.Any(rod =>
-            radiation.KnownRodRoom(npc, rod) == hull || radiation.RodCrossing(npc, rod, hull));
-
-        Hull? FindRefuge(bool ignoreClosedGaps) =>
-            avoidance.FindRefuge(npc, room, hull => hull.Submarine != station || IsExposedRoom(hull),
-                ignoreClosedGaps,
-                clearance: hull => knownRods.Min(rod => Vector2.Distance(hull.WorldPosition,
-                    radiation.KnownRodPlace(npc, rod)!.Value.WorldPosition) / ExposedRod.GetRange(rod)));
+        var plan = avoidance.FindRefuge(npc, room, ignoreClosedGaps: true);
+        if ((plan == null || plan.Destination == room) && IsMerchant(npc))
+        {
+            plan = avoidance.FindRefuge(npc, room) ?? plan;
+        }
+        if (plan == null) { StopTask(npc); return; }
+        SuspendMerchantOrder(npc);
+        avoidance.Move(npc, plan.Destination, sourceRoom, AvoidanceMode.OutpostRod, now + 4,
+            hold: plan.Destination == room, plan: plan);
     }
 
     private bool IsKnownNearby(Character npc, Item rod)

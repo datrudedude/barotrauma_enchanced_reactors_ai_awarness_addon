@@ -32,7 +32,6 @@ internal sealed partial class Decontamination
         }
         private double nextTravelReview;
         private bool usedDevice;
-        private bool announcedSpray;
         private double? noProgressSince;
         private double? doorBlockedSince;
         private float? previousContamination;
@@ -69,7 +68,7 @@ internal sealed partial class Decontamination
             ThreatAvoidance.IsSafeFor(character, room) && !ResponseTasks.IsFeasible(objectiveManager.CurrentOrder) &&
             !ResponseTasks.HasPlayerOrder(character) &&
             !ThreatAvoidance.HasEmergencyWork(character) && !coordinator.cleanup.IsResponding(character);
-        internal bool CanContinue => CanWork && !Device.Removed && Device.Condition > 0 &&
+        internal bool CanContinue => CanWork && coordinator.RadiationBlocker(character, Target) == null && !Device.Removed && Device.Condition > 0 &&
             OutpostEquipment.IsAvailableTo(Device, character) &&
             (Shower
                 ? CanUseShower(character, Device) && Device.CurrentHull is { } showerRoom &&
@@ -521,7 +520,7 @@ internal sealed partial class Decontamination
                 return;
             }
             coordinator.DebugStep(character, "Spray patient");
-            if (!announcedSpray) { announcedSpray = Say(character, "spray.started", Target); }
+            if (!episode.SprayAnnounced) { episode.SprayAnnounced = Say(character, "spray.started", Target); }
             contactLimb = (hit as Limb)?.type ?? LimbType.None;
             RememberDose();
             // Use once. A second input-driven use could fire after the patient has moved.
@@ -802,6 +801,14 @@ internal sealed partial class Decontamination
         internal void Release()
         {
             Timer.End("released");
+            // The coordinator can cancel a trip before GoTo reviews the unsafe route.
+            // Do not let idle movement inherit it or clear a successor's steering.
+            if (!IsCompleted && travel != null && !character.Removed && !character.IsDead &&
+                !character.IsPlayer && Manager.CurrentObjective == this)
+            {
+                HumanAIController.PathSteering.ResetPath();
+                SteeringManager.Reset();
+            }
             LeaveShower();
             if (character.Removed || character.IsDead || Device.Removed || Shower ||
                 Device.GetRootInventoryOwner() != character) { return; }

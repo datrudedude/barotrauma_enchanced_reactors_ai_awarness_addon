@@ -3,7 +3,7 @@ using Barotrauma;
 
 namespace EnhancedReactorAI;
 
-internal enum TravelStep { Suit, Tongs, Crate, Rod, Delivery, Airlock, Tank, Sprayer, Shower, Patient, Landing, Fire }
+internal enum TravelStep { Suit, Tongs, Crate, Rod, Delivery, Airlock, Tank, Sprayer, Shower, Patient, Landing, Fire, Refuge }
 
 // The access point and the steering objective may change during a single trip.
 internal sealed class TravelTimer(Character worker)

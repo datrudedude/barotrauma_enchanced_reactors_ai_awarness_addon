@@ -6,7 +6,7 @@ using Microsoft.Xna.Framework;
 
 namespace EnhancedReactorAI;
 
-internal sealed class IndirectRadiationResponse
+internal sealed partial class IndirectRadiationResponse
 {
     private const float UpdateInterval = 0.25f;
     private const float HearingRange = 350;
@@ -43,9 +43,15 @@ internal sealed class IndirectRadiationResponse
     internal bool SupportsCounters => readings?.Available == true;
     internal Func<Character, bool>? IsAwaitingSelfTreatment { get; set; }
 
+    internal bool NeedsSelfTreatment(Character npc) => IsAwaitingSelfTreatment?.Invoke(npc) == true ||
+        listeners.TryGetValue(npc, out var listener) && listener.Scope == Scope(npc.CurrentHull) &&
+        listener.Known.TryGetValue(new ThreatKey(RadiationThreatKind.GeigerDetected, npc), out var own) &&
+        !own.ClearedLocation && (own.LastSeen.Level >= RadiationLevel.Medium ||
+            RadiationSources.Contamination(npc) >= RadiationSources.AlertDose);
+
     internal IEnumerable<Character> KnownContamination(Character npc) =>
         listeners.TryGetValue(npc, out var listener) && listener.Scope == Scope(npc.CurrentHull)
-            ? listener.Known.Values.Where(known => !known.ClearedLocation && known.LastSeen.Level >= RadiationLevel.Medium)
+            ? listener.Known.Values.Where(known => !known.ClearedLocation && !known.Threat.AwaitingSighting)
                 .Select(known => known.Threat.Key.Entity).OfType<Character>()
             : Enumerable.Empty<Character>();
 
@@ -56,8 +62,33 @@ internal sealed class IndirectRadiationResponse
         {
             return Array.Empty<RadiationThreat>();
         }
-        return listener.Known.Values.Where(known => !known.ClearedLocation && !known.PlanningPlace.Room.Removed)
+        return listener.Known.Values.Where(known => !known.ClearedLocation && known.LastSeen.Level != RadiationLevel.Quiet &&
+                !known.PlanningPlace.Room.Removed)
             .Select(known => known.LastSeen with { Place = known.PlanningPlace }).ToArray();
+    }
+
+    internal (RadiationLevel Task, RadiationLevel Environment, Entity? Source) TreatmentLevels(Character npc, Hull room)
+    {
+        RadiationLevel task = RadiationLevel.Quiet, environment = RadiationLevel.Quiet;
+        Entity? source = null;
+        if (listeners.TryGetValue(npc, out var listener) && listener.Scope == Scope(npc.CurrentHull))
+        {
+            foreach (var known in listener.Known.Values)
+            {
+                if (known.ClearedLocation || known.PlanningPlace.Room != room) { continue; }
+                var threat = known.LastSeen;
+                if (threat.Key.Entity is Character)
+                {
+                    if (threat.Level > task) { task = threat.Level; }
+                }
+                else if (threat.Level > environment)
+                {
+                    environment = threat.Level;
+                    source = threat.Key.Entity;
+                }
+            }
+        }
+        return (task, environment, source);
     }
 
     internal Hull? KnownRodRoom(Character npc, Item rod) =>
@@ -74,9 +105,6 @@ internal sealed class IndirectRadiationResponse
             ? listener.Known.Values.Where(known => known.Threat.Key.Kind == RadiationThreatKind.ExposedRod &&
                     IsDangerFor(npc, known)).Select(known => known.Threat.Key.Entity).OfType<Item>()
             : Enumerable.Empty<Item>();
-
-    internal bool RodCrossing(Character npc, Item rod, Hull room) =>
-        KnownRod(npc, rod)?.Movement.Crossing(room, Timing.TotalTimeUnpaused) == true;
 
     private Knowledge? KnownRod(Character npc, Item rod) =>
         listeners.TryGetValue(npc, out var listener) && listener.Scope == Scope(npc.CurrentHull) &&
@@ -115,6 +143,7 @@ internal sealed class IndirectRadiationResponse
             threat.QuietCounter = null;
             threat.ClearedLocations.Clear();
             threat.BodyLocated = true;
+            threat.AwaitingSighting = false;
             threat.CorpseConfirmed = emitter;
             events.Publish(new ThreatMoved(threat.Current));
             foreach (var (npc, listener) in listeners)
@@ -138,6 +167,7 @@ internal sealed class IndirectRadiationResponse
 
     internal void ConfirmDecontamination(Character target)
     {
+        ClearExposure(target);
         var key = new ThreatKey(RadiationThreatKind.GeigerDetected, target);
         if (threats.TryGetValue(key, out var current))
         {
@@ -307,6 +337,7 @@ internal sealed class IndirectRadiationResponse
         {
             lastAudible.Remove(counter);
         }
+        ObserveHealth(now);
         if (readings.Carriers.Count == 0 && threats.Count == 0 && listeners.Count == 0) { return; }
         foreach (var threat in threats.Values.ToArray())
         {
@@ -345,6 +376,8 @@ internal sealed class IndirectRadiationResponse
         avoidance.Reset(AvoidanceMode.GeigerIdle);
         avoidance.Reset(AvoidanceMode.ContaminatedWait);
         listeners.Clear();
+        awareness.Clear();
+        sicknessMaximum = null;
         threats.Clear();
         nextMeasurement.Clear();
         lastAudible.Clear();
@@ -377,7 +410,7 @@ internal sealed class IndirectRadiationResponse
         }
 
         var matchedRods = new Dictionary<Item, ThreatPlace>();
-        var matched = new Dictionary<Entity, (ThreatPlace Place, float Range)>();
+        var matched = new Dictionary<Entity, (ThreatPlace Place, float Range, RadiationLevel Level)>();
         int checks = 0;
         float closest = float.PositiveInfinity;
         float closestRange = 0;
@@ -391,7 +424,7 @@ internal sealed class IndirectRadiationResponse
                 if (sources.Rods.ContainsKey(rod)) { matchedRods[rod] = place; }
                 continue;
             }
-            matched[candidate.Entity] = (place, candidate.Range);
+            matched[candidate.Entity] = (place, candidate.Range, candidate.Level);
         }
         bool explicitRod = matchedRods.Count != 0;
         counterHistory.TryGetValue(counter, out var history);
@@ -403,7 +436,8 @@ internal sealed class IndirectRadiationResponse
                 if (RadiationSources.IsContaminatedEmitter(character) &&
                     Match(character, RadiationSources.ContaminatedCharacterRange) is { } exact)
                 {
-                    matched[character] = (exact, RadiationSources.ContaminatedCharacterRange);
+                    matched[character] = (exact, RadiationSources.ContaminatedCharacterRange,
+                        RadiationSources.Emission(RadiationSources.Contamination(character)));
                 }
             }
         }
@@ -415,7 +449,8 @@ internal sealed class IndirectRadiationResponse
         {
             // The ER sound can start just after the counter carrier steps past the emission radius.
             rememberedMatch = true;
-            matched[previous] = (remembered, RadiationSources.ContaminatedCharacterRange);
+            matched[previous] = (remembered, RadiationSources.ContaminatedCharacterRange,
+                RadiationSources.Emission(RadiationSources.Contamination(previous)));
         }
         if (explicitRod || matched.Count > 0 && (matched.Count != 1 ||
                 matched.Keys.Single() is not Character living || !RadiationSources.IsContaminatedEmitter(living)))
@@ -425,7 +460,7 @@ internal sealed class IndirectRadiationResponse
         foreach (var (entity, match) in matched)
         {
             Observe(new ThreatKey(RadiationThreatKind.GeigerDetected, entity), match.Place, scope, witnesses,
-                level, match.Range, now);
+                level > match.Level ? level : match.Level, match.Range, now);
             if (matched.Count == 1 && !explicitRod && entity is Character character && RadiationSources.IsContaminatedEmitter(character))
             {
                 if (history == null) { counterHistory[counter] = history = new CounterHistory(carrier); }
@@ -442,7 +477,8 @@ internal sealed class IndirectRadiationResponse
         foreach (var (rod, place) in matchedRods)
         {
             var source = sources.Rods[rod];
-            Observe(source.Description.Key, place, scope, witnesses, level, source.Description.Range, now);
+            Observe(source.Description.Key, place, scope, witnesses, level > source.Description.Level ? level :
+                source.Description.Level, source.Description.Range, now);
         }
         if (Diagnostics.Detailed)
         {
@@ -489,9 +525,15 @@ internal sealed class IndirectRadiationResponse
         Scope(carrier.CurrentHull) is { } scope && Scope(source.CurrentHull) == scope;
 
     private Threat Observe(ThreatKey key, ThreatPlace place, Submarine scope, Character[] witnesses, RadiationLevel level,
-        float range, double now, (ExposedRod Source, bool CleanupCarrier)? sighting = null)
+        float range, double now, (ExposedRod Source, bool CleanupCarrier)? sighting = null) =>
+        RecordObservation(new RadiationThreat(key, place, range, level), scope, witnesses, now,
+            sighting.HasValue ? ObservationMethod.Visual : ObservationMethod.Geiger, sighting);
+
+    private Threat RecordObservation(RadiationThreat observation, Submarine scope, Character[] witnesses, double now,
+        ObservationMethod method, (ExposedRod Source, bool CleanupCarrier)? sighting = null, bool delayed = false)
     {
-        var observation = new RadiationThreat(key, place, range, level);
+        var key = observation.Key;
+        var place = observation.Place!.Value;
         ThreatObservation? change;
         bool detectedAgain = false;
         if (threats.TryGetValue(key, out var previous) && key.Kind == RadiationThreatKind.ExposedRod &&
@@ -509,9 +551,11 @@ internal sealed class IndirectRadiationResponse
         {
             detectedAgain = threat.ClearedLocations.RemoveAll(old => SameArea(old, place)) > 0;
             change = detectedAgain ? new ThreatDetected(observation) :
-                !SameArea(threat.Place, place) ? new ThreatMoved(observation) : null;
+                !SameArea(threat.Place, place) || threat.Current.Level != observation.Level ? new ThreatMoved(observation) : null;
         }
         threat.Scope = scope;
+        // Spray planning needs the live patient. A historical report only provides a search location.
+        threat.AwaitingSighting = delayed;
         threat.Current = observation;
         threat.LastConfirmedAt = now;
         threat.ReportMovement.Update(place, now);
@@ -524,7 +568,7 @@ internal sealed class IndirectRadiationResponse
             {
                 try
                 {
-                    DebugTelemetry.Current?.Learn(witness, threat.Key, sighting.HasValue ? "sighting" : "Geiger");
+                    DebugTelemetry.Current?.Learn(witness, threat.Key, method);
                 }
                 catch (System.Exception error) { Diagnostics.Fault(error); }
             }
@@ -555,12 +599,15 @@ internal sealed class IndirectRadiationResponse
             threat.ReportedPlace = place;
             threat.NextReport = now + 10;
         }
-        reports.Publish(report, speaker, scope, sighting?.Source, announce);
+        // The patient has a dedicated decontamination line.
+        reports.Publish(report, speaker, scope, sighting?.Source, announce && method != ObservationMethod.KnownExposure);
         return threat;
     }
 
     private void CheckSilence(Threat threat, double now)
     {
+        // A quiet personal dose is a treatment record. Silence cannot verify its removal.
+        if (threat.Current.Level == RadiationLevel.Quiet) { return; }
         if (threat.Key.Entity == null && now - threat.LastConfirmedAt >= AnonymousLifetimeSeconds)
         {
             events.Publish(new ThreatSourceEliminated(threat.Key));
@@ -652,7 +699,7 @@ internal sealed class IndirectRadiationResponse
                     {
                         if (npc != report.Speaker)
                         {
-                            DebugTelemetry.Current?.Learn(npc, threat.Key, $"{(report.Radio ? "radio report" : "report")} from #{report.Speaker.ID}");
+                            DebugTelemetry.Current?.Learn(npc, threat.Key, ObservationMethod.Report, report);
                         }
                     }
                     catch (System.Exception error) { Diagnostics.Fault(error); }
@@ -717,7 +764,7 @@ internal sealed class IndirectRadiationResponse
                 {
                     try
                     {
-                        DebugTelemetry.Current?.Learn(npc, known.Threat.Key, "sighting");
+                        DebugTelemetry.Current?.Learn(npc, known.Threat.Key, ObservationMethod.Visual);
                     }
                     catch (System.Exception error) { Diagnostics.Fault(error); }
                 }
@@ -750,20 +797,17 @@ internal sealed class IndirectRadiationResponse
                 (known.PlanningPlace.Room == hull || known.Movement.Crossing(hull, Timing.TotalTimeUnpaused)));
         bool danger = listener.Known.Values.Any(known => known.Threat.Key.Kind != RadiationThreatKind.ExposedRod &&
             IsDangerFor(npc, known) && known.PlanningPlace.Room == room);
-        bool knowsOwnContamination = IsAwaitingSelfTreatment?.Invoke(npc) == true ||
-            listener.Known.Values.Any(known => !known.ClearedLocation &&
-            known.LastSeen.Level >= RadiationLevel.Medium && known.Threat.Key.Entity == npc);
-        if (knowsOwnContamination && !danger && ThreatAvoidance.IsSafeFor(npc, room) && !HasRod(room))
+        if (NeedsSelfTreatment(npc) && !danger && ThreatAvoidance.IsSafeFor(npc, room) && !HasRod(room))
         {
             avoidance.Stop(npc, AvoidanceMode.Geiger);
             avoidance.Stop(npc, AvoidanceMode.GeigerIdle);
-            avoidance.Move(npc, room, room, AvoidanceMode.ContaminatedWait);
+            if (wait?.Goal is { ExitingLadder: true, Abandon: false }) { return; }
+            avoidance.Move(npc, room, room, AvoidanceMode.ContaminatedWait,
+                allowNode: point => point.CurrentHull is { } hull && !Blocked(hull));
             return;
         }
         avoidance.Stop(npc, AvoidanceMode.ContaminatedWait);
-        if (task is { Goal: { Abandon: false, IsCompleted: false } } &&
-            !task.HasArrived(npc) && ThreatAvoidance.IsSafeFor(npc, task.Refuge) && !Blocked(task.Refuge) &&
-            UnsafePathRoom(ai, hull => hull != room && Blocked(hull)) == null)
+        if (task != null && (task.Hold ? danger : !task.HasArrived(npc)) && avoidance.ValidRefuge(npc, task))
         {
             return;
         }
@@ -778,11 +822,10 @@ internal sealed class IndirectRadiationResponse
         // Throttle failed searches and pending requests. A successful start must not delay a later restart.
         listener.RetryAt = now + 2;
         RefugeSearches++;
-        var anchor = avoidance.FindGroundDestination(npc, room, Blocked, allowCurrentRoom: false);
-        if (anchor?.CurrentHull is not { } refuge) { return; }
-        avoidance.Move(npc, refuge, room, AvoidanceMode.Geiger, anchor: anchor,
-            allowNode: point => point.CurrentHull is { } hull && (hull == npc.CurrentHull || !Blocked(hull)),
-            onStarted: () => listener.RetryAt = 0);
+        var plan = avoidance.FindRefuge(npc, room);
+        if (plan == null) { return; }
+        avoidance.Move(npc, plan.Destination, room, AvoidanceMode.Geiger, hold: plan.Destination == room,
+            onStarted: () => listener.RetryAt = 0, plan: plan);
     }
 
     private void GuardIdleRoute(Character npc, Listener listener, Hull room, HumanAIController ai, AIObjectiveIdle? idle,
@@ -802,7 +845,7 @@ internal sealed class IndirectRadiationResponse
                 return;
             }
             if (!detour.Goal.Abandon && !detour.Goal.IsCompleted &&
-                (detour.Hold ? now < detour.Until : !detour.HasArrived(npc)) &&
+                (detour.Hold ? now < detour.Until || detour.Goal.ExitingLadder : !detour.HasArrived(npc)) &&
                 UnsafePathRoom(ai, blocked) == null) { return; }
             avoidance.Stop(npc, AvoidanceMode.GeigerIdle);
             if (!detour.Hold && detour.HasArrived(npc)) { return; }
@@ -829,10 +872,6 @@ internal sealed class IndirectRadiationResponse
         idle?.Reset();
         var anchor = avoidance.FindGroundDestination(npc, room, blocked, allowCurrentRoom: false);
         bool hold = anchor == null;
-        if (hold && npc.IsClimbing)
-        {
-            anchor = avoidance.FindGroundDestination(npc, room, blocked, allowCurrentRoom: true);
-        }
         var refuge = anchor?.CurrentHull ?? room;
         if (!ThreatAvoidance.IsSafeFor(npc, refuge) || blocked(refuge)) { return; }
         avoidance.Move(npc, refuge, unsafeRoom, AvoidanceMode.GeigerIdle, hold ? now + 2 : double.PositiveInfinity,
@@ -908,6 +947,7 @@ internal sealed class IndirectRadiationResponse
         internal double QuietSince;
         internal double QuietLastSample;
         internal bool LocationOnly;
+        internal bool AwaitingSighting;
         internal bool Cleared;
         internal double NextClearCheck;
         internal readonly List<ThreatPlace> ClearedLocations = new();
