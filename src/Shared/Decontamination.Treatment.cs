@@ -801,6 +801,14 @@ internal sealed partial class Decontamination
         internal void Release()
         {
             Timer.End("released");
+            // The coordinator can cancel a trip before GoTo reviews the unsafe route.
+            // Do not let idle movement inherit it or clear a successor's steering.
+            if (!IsCompleted && travel != null && !character.Removed && !character.IsDead &&
+                !character.IsPlayer && Manager.CurrentObjective == this)
+            {
+                HumanAIController.PathSteering.ResetPath();
+                SteeringManager.Reset();
+            }
             LeaveShower();
             if (character.Removed || character.IsDead || Device.Removed || Shower ||
                 Device.GetRootInventoryOwner() != character) { return; }
