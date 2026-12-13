@@ -19,11 +19,18 @@ public sealed class Plugin : IBarotraumaPlugin
     private readonly Decontamination decontamination;
 #if CLIENT && DEBUG
     private ManualScenarios? manualScenarios;
+#if CLIENT && DEBUG
+    private DebugOverlay? overlay;
+    private readonly ThreatEvents debugEvents;
+#endif
 #endif
 
     public Plugin()
     {
         var events = new ThreatEvents();
+#if CLIENT && DEBUG
+        debugEvents = events;
+#endif
         events.Raised += ThreatReputation.React;
         events.Raised += RodAnnouncements.Speak;
         tasks = new ResponseTasks(events);
@@ -45,13 +52,23 @@ public sealed class Plugin : IBarotraumaPlugin
 
     public void Init()
     {
+#if CLIENT && DEBUG
+        PluginServiceProvider.GetService<ISimpleHookService>()
+            .RegisterHook<PluginGameModeDrawDelegate>((_, batch) => overlay?.Draw(batch));
+#endif
 #if CLIENT
         PluginServiceProvider.GetService<ISimpleHookService>()
             .RegisterHook<PluginOnPostUpdateDelegate>(deltaTime =>
             {
-                if (GameMain.Client != null) { return; }
+                if (GameMain.Client != null)
+                {
 #if DEBUG
-                try { Update(deltaTime); }
+                    overlay?.Disable();
+#endif
+                    return;
+                }
+#if DEBUG
+                try { Update(deltaTime); overlay?.Update(); }
                 catch (System.Exception error) when (manualScenarios != null) { manualScenarios.ReportUpdateFailure(error); }
 #else
                 Update(deltaTime);
@@ -81,6 +98,7 @@ public sealed class Plugin : IBarotraumaPlugin
         var console = PluginServiceProvider.GetService<IDebugConsole>();
         console.NewMessage($"[Enhanced Reactor AI] {target}: content loaded.");
 #if CLIENT && DEBUG
+        overlay ??= new DebugOverlay(console, debugEvents, tasks, radiationResponse, cleanup);
         manualScenarios ??= new ManualScenarios(console, () => Reset(keepOutpostStock: true));
 #endif
     }
@@ -89,6 +107,8 @@ public sealed class Plugin : IBarotraumaPlugin
     {
         Reset();
 #if CLIENT && DEBUG
+        overlay?.Dispose();
+        overlay = null;
         manualScenarios?.Dispose();
         manualScenarios = null;
 #endif
@@ -126,6 +146,9 @@ public sealed class Plugin : IBarotraumaPlugin
 
     private void Reset(bool keepOutpostStock = false)
     {
+#if CLIENT && DEBUG
+        if (!keepOutpostStock) { overlay?.Disable(); }
+#endif
         response.Reset(keepOutpostStock);
         submarineResponse.Reset();
         decontamination.Reset();
@@ -137,5 +160,8 @@ public sealed class Plugin : IBarotraumaPlugin
         cleanup.ResetFailures();
         tasks.Reset();
         if (!keepOutpostStock) { protection.Reset(); }
+#if CLIENT && DEBUG
+        if (keepOutpostStock) { overlay?.Reset(); }
+#endif
     }
 }

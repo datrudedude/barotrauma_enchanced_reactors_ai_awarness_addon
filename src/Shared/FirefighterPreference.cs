@@ -59,6 +59,9 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
         foreach (Hull room in burningRooms)
         {
             if (protectedRooms.Contains(room) || dispatched.ContainsKey(room)) { continue; }
+#if CLIENT && DEBUG
+            DebugTelemetry.Current?.Begin(room, ResponseTaskKind.Firefighting, "no eligible equipped worker or suit");
+#endif
             availableSuits ??= Item.ItemList.Where(OutpostEquipment.IsUsableSuit).ToArray();
             var selected = responders.Where(npc => CanRespond(npc, room) &&
                     tasks.CanStart(npc, ResponseTaskKind.Firefighting) &&
@@ -68,14 +71,28 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
                 .Select(npc => (Npc: npc, Equipped: OutpostEquipment.HasSuit(npc)))
                 .Select(candidate => (candidate.Npc, candidate.Equipped,
                     Suit: candidate.Equipped ? null : FindSuit(candidate.Npc, room, availableSuits)))
-                .Where(candidate => candidate.Equipped || candidate.Suit != null)
+                .Where(candidate =>
+                {
+                    bool ready = candidate.Equipped || candidate.Suit != null;
+#if CLIENT && DEBUG
+                    DebugTelemetry.Current?.FireCandidate(candidate.Npc, room, ready, candidate.Equipped,
+                        candidate.Npc == interrupted.GetValueOrDefault(room).Responder);
+#endif
+                    return ready;
+                })
                 .OrderBy(candidate => candidate.Npc == interrupted.GetValueOrDefault(room).Responder)
                 .ThenByDescending(candidate => candidate.Npc.HasJob("engineer"))
                 .ThenByDescending(candidate => candidate.Equipped)
                 .ThenByDescending(candidate => candidate.Npc.Inventory.FindItemByTag(Tags.FireExtinguisher) is { Condition: > 0 })
                 .ThenBy(candidate => Vector2.DistanceSquared(candidate.Npc.WorldPosition, room.WorldPosition))
                 .FirstOrDefault();
-            if (selected.Npc?.AIController is not HumanAIController ai) { continue; }
+            if (selected.Npc?.AIController is not HumanAIController ai)
+            {
+#if CLIENT && DEBUG
+                DebugTelemetry.Current?.Wait(room, ResponseTaskKind.Firefighting, "no eligible equipped worker or suit");
+#endif
+                continue;
+            }
             var manager = ai.ObjectiveManager;
             var objective = new PreferredFirefighting(selected.Npc, room, manager, selected.Suit, protection, threats);
             if (!tasks.TryStart(selected.Npc, ResponseTaskKind.Firefighting, objective, () => Stop(room, handoff: true),
@@ -88,6 +105,9 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
                 tasks.End(selected.Npc, objective);
                 continue;
             }
+#if CLIENT && DEBUG
+            tasks.Describe(selected.Npc, room, selected.Equipped ? "Fight fire" : "Acquire suit for fire");
+#endif
             dispatched.Add(room, new Assignment(scope, selected.Npc, objective));
             manager.AddObjective(objective);
             manager.SortObjectives();
@@ -96,7 +116,12 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
         // Give the designated firefighter time to put on the reserved suit before sending unprotected help.
         foreach (var (room, assignment) in dispatched)
         {
-            if (assignment.Scope == scope && assignment.Objective.IsPreparing) { protectedRooms.Add(room); }
+            if (assignment.Scope != scope) { continue; }
+            bool preparing = assignment.Objective.IsPreparing;
+            if (preparing) { protectedRooms.Add(room); }
+#if CLIENT && DEBUG
+            tasks.Step(assignment.Responder, preparing ? "Acquire suit for fire" : "Respond to fire");
+#endif
         }
         UpdateOtherResponders(scope, protectedRooms, responders);
     }
@@ -147,6 +172,10 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
         if (!dispatched.Remove(room, out var assignment)) { return; }
         if (handoff) { interrupted[room] = (assignment.Scope, assignment.Responder); }
         var objective = assignment.Objective;
+#if CLIENT && DEBUG
+        tasks.Reason(assignment.Responder, handoff ? "handoff" : room.FireSources.Count == 0 ? "fire cleared" :
+            objective.Abandon ? "abandoned" : "stalled or unavailable");
+#endif
         tasks.End(assignment.Responder, objective);
         tasks.Release(objective);
         if (assignment.Responder.Removed) { return; }

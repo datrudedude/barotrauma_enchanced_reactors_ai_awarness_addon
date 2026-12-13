@@ -18,6 +18,9 @@ internal sealed partial class Decontamination
         private AIObjectiveGoTo? travel;
         private RadiationRoute? approved;
         private RadiationPlan? approvedPlan;
+#if CLIENT && DEBUG
+        internal RadiationPlan? DebugPlan => approvedPlan;
+#endif
         private MovementProgress progress = new();
         private double nextTravelReview;
         private bool usedDevice;
@@ -100,8 +103,20 @@ internal sealed partial class Decontamination
                 Abandon = true;
                 return;
             }
-            if (PrepareSuit(deltaTime)) { return; }
-            if (!LoadDevice(deltaTime)) { return; }
+            if (PrepareSuit(deltaTime))
+            {
+#if CLIENT && DEBUG
+                coordinator.DebugStep(character, "Acquire suit");
+#endif
+                return;
+            }
+            if (!LoadDevice(deltaTime))
+            {
+#if CLIENT && DEBUG
+                coordinator.DebugStep(character, Tank != null && travel?.Target == AccessPoint(Tank) ? "Acquire tank" : "Load device");
+#endif
+                return;
+            }
             if (Shower) { UseShower(deltaTime); }
             else { Spray(deltaTime); }
         }
@@ -246,10 +261,16 @@ internal sealed partial class Decontamination
         {
             if (!OutpostEquipment.CanReachItem(character, Device))
             {
+#if CLIENT && DEBUG
+                coordinator.DebugStep(character, "Approach shower");
+#endif
                 GoTo(Device, deltaTime);
                 return;
             }
             SteeringManager.Reset();
+#if CLIENT && DEBUG
+            coordinator.DebugStep(character, "Use shower");
+#endif
             if (controller!.User != character)
             {
                 if (!controller.Select(character)) { Abandon = true; return; }
@@ -262,6 +283,9 @@ internal sealed partial class Decontamination
         {
             if (!OutpostEquipment.CanReachItem(character, Device))
             {
+#if CLIENT && DEBUG
+                coordinator.DebugStep(character, "Acquire sprayer");
+#endif
                 GoTo(AccessPoint(Device), deltaTime);
                 return;
             }
@@ -281,11 +305,17 @@ internal sealed partial class Decontamination
             if (character.CurrentHull != Target.CurrentHull || offset.LengthSquared() > reach * reach ||
                 !character.CanSeeTarget(Target))
             {
+#if CLIENT && DEBUG
+                coordinator.DebugStep(character, "Approach patient");
+#endif
                 GoTo(Target, deltaTime, closeEnough: approach);
                 return;
             }
             if (Math.Abs(offset.X) < 90 && !character.InWater && !character.IsClimbing)
             {
+#if CLIENT && DEBUG
+                coordinator.DebugStep(character, "Adjust spray distance");
+#endif
                 float away = offset.X >= 0 ? -1 : 1;
                 SteeringManager.SteeringManual(deltaTime, new Vector2(away, 0));
                 noProgressSince ??= Timing.TotalTimeUnpaused;
@@ -304,7 +334,16 @@ internal sealed partial class Decontamination
                 ResponseTrace.Write($"spray npc={character.ID} offset={offset} line={line} forward={forward} charge={Tank?.Condition} contamination={RadiationSources.Contamination(Target)}");
             }
             noProgressSince ??= Timing.TotalTimeUnpaused;
-            if (line.LengthSquared() < 1 || Vector2.Dot(Vector2.Normalize(line), forward) < 0.985f) { return; }
+            if (line.LengthSquared() < 1 || Vector2.Dot(Vector2.Normalize(line), forward) < 0.985f)
+            {
+#if CLIENT && DEBUG
+                coordinator.DebugStep(character, "Aim sprayer");
+#endif
+                return;
+            }
+#if CLIENT && DEBUG
+            coordinator.DebugStep(character, "Spray patient");
+#endif
             if (!announcedSpray) { announcedSpray = Say(character, "spray.started", Target); }
             RememberDose();
             character.SetInput(InputType.Shoot, false, true);

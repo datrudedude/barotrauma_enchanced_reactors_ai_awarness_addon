@@ -39,10 +39,17 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
         {
             failedDestinations.Remove(key);
         }
-        var responders = candidates.Where(responder => ResponseEligibility.CanWork(responder) &&
-            tasks.CanStart(responder, ResponseTaskKind.RodCleanup) &&
-            !ThreatAvoidance.HasEmergencyWork(responder) &&
-            !failed.ContainsKey((rod, responder)))
+        var responders = candidates.Where(responder =>
+        {
+            string? reason = !ResponseEligibility.CanWork(responder) ? "unavailable" :
+                tasks.Blocker(responder, ResponseTaskKind.RodCleanup) is { } blocked ? blocked :
+                ThreatAvoidance.HasEmergencyWork(responder) ? "emergency" :
+                failed.ContainsKey((rod, responder)) ? "retry cooldown" : null;
+#if CLIENT && DEBUG
+            if (reason != null) { DebugTelemetry.Current?.Reject(responder, rod, reason); }
+#endif
+            return reason == null;
+        })
             .OrderBy(npc => planner.Rank(npc, rod, ExposedRod.GetRoom(rod),
                 npc.GetEquippedItem(OutpostEquipment.Tongs))).ThenBy(npc => npc.ID);
         Item[]? items = null;
@@ -57,7 +64,13 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
                 Inspect = inspect,
                 Route = selected.Plan
             };
-            if (!tasks.Reserve(job, selected.Choice.Resources)) { continue; }
+            if (!tasks.Reserve(job, selected.Choice.Resources))
+            {
+#if CLIENT && DEBUG
+                DebugTelemetry.Current?.Reject(responder, rod, "resource reserved");
+#endif
+                continue;
+            }
             jobs.Add(rod, job);
             return (responder, job);
         }
@@ -141,10 +154,19 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
         var items = Item.ItemList.Where(item => OutpostEquipment.IsInSubmarine(item, station) &&
             !tasks.IsReserved(item, job) && !failedDestinations.ContainsKey((job.Rod, item))).ToArray();
         if (FindPlan(job.Responder, job.Rod, station, items, station.Info.IsOutpost, job) is not { } replacement ||
-            !tasks.Reserve(job, replacement.Choice.Resources)) { return false; }
+            !tasks.Reserve(job, replacement.Choice.Resources))
+        {
+#if CLIENT && DEBUG
+            active[job.Responder].DebugReason = "no acceptable replacement route or resources";
+#endif
+            return false;
+        }
         foreach (var item in current.Resources.Except(replacement.Choice.Resources)) { tasks.ReleaseResource(job, item); }
         job.ChangeChoice(replacement.Choice, now);
         job.Route = replacement.Plan;
+#if CLIENT && DEBUG
+        DebugTelemetry.Current?.Log(job.Responder, job.Rod, $"Replan destination #{job.Destination?.ID}");
+#endif
         return true;
     }
 
@@ -159,6 +181,9 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
             return;
         }
         active.Add(job.Responder, objective);
+#if CLIENT && DEBUG
+        tasks.Describe(job.Responder, job.Rod, "Prepare cleanup");
+#endif
         ai.ObjectiveManager.AddObjective(objective);
         ai.ObjectiveManager.SortObjectives();
     }
@@ -182,6 +207,11 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
             }
         });
 
+#if CLIENT && DEBUG
+    internal void DebugStep(EngineerCleanup job) => tasks.Step(job.Responder, job.DebugStep);
+    internal IEnumerable<EngineerCleanup> DebugConfirming => confirming;
+
+#endif
     internal bool CheckNativePath(EngineerCleanup job, HumanAIController ai, RadiationRoute route) =>
         planner.CheckNativePath(ai, job.Responder, job.Rod, RouteProfile.Cleanup, job.Route!, route, job.IsCarrying,
             job.Tongs is { } tongs && job.UsesTongs(tongs));
@@ -191,6 +221,10 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
         var job = objective.Job;
         if (active.GetValueOrDefault(job.Responder) != objective) { return; }
         active.Remove(job.Responder);
+#if CLIENT && DEBUG
+        tasks.Reason(job.Responder, job.Completed ? "completed" : job.IsConfirming ? "confirming transfer" :
+            job.FailedDestination != null ? "destination failed" : job.Failed ? "delivery failed" : objective.DebugReason);
+#endif
         tasks.End(job.Responder, job);
         if (job.IsConfirming && !job.Completed && !job.Failed && job.FailedDestination == null)
         {
@@ -207,6 +241,9 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
         if (jobs.GetValueOrDefault(job.Rod) != job) { return; }
         jobs.Remove(job.Rod);
         bool detached = confirming.Remove(job);
+#if CLIENT && DEBUG
+        if (detached) { DebugTelemetry.Current?.Log(job.Responder, job.Rod, job.Completed ? "Transfer confirmed" : "Transfer failed"); }
+#endif
         tasks.Release(job);
         if (job.Failed && !job.Rod.Removed) { failed[(job.Rod, job.Responder)] = Timing.TotalTimeUnpaused + 12; }
         if (job.FailedDestination is { } destination && !job.Rod.Removed)

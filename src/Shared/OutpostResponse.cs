@@ -385,6 +385,9 @@ internal sealed class OutpostResponse
                         guard.CurrentHull?.Submarine == outpost && target.Key.CurrentHull?.Submarine == outpost &&
                         !target.Key.Removed && !target.Key.IsIncapacitated && !target.Key.IsHandcuffed))
                 {
+#if CLIENT && DEBUG
+                    tasks.Describe(guard, target.Key, "Arrest suspect");
+#endif
                     arrests.Add(guard, objective);
                     suspect.AttemptedGuards.Add(guard);
                 }
@@ -397,6 +400,9 @@ internal sealed class OutpostResponse
     private void StopArrest(Character guard)
     {
         if (!arrests.Remove(guard, out var goal)) { return; }
+#if CLIENT && DEBUG
+        tasks.Reason(guard, goal.IsCompleted ? "arrest complete" : goal.Abandon ? "arrest abandoned" : "incident ended");
+#endif
         tasks.End(guard, goal);
         if (guard.Removed) { return; }
         bool interrupted = ResponseTasks.HasPlayerOrder(guard) || !goal.Abandon && !goal.IsCompleted;
@@ -496,12 +502,23 @@ internal sealed class OutpostResponse
             {
                 continue;
             }
-            var candidates = staff.Where(npc => ResponseEligibility.CanWork(npc) &&
-                    radiation.KnowsRodAt(npc, rod, ExposedRod.GetRoom(rod)) && !cleanupAssignments.IsResponding(npc) && !npc.BothHandsDisabled &&
-                    !firefighterPreference.HasFireWork(npc) &&
-                    npc.AIController is HumanAIController ai &&
-                    !ai.ObjectiveManager.Objectives.Any(goal => goal is AIObjectiveCombat &&
-                        !goal.Abandon && !goal.IsCompleted));
+#if CLIENT && DEBUG
+            DebugTelemetry.Current?.Begin(rod, ResponseTaskKind.RodCleanup, "no eligible worker");
+#endif
+            var candidates = staff.Where(npc =>
+            {
+                string? reason = !ResponseEligibility.CanWork(npc) ? "unavailable" :
+                    !radiation.KnowsRodAt(npc, rod, ExposedRod.GetRoom(rod)) ? "location unknown" :
+                    cleanupAssignments.IsResponding(npc) ? "already cleaning" : npc.BothHandsDisabled ? "hands disabled" :
+                    firefighterPreference.HasFireWork(npc) ? "fire emergency" :
+                    npc.AIController is not HumanAIController ai ? "no human AI" :
+                    ai.ObjectiveManager.Objectives.Any(goal => goal is AIObjectiveCombat &&
+                        !goal.Abandon && !goal.IsCompleted) ? "combat" : null;
+#if CLIENT && DEBUG
+                if (reason != null) { DebugTelemetry.Current?.Reject(npc, rod, reason); }
+#endif
+                return reason == null;
+            });
             incident.RetryAt = now + 1;
             var assignment = cleanupAssignments.Assign(rod, station, candidates, () => items, now, allowOcean: true);
             if (assignment is { } selected)
