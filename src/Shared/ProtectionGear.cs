@@ -24,9 +24,14 @@ internal sealed class ProtectionGear(ResponseTasks tasks, Action<Character, Inve
         if (!npc.Inventory.TryPutItem(suit, npc, new[] { InvSlotType.OuterClothes })) { return false; }
         if (personal) { return true; }
         loans[npc] = new Loan(suit, storage, hazards.ToArray());
-#if CLIENT && DEBUG
-        DebugTelemetry.Current?.Log(npc, suit, "Equipped protection");
-#endif
+        if (Diagnostics.Enabled)
+        {
+            try
+            {
+                DebugTelemetry.Current?.Log(npc, suit, "Equipped protection");
+            }
+            catch (System.Exception error) { Diagnostics.Fault(error); }
+        }
         return true;
     }
 
@@ -53,9 +58,14 @@ internal sealed class ProtectionGear(ResponseTasks tasks, Action<Character, Inve
                 continue;
             }
             loan.SafeSince ??= now;
-#if CLIENT && DEBUG
-            DebugTelemetry.Current?.Wait(loan.Suit, ResponseTaskKind.ProtectionReturn, $"#{npc.ID} safe for {now - loan.SafeSince:F0}/5s");
-#endif
+            if (Diagnostics.Enabled)
+            {
+                try
+                {
+                    DebugTelemetry.Current?.Wait(loan.Suit, ResponseTaskKind.ProtectionReturn, $"#{npc.ID} safe for {now - loan.SafeSince:F0}/5s");
+                }
+                catch (System.Exception error) { Diagnostics.Fault(error); }
+            }
             if (now - loan.SafeSince < 5) { continue; }
 
             if (!TryStore(loan.Storage))
@@ -68,10 +78,15 @@ internal sealed class ProtectionGear(ResponseTasks tasks, Action<Character, Inve
             }
             if (!npc.HasEquippedItem(loan.Suit, InvSlotType.OuterClothes))
             {
-#if CLIENT && DEBUG
-                DebugTelemetry.Current?.Decisions.Remove(loan.Suit);
-                DebugTelemetry.Current?.Log(npc, loan.Suit, "Released protection");
-#endif
+                if (Diagnostics.Enabled)
+                {
+                    try
+                    {
+                        DebugTelemetry.Current?.Decisions.Remove(loan.Suit);
+                        DebugTelemetry.Current?.Log(npc, loan.Suit, "Released protection");
+                    }
+                    catch (System.Exception error) { Diagnostics.Fault(error); }
+                }
                 loans.Remove(npc);
             }
 

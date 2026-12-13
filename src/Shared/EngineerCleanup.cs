@@ -44,9 +44,7 @@ internal sealed class EngineerCleanup
     }
 
     internal Item Rod { get; }
-#if CLIENT && DEBUG
     internal string DebugStep { get; private set; } = "Prepare cleanup";
-#endif
     internal Character Responder => engineer;
     internal bool Failed { get; private set; }
     internal bool Completed { get; private set; }
@@ -91,7 +89,7 @@ internal sealed class EngineerCleanup
     {
         if (ResponseTrace.Enabled)
         {
-            ResponseTrace.Write($"cleanup npc={engineer.ID} rod={Rod.ID} dest={choice.Destination?.ID} " +
+            ResponseTrace.Write(() => $"cleanup npc={engineer.ID} rod={Rod.ID} dest={choice.Destination?.ID} " +
                 $"type={choice.Destination?.Prefab.Identifier} airlock={choice.Ocean?.Airlock.ID} grip={choice.Tongs?.ID}");
         }
         if (ocean != choice.Ocean) { ocean?.CloseExit(); }
@@ -173,9 +171,7 @@ internal sealed class EngineerCleanup
     {
         if (IsConfirming)
         {
-#if CLIENT && DEBUG
             DebugStep = IsClosingCrate ? "Close crate" : "Confirm transfer";
-#endif
             return ConfirmTransfer(now);
         }
         if (Rod.Removed ||
@@ -209,27 +205,21 @@ internal sealed class EngineerCleanup
                 OutpostEquipment.IsUsableSuit(suit) &&
                 !TryGetEquipment(suit, move, InvSlotType.OuterClothes))
             {
-#if CLIENT && DEBUG
                 DebugStep = "Acquire suit";
-#endif
                 return true;
             }
             if (now < gearDeadline + 4 && tongs != null && tongs.OwnInventory?.CanBePut(Rod) == true &&
                 OutpostEquipment.IsAvailableTo(tongs, engineer) &&
                 !TryGetEquipment(tongs, move, InvSlotType.LeftHand, InvSlotType.RightHand))
             {
-#if CLIENT && DEBUG
                 DebugStep = "Acquire tongs";
-#endif
                 return true;
             }
             suppliesReady = true;
         }
         if (ocean != null)
         {
-#if CLIENT && DEBUG
             DebugStep = IsCarrying ? "Airlock disposal" : "Pick up rod";
-#endif
             if (Rod.GetRootInventoryOwner() != engineer)
             {
                 if (!OutpostEquipment.CanReachItem(engineer, Rod, allowDepleted: true))
@@ -240,26 +230,21 @@ internal sealed class EngineerCleanup
                 if (!TakeRod()) { return false; }
             }
             bool continuing = ocean.Continue(engineer, Rod, move, stop, out bool released);
-#if CLIENT && DEBUG
             DebugStep = "Airlock disposal";
-#endif
             Completed = released;
-            if (ResponseTrace.Enabled && released) { ResponseTrace.Write($"released rod={Rod.ID} through airlock={ocean.Airlock.ID}"); }
+            DebugTelemetry.Transfer(engineer, Rod, null, "airlock", released);
+            if (ResponseTrace.Enabled && released) { ResponseTrace.Write(() => $"released rod={Rod.ID} through airlock={ocean.Airlock.ID}"); }
             return continuing;
         }
         if (destination == null) { return false; }
         if (crate != null && !crateReady)
         {
-#if CLIENT && DEBUG
             DebugStep = "Stage crate";
-#endif
             if (!StageCrate(destination, move)) { return FailedDestination == null; }
             crateReady = true;
         }
 
-#if CLIENT && DEBUG
         DebugStep = "Pick up rod";
-#endif
         if (Rod.GetRootInventoryOwner() != engineer &&
             !OutpostEquipment.CanReachItem(engineer, Rod, allowDepleted: true))
         {
@@ -270,30 +255,27 @@ internal sealed class EngineerCleanup
         {
             return false;
         }
-#if CLIENT && DEBUG
         DebugStep = "Deliver rod";
-#endif
         if (crateOpenUntil is { } openUntil && now >= openUntil) { return FailCrate(); }
         if (!engineer.CanInteractWith(destination))
         {
             move(destination);
             return true;
         }
-#if CLIENT && DEBUG
         DebugStep = crate != null ? "Load crate" : "Transfer rod";
-#endif
         if (crate != null) { return LoadCrate(now, destination, crate, stop); }
         stop();
         if (deconstructor != null)
         {
             if (deconstructor.InputContainer?.Inventory.TryPutItem(Rod, engineer) == true)
             {
+                DebugTelemetry.Transfer(engineer, Rod, destination, "deconstructor", true);
                 deconstructor.SetActive(true, engineer, createNetworkEvent: true);
-                if (ResponseTrace.Enabled) { ResponseTrace.Write($"loaded rod={Rod.ID} deconstructor={destination.ID}"); }
+                if (ResponseTrace.Enabled) { ResponseTrace.Write(() => $"loaded rod={Rod.ID} deconstructor={destination.ID}"); }
                 processingUntil = now + DeconstructorSeconds;
                 return true;
             }
-            else { MarkFailed(); }
+            else { DebugTelemetry.Transfer(engineer, Rod, destination, "deconstructor", false); MarkFailed(); }
             return false;
         }
         var container = destination.GetComponent<ItemContainer>();
@@ -303,6 +285,7 @@ internal sealed class EngineerCleanup
             Completed = true;
         }
         else { MarkFailed(); }
+        DebugTelemetry.Transfer(engineer, Rod, destination, "container", Completed);
         return false;
     }
 
@@ -363,9 +346,11 @@ internal sealed class EngineerCleanup
         if (container.Locked || !container.CanBeSelected || !engineer.CanAccessInventory(container.Inventory)) { return true; }
         if (!container.Inventory.TryPutItem(Rod, engineer) || Rod.ParentInventory != container.Inventory)
         {
+            DebugTelemetry.Transfer(engineer, Rod, destination, "crate", false);
             return FailCrate();
         }
 
+        DebugTelemetry.Transfer(engineer, Rod, destination, "crate", true);
         DeselectCrate();
         crateCloseUntil = now + CrateCloseSeconds;
         return true;
@@ -478,10 +463,12 @@ internal sealed class EngineerCleanup
             if (!pickedUpWithTongs && grip.CanBePut(Rod) && grip.TryPutItem(Rod, engineer) &&
                 Rod.ParentInventory == grip)
             {
+                DebugTelemetry.Transfer(engineer, Rod, tongs, "tongs", true);
                 pickedUpWithTongs = true;
-                if (ResponseTrace.Enabled) { ResponseTrace.Write($"pickup rod={Rod.ID} npc={engineer.ID} tongs={tongs.ID}"); }
+                if (ResponseTrace.Enabled) { ResponseTrace.Write(() => $"pickup rod={Rod.ID} npc={engineer.ID} tongs={tongs.ID}"); }
                 return true;
             }
+            DebugTelemetry.Transfer(engineer, Rod, tongs, "tongs", false);
             tongsRejected = true;
             if (engineer.Inventory.GetItemInLimbSlot(InvSlotType.LeftHand) != null &&
                 engineer.Inventory.GetItemInLimbSlot(InvSlotType.RightHand) != null)
@@ -492,7 +479,8 @@ internal sealed class EngineerCleanup
         // This uses the normal pickup interaction and therefore keeps the source mod's burns
         // and inventory restrictions when suitable tools are unavailable.
         bool pickedUp = Rod.GetComponent<Pickable>()?.Pick(engineer) == true && Rod.GetRootInventoryOwner() == engineer;
-        if (ResponseTrace.Enabled) { ResponseTrace.Write($"manual pickup rod={Rod.ID} npc={engineer.ID} success={pickedUp}"); }
+        if (ResponseTrace.Enabled) { ResponseTrace.Write(() => $"manual pickup rod={Rod.ID} npc={engineer.ID} success={pickedUp}"); }
+        DebugTelemetry.Transfer(engineer, Rod, null, "manual", pickedUp);
         if (!pickedUp) { MarkFailed(); }
         return pickedUp;
     }

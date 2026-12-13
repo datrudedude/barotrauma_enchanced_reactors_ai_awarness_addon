@@ -1,4 +1,3 @@
-#if DEBUG
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -9,9 +8,8 @@ namespace EnhancedReactorAI;
 internal sealed record DebugJob(Character Npc, ResponseTaskKind Kind, Entity? Target, string Step,
     Entity[] Resources, RadiationPlan? Plan);
 
-internal sealed class DebugTelemetry
+internal sealed partial class DebugTelemetry
 {
-    // The game hosts a single local simulation. Hooks in shared code compile only for the Debug client.
     internal static DebugTelemetry? Current { get; set; }
     internal sealed record Entry(double Time, int? Npc, int? Source, string Text, int Count = 1);
     internal sealed class Decision(ResponseTaskKind kind, string reason)
@@ -37,7 +35,6 @@ internal sealed class DebugTelemetry
     }
 
     internal readonly List<Entry> History = new();
-    internal DebugHistory? Archive { get; init; }
     internal readonly Dictionary<Entity, Decision> Decisions = new();
     internal readonly Dictionary<(Character, ThreatKey), (string Method, double At)> Learned = new();
     internal readonly Dictionary<ThreatKey, (RadiationThreat Threat, double At)> Cleared = new();
@@ -45,8 +42,9 @@ internal sealed class DebugTelemetry
 
     internal void Log(Character? npc, Entity? source, string message, bool repeat = false)
     {
+        Record("note", npc, source, new { message }, repeat);
+#if CLIENT && DEBUG
         var entry = new Entry(Now, npc?.ID, source?.ID, message);
-        Archive?.Record(entry, npc, source);
         if (repeat)
         {
             int index = History.FindIndex(e => e.Npc == entry.Npc && e.Source == entry.Source &&
@@ -59,13 +57,18 @@ internal sealed class DebugTelemetry
         }
         History.Insert(0, entry);
         if (History.Count > 200) { History.RemoveAt(200); }
+#endif
     }
 
-    internal void Begin(Entity source, ResponseTaskKind kind, string reason) =>
-        Decisions[source] = new(kind, reason);
+    internal void Begin(Entity source, ResponseTaskKind kind, string reason)
+    {
+        BeginTask(source, kind, reason);
+        if (Diagnostics.Detailed) { Decisions[source] = new(kind, reason); }
+    }
 
     internal void Wait(Entity source, ResponseTaskKind kind, string reason)
     {
+        BeginTask(source, kind, reason);
         if (!Decisions.TryGetValue(source, out var job) || job.Worker != null)
         {
             Decisions[source] = job = new(kind, reason);
@@ -78,6 +81,9 @@ internal sealed class DebugTelemetry
     internal void FireCandidate(Character npc, Hull room, bool ready, bool equipped, bool interrupted)
     {
         if (!ready) { Reject(npc, room, "no available suit"); return; }
+        if (!Diagnostics.Detailed || !Decisions.ContainsKey(room)) { return; }
+        Record("fire.candidate", npc, room, new { ready, equipped, interrupted,
+            engineer = npc.HasJob("engineer"), distance = Microsoft.Xna.Framework.Vector2.Distance(npc.WorldPosition, room.WorldPosition) });
         var candidate = Decisions[room].For(npc);
         candidate.Outcome = "lower priority";
         candidate.Route = $"{(interrupted ? "interrupted, " : "")}{(npc.HasJob("engineer") ? "engineer, " : "")}" +
@@ -86,22 +92,27 @@ internal sealed class DebugTelemetry
 
     internal void Rank(Character npc, Entity source, double rank)
     {
+        if (Diagnostics.Detailed) { Record("candidate.rank", npc, source, new { rank, tieBreaker = npc.ID }); }
         if (Decisions.TryGetValue(source, out var job)) { job.For(npc).Rank = rank; }
     }
 
     internal void Reject(Character npc, Entity source, string why)
     {
+        if (!Diagnostics.Detailed) { return; }
         if (Decisions.TryGetValue(source, out var job) && job.Worker == null)
         {
             job.For(npc).Outcome = $"rejected: {why}";
             job.Reason = why;
         }
+        refusals[why] = refusals.GetValueOrDefault(why) + 1;
+        Record("candidate.rejected", npc, source, new { why }, true);
         Log(npc, source, $"Rejected: {why}", repeat: true);
     }
 
     internal void Route(Character npc, Entity source, RadiationPlan? selected, RadiationPlan? overLimit,
         double limit, Entity? blocked, string reason)
     {
+        RouteDecision(npc, source, selected, overLimit, limit, blocked, reason);
         if (!Decisions.TryGetValue(source, out var job)) { return; }
         // Preserve the comparison from dispatch. Live route changes are read from the active job.
         if (job.Worker != null)
@@ -127,6 +138,7 @@ internal sealed class DebugTelemetry
             job.For(npc).Outcome = kind == ResponseTaskKind.Firefighting ? "selected by fire priority" :
                 "selected: first feasible by rank, then ID";
         }
+        StartAttempt(npc, target, kind, step);
         var selected = job?.Kind == kind ? job.Candidates.GetValueOrDefault(npc) : null;
         string comparison = selected?.Rank is { } rank ? $" rank {rank:F3} {selected.Route}" : "";
         Log(npc, target, $"{kind} assigned: {step}{comparison}");
@@ -134,6 +146,7 @@ internal sealed class DebugTelemetry
 
     internal void Ended(Character npc, ResponseTaskKind kind, Entity? target, string reason)
     {
+        FinishAttempt(npc, target, kind, reason);
         if (target != null && Decisions.TryGetValue(target, out var job) && job.Kind == kind && job.Worker == npc)
         {
             Decisions.Remove(target);
@@ -144,7 +157,9 @@ internal sealed class DebugTelemetry
     internal void Resource(object owner, Entity item, bool reserve)
     {
         var npc = owner is EngineerCleanup cleanup ? cleanup.Responder : (owner as AIObjective)?.character;
-        Log(npc, item, $"{(reserve ? "Reserve" : "Release")} {Name(item)}");
+        if (!Diagnostics.Detailed) { return; }
+        ResourceChange(npc, item, reserve);
+        Log(npc, item, $"{(reserve ? "Reserve" : "Release")} #{item.ID}");
     }
 
     internal static string Name(Entity? entity) => entity switch
@@ -159,11 +174,13 @@ internal sealed class DebugTelemetry
     internal void Learn(Character npc, ThreatKey key, string method)
     {
         if (Learned.TryGetValue((npc, key), out var last) && last.At == Now && last.Method is "Geiger" or "sighting") { return; }
+        if (Diagnostics.Detailed) { Record("knowledge.learn", npc, key.Entity, new { method, threatId = ThreatId(key) }, true); }
         Learned[(npc, key)] = (method, Now);
     }
 
     internal void Observe(ThreatEvent occurrence)
     {
+        ObserveThreat(occurrence);
         switch (occurrence)
         {
             case ThreatReported report:
@@ -202,4 +219,3 @@ internal sealed class DebugTelemetry
         }
     }
 }
-#endif

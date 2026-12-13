@@ -55,3 +55,7 @@ If you're working with an AI coding agent, start with [AGENTS.md](AGENTS.md). It
 ## License
 
 This addon is [MIT-licensed](LICENSE). Use it, modify it, and share it with the license notice intact.
+
+## Reporting NPC problems
+
+Release builds record a basic round history. To help diagnose a problem, enter `erai_debug level diagnostic` in F3 before reproducing it, then `erai_debug save`. Check `erai_debug stats` and `erai_debug path` before sharing the ZIP. In multiplayer the server operator retrieves the file. Use `erai_debug off` to stop recording across restarts. See [diagnostics and privacy](docs/DEBUG.md#round-reports).

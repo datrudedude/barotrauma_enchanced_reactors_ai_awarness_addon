@@ -39,3 +39,7 @@ The workflow attaches `EnhancedReactorAIMod-<version>-Windows-Linux.zip` under *
 The workflow converts the GitHub release body to plain text for the Workshop change note. It keeps heading text, paragraphs, nested lists and code, removes Markdown styling, and writes links as `label (URL)`. If no text remains, it uses `Version <number>`. The GitHub release keeps its original Markdown.
 
 Before calling SteamCMD, the workflow checks the downloaded artifact against its recorded digest and rechecks the release tag, `main` tip, and live Workshop revision. After submission it checks the live version and file hashes. If Steam confirmation times out, check the [addon's Workshop page](https://steamcommunity.com/sharedfiles/filedetails/?id=3850605209) before retrying. A run whose release version is already live will be rejected, including after an earlier run lost confirmation.
+
+## Diagnostic files
+
+Build distribution packages from the repository. A running single-player installation can contain reports under `Logs`. Exclude temporary recordings, reports and local settings from release and Workshop staging. Release includes the recorder at Basic level and excludes the visual overlay.

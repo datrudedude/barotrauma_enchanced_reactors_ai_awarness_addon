@@ -9,16 +9,34 @@ After implementing a feature or fixing a bug, close Barotrauma and build and ins
 
 For the in-game commands and scenarios, see the [manual test guide](TEST.md#manual-tests-in-barotrauma).
 
+## Round reports
+
+The single-player client and dedicated server record independently. Multiplayer clients do not record server decisions. Use F3 locally, the server console or a server owner/admin account with console access and ManagePermissions. Server command permissions still apply. Remote commands return status only. Ask the operator for the archive.
+
+| Command | Effect |
+| --- | --- |
+| `erai_debug stats` | Check level, queue losses, rotation, IO errors and save status. |
+| `erai_debug off` | Stop collection and hide the overlay. The disabled marker persists in local application data under EnhancedReactorAI and the runtime role. |
+| `erai_debug on` | Remove the marker and restore Basic in Release or Diagnostic in Debug. |
+| `erai_debug level basic` | Record threats, assignments, stages, handoffs, treatment and outcomes. |
+| `erai_debug level detailed` | Add worker comparisons, risk, routes, detector matches, reservations and interactions. |
+| `erai_debug level diagnostic` | Also sample participants at up to 10 Hz and capture automatic snapshots. |
+| `erai_debug snapshot` | Capture current state and queue a save at any enabled level. |
+| `erai_debug save` | Queue the full round report, including hidden events. |
+| `erai_debug path` | Locate the archive on this machine. |
+
+Level changes last for the session. Use `on` first if collection is disabled. Campaign saves, round end and manual saves update one ZIP per round. The writer keeps temporary files between exports. Wait for **saved** in stats before copying the file or exiting the process. A failed export leaves the previous ZIP intact. If the primary directory cannot be opened, check the local application data fallback.
+
+Single-player files live in `<mod>/Logs`. Server files live in `EnhancedReactorAI/Logs` under the server working directory. The fallback is `EnhancedReactorAI/<role>/Logs` under local application data. Startup cleanup removes owned files older than 72 hours. Save a separate copy of any report you need to keep. A game that distributes the entire mod directory can include local reports.
+
 ## Visual AI diagnostics
 
-In any single-player round with a Debug build, open F3 and enter `erai_debug`. Close the console to inspect the world. The command works independently of `erai_test`. Turn it on before reproducing a failure to capture the original decision.
+In any single-player round with a Debug build, open F3 and enter `erai_debug`. Close the console to inspect the world. The command works independently of `erai_test`. The recorder runs independently of the overlay.
 
 | Command | Result |
 | --- | --- |
-| `erai_debug` | Toggle diagnostics. Each fresh start opens the compact view with history collapsed. |
+| `erai_debug` | Toggle the overlay. Each fresh start opens the compact view with history collapsed. |
 | `erai_debug full` | Switch between compact and detailed labels and task lists. History visibility stays independent. |
-| `erai_debug on` or `erai_debug off` | Start or stop recording and drawing. The last recording stays available for export until the next start or plugin unload. |
-| `erai_debug save` | Save the complete recording as a new UTF-8 text file. F3 shows the event count and full path. |
 | `erai_debug npc` or `erai_debug paths` | Toggle NPC cards or routes. |
 | `erai_debug threats` | Toggle source markers, ranges and remembered locations. |
 | `erai_debug tasks` or `erai_debug history` | Toggle the assignment list or recent decisions. |
@@ -48,15 +66,15 @@ The circle shows the source range. Actual detection also depends on the sensing 
 
 The task panel lists active assignments and recent requests still waiting for a worker or resources. Pin a worker or source for the last candidate comparison. Cleanup and treatment try lower ranks first, breaking ties by entity ID. A ranked candidate whose route was never tested is marked `ranked, not tried`. Route cost and exposure are separate checks. An otherwise cheap plan can exceed the exposure limit.
 
-The panel keeps up to 200 entries, groups repeated refusals and filters by the pinned worker or source. Enabling diagnostics mid-task shows current state immediately. Earlier decisions and observation times may be unavailable. Resetting a test scene clears the panel and keeps diagnostics enabled. Ending the round disables diagnostics.
+The panel keeps up to 200 entries, groups repeated refusals and filters by the pinned worker or source. Enabling diagnostics mid-task shows current state immediately. Earlier decisions and observation times may be unavailable. Resetting a test scene clears the panel and keeps diagnostics enabled. Ending the round closes the overlay.
 
 ### Save a recording for analysis
 
-Enable diagnostics before reproducing the issue. Run `erai_debug save` in F3 or **Alt + left click [Save]** in the panel footer. Open F3 for the exact file path. Files go into `EnhancedReactorAI` under your Documents folder, or under your home folder if Documents is unavailable.
+Switch to Diagnostic before reproducing a failure. Use **Alt + left click [Save]** or the console save command. Include the approximate time, expected action and observed behavior with the ZIP. Review it before sharing. Character records use Player #ID for players, retain NPC names, roles and game IDs, and omit account, network and machine identifiers. The report includes the level seed and enabled content package names.
 
-Each export includes all history events since recording started, oldest first, including repeats, hidden rows, other NPCs and scene reset markers. The columns show unpaused game seconds, actor, source or target, and event text. The header identifies the game and addon versions. Exports can include in-game names. Review the file before sharing it with a short description of what went wrong and when.
+Start with `summary.txt` for frequent retries and end reasons. Check `session.json` for the build and mods. Search `events.txt` by NPC or target, then join `events.jsonl` by round, event, task, attempt, threat and plan IDs. Follow the previous threat ID when a provisional signal is identified. A repeat row counts consecutive identical observations. Missing values may mean that a check never ran. Calculated risk and spray projections describe predictions. A returned use call or a decrease in tank charge alone cannot confirm a hit.
 
-Saving leaves recording active. You can also save after `erai_debug off` or after the round ends. Save before starting another recording or closing the game. Saved copies remain on disk.
+The `snapshots` folder contains state JSON and, in Diagnostic, timeline JSONL. Repeated attempts, stalls, a failed transfer, spending charge without improvement and a missing assignment can trigger captures. The timeline retains up to ten preceding seconds and adds up to three seconds afterward while recording continues. Save again after that interval to include the tail.
 
 ## Manual scenarios
 
