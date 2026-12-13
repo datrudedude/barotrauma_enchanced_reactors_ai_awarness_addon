@@ -49,6 +49,7 @@ NPCs can spot an exposed rod on the floor, in someone's hands or tongs, or in an
 - Friendly NPCs try to leave compartments with known radiation. Avoidance has low priority so NPCs can still follow orders and handle urgent work.
 - Mission passengers can report and avoid radiation, receive treatment, and take cleanup or spray assignments. Their role makes a given hazard count more heavily when the addon compares workers. Preferred firefighting retains separate crew rules.
 - Cleaning up a rod on the floor has high priority and can interrupt routine work. An accessible reactor with a free slot and adequate shielding is one option for a rod with usable fuel. Spent rods already inside stay in place.
+- NPCs leave a loose rod alone while any living, conscious player is in its compartment. Entering or waking up there cancels cleanup before pickup. Once an NPC has the rod, the NPC can finish delivery even if a player enters. Warnings and evacuation continue throughout.
 - Idle NPCs generally avoid choosing the reactor room as a place to wander or wait. They can still pass through, enter on assignment, or remain there when a scenario requires it. This keeps the room clearer for reactor maintenance.
 
 ## Cleanup and firefighting

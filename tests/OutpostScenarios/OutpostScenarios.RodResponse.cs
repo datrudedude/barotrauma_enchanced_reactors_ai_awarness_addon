@@ -111,7 +111,8 @@ internal sealed partial class OutpostScenarios
         Hull compartment = onOutpost ? room : GetSubmarineRoom();
         var worker = SpawnCharacter("engineer", -30, compartment: compartment);
         var backup = SpawnCharacter("assistant", 75, compartment: compartment);
-        var captain = SpawnCharacter("captain", -90, player: true, compartment: compartment);
+        var captain = SpawnCharacter("captain", onOutpost ? -90 : 0, player: true,
+            compartment: onOutpost ? compartment : NearbyRoom(compartment));
         worker.GodMode = backup.GodMode = true;
         SuspendNativeEvacuation(worker);
         SuspendNativeEvacuation(backup);
@@ -218,6 +219,71 @@ internal sealed partial class OutpostScenarios
     private static bool HasPreferredFirefighterObjective(Character npc) => npc.AIController is HumanAIController ai &&
         ai.ObjectiveManager.Objectives.Any(goal => !goal.Abandon && !goal.IsCompleted &&
             goal.Identifier == "enhancedreactorai.preferredfirefighter".ToIdentifier());
+
+    private static Hull NearbyRoom(Hull source) =>
+        source.GetConnectedHulls(includingThis: false, ignoreClosedGaps: true)
+            .First(other => other.Submarine == source.Submarine && other.WaterPercentage < 5);
+
+    private void PlayerConsciousnessDuringCleanup()
+    {
+        Hull compartment = GetSubmarineRoom();
+        var worker = SpawnCharacter("engineer", -95, compartment: compartment);
+        worker.GodMode = true;
+        SuspendNativeEvacuation(worker);
+        var player = SpawnCharacter("captain", 0, player: true, compartment: compartment);
+        var second = SpawnCharacter("assistant", 35, player: true, compartment: compartment);
+        SpawnItem(CrateId, 75, compartment);
+        var rod = SpawnItem(SpentRodId, 90, compartment);
+        RunPluginUpdate();
+        Check(Knows(worker, rod) && rod.DontCleanUp && CleanupObjective(worker) == null,
+            "Player presence did not block cleanup while retaining the rod alert.");
+        second.Kill(CauseOfDeathType.Drowning, null, log: false);
+        RunPluginUpdate();
+        Check(CleanupObjective(worker) == null, "Cleanup started with one conscious player remaining.");
+        player.Oxygen = -30;
+        Until(() => player.IsUnconscious && !player.IsDead, 1, "The player did not lose consciousness.");
+        RunPluginUpdate();
+        Check(second.IsDead && CleanupObjective(worker) != null && rod.ParentInventory == null,
+            "An unconscious player or a corpse prevented assignment.");
+        player.Oxygen = 100;
+        Until(() => !player.IsUnconscious && !player.IsDead, 1, "The player did not wake up.");
+        RunPluginUpdate();
+        Check(CleanupObjective(worker) == null && rod.ParentInventory == null && Knows(worker, rod),
+            "Waking up did not cancel pickup while preserving the alert.");
+    }
+
+    private void PlayerEntersDuringCleanup()
+    {
+        Hull compartment = GetSubmarineRoom();
+        Hull nearby = NearbyRoom(compartment);
+        var player = SpawnCharacter("captain", 0, player: true, compartment: nearby);
+        var worker = SpawnCharacter("engineer", -30, compartment: compartment);
+        worker.GodMode = true;
+        SuspendNativeEvacuation(worker);
+        var tongs = SpawnItem(TongsId, -30, compartment);
+        Check(worker.Inventory.TryPutItem(tongs, worker, Hands), "Could not equip tongs.");
+        var crate = SpawnItem(CrateId, 100, compartment);
+        var rod = SpawnItem(SpentRodId, -45, compartment);
+        RunPluginUpdate();
+        Check(CleanupObjective(worker) != null && rod.ParentInventory == null,
+            "A player in another compartment blocked assignment.");
+        MovePlayer(compartment);
+        Check(CleanupObjective(worker) == null && rod.ParentInventory == null,
+            "The worker kept the assignment or picked up the rod after player entry.");
+        MovePlayer(nearby);
+        Check(CleanupObjective(worker) != null, "Cleanup did not resume immediately after the player left.");
+        Until(() => rod.ParentInventory?.Owner == tongs, 12, "The responder did not collect the rod.");
+        MovePlayer(compartment);
+        Until(() => rod.ParentInventory?.Owner == crate && crate.HasTag(Shielding), 15,
+            "Player entry interrupted delivery of a carried rod.");
+
+        void MovePlayer(Hull target)
+        {
+            player.TeleportTo(RoomCenter(target));
+            Until(() => player.CurrentHull == target, 1, "The player did not reach the target compartment.");
+            RunPluginUpdate();
+        }
+    }
 
     private void ResetRodResponse()
     {
@@ -492,9 +558,13 @@ internal sealed partial class OutpostScenarios
         {
             OverridePriority = AIObjectiveManager.HighestOrderPriority
         });
-        var player = SpawnCharacter("captain", 20, player: true, compartment: compartment);
-        var first = SpawnItem(CrateId, 20, compartment);
-        var second = SpawnItem(CrateId, 90, compartment);
+        Hull storage = compartment.GetConnectedHulls(includingThis: false, ignoreClosedGaps: true)
+            .Where(h => h.Submarine == compartment.Submarine && h.WaterPercentage < 5 && h.WorldRect.Width >= 160)
+            .OrderBy(h => Vector2.DistanceSquared(RoomCenter(h), RoomCenter(compartment))).First();
+        float near = RoomCenter(compartment).X < RoomCenter(storage).X ? -55 : 55;
+        var player = SpawnCharacter("captain", near, player: true, compartment: storage);
+        var first = SpawnItem(CrateId, near, storage);
+        var second = SpawnItem(CrateId, -near, storage);
         var rod = SpawnItem(SpentRodId, 10, compartment);
         var cleanup = Field(ModUpdate.Target, "cleanup")!;
         var jobs = (IDictionary)Field(cleanup, "jobs")!;
