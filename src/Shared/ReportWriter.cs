@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -19,6 +18,8 @@ internal sealed class ReportWriter(string primary, string fallback, string round
     private readonly object gate = new();
     private (string Session, string Summary)? pending;
     private Task? worker;
+    private FileStream? lease;
+    private Task? closing;
     private int queuedBytes, segment, failures;
     private volatile bool suspended;
     private long writtenBytes;
@@ -26,39 +27,31 @@ internal sealed class ReportWriter(string primary, string fallback, string round
     private long rotated, dropped;
     private volatile string? directory;
     private volatile string status = "recording";
-    private string Folder => Path.Combine(directory!, name + ".tmp");
+    private string Folder => name + ".tmp";
     internal string Location => Path.Combine(directory ?? primary, name + ".zip");
     internal bool Failed => failures != 0;
     internal string Status => $"{status}, dropped={Interlocked.Read(ref dropped)}, rotatedSegments={Interlocked.Read(ref rotated)}, IOErrors={failures}, bytes={Interlocked.Read(ref writtenBytes)}, exportMs={Interlocked.Read(ref exportMilliseconds)}";
 
-    internal static void Cleanup(string path)
+    internal static void Cleanup(string path) => ReportFiles.Cleanup(path);
+
+    // Keep the lease between batches, including idle time and the final export.
+    internal void Finish()
     {
-        try
+        lock (gate)
         {
-            var cutoff = DateTime.UtcNow.AddDays(-3);
-            foreach (var entry in new DirectoryInfo(path).EnumerateFileSystemInfos("ERAI-*"))
+            closing ??= (worker ?? Task.CompletedTask).ContinueWith(_ =>
             {
-                if (!Regex.IsMatch(entry.Name, @"^ERAI-[0-9a-f]{32}\.(zip|tmp|partial)$") ||
-                    entry.LinkTarget != null || entry.LastWriteTimeUtc >= cutoff) { continue; }
-                if (entry is DirectoryInfo dir && entry.Extension == ".tmp")
-                {
-                    var files = dir.GetFileSystemInfos();
-                    if (files.Any(f => f is not FileInfo || f.LinkTarget != null || f.LastWriteTimeUtc >= cutoff ||
-                        !Regex.IsMatch(f.Name, @"^(events-\d+|snapshot_\d+(_timeline)?)\.jsonl?$"))) { continue; }
-                    foreach (var file in files) { file.Delete(); }
-                    dir.Delete();
-                }
-                else if (entry is FileInfo && entry.Extension != ".tmp") { entry.Delete(); }
-            }
+                try { lease?.Dispose(); }
+                catch (Exception) { Interlocked.Increment(ref failures); }
+            }, TaskScheduler.Default);
         }
-        catch (Exception) { /* Retention is best effort, including on read-only installs. */ }
     }
 
     internal void Append(string json, string file = "")
     {
         lock (gate)
         {
-            if (suspended || queue.Count >= 8192 || queuedBytes + json.Length * 2 > 16 * MiB)
+            if (closing != null || suspended || queue.Count >= 8192 || queuedBytes + json.Length * 2 > 16 * MiB)
             {
                 Interlocked.Increment(ref dropped);
                 return;
@@ -73,6 +66,7 @@ internal sealed class ReportWriter(string primary, string fallback, string round
     {
         lock (gate)
         {
+            if (closing != null) { return; }
             suspended = false;
             pending = (session, summary);
             status = "save queued";
@@ -80,7 +74,7 @@ internal sealed class ReportWriter(string primary, string fallback, string round
         }
     }
 
-    internal bool Drain() => worker?.Wait(TimeSpan.FromSeconds(30)) ?? true;
+    internal bool Drain() => (closing ?? worker)?.Wait(TimeSpan.FromSeconds(30)) ?? true;
 
     private void Open()
     {
@@ -88,9 +82,13 @@ internal sealed class ReportWriter(string primary, string fallback, string round
         {
             try
             {
-                var path = Directory.CreateDirectory(Path.Combine(root, name + ".tmp"));
-                using var probe = File.Create(Path.Combine(path.FullName, "events-0.jsonl"));
-                directory = root;
+                string full = ReportFiles.Root(root);
+                string path = ReportFiles.ReportPath(full, Folder);
+                if (Directory.Exists(path)) { continue; }
+                Directory.CreateDirectory(path);
+                lease = File.Open(Path.Combine(ReportFiles.ReportPath(full, Folder), ReportFiles.Lease),
+                    FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+                directory = full;
                 return;
             }
             catch (Exception) { }
@@ -143,32 +141,31 @@ internal sealed class ReportWriter(string primary, string fallback, string round
                     string file = group.Key;
                     if (file == "")
                     {
-                        if (segments.Count == 0 || new FileInfo(segments.Last()).Length >= 32 * MiB)
+                        if (segments.Count == 0 || new FileInfo(ReportFiles.DataPath(directory!, Folder, segments.Last())).Length >= 32 * MiB)
                         {
-                            segments.Enqueue(Path.Combine(Folder, $"events-{segment++}.jsonl"));
+                            segments.Enqueue($"events-{segment++}.jsonl");
                         }
                         file = segments.Last();
                     }
-                    else { file = Path.Combine(Folder, file); }
-                    File.AppendAllLines(file, group.Select(row => row.Line));
+                    File.AppendAllLines(ReportFiles.DataPath(directory!, Folder, file), group.Select(row => row.Line));
                 }
                 written = true;
-                var files = new DirectoryInfo(Folder).GetFiles().OrderBy(f => f.LastWriteTimeUtc).ToArray();
+                var files = ReportFiles.RoundFiles(directory!, Folder);
                 long bytes = files.Sum(f => f.Length);
                 foreach (var file in files)
                 {
                     if (bytes <= 256 * MiB) { break; }
-                    if (segments.Contains(file.FullName) && file.FullName != segments.Peek()) { continue; }
+                    if (segments.Contains(file.Name) && file.Name != segments.Peek()) { continue; }
+                    if (!ReportFiles.TryRotate(directory!, Folder, file.Name)) { continue; }
                     bytes -= file.Length;
-                    file.Delete();
-                    if (segments.TryPeek(out string? head) && head == file.FullName) { segments.Dequeue(); }
+                    if (segments.TryPeek(out string? head) && head == file.Name) { segments.Dequeue(); }
                     Interlocked.Increment(ref rotated);
                 }
                 Interlocked.Exchange(ref writtenBytes, bytes);
                 if (save is { } report)
                 {
                     long start = System.Diagnostics.Stopwatch.GetTimestamp();
-                    Export(report.Session, report.Summary);
+                    Export(report.Session, report.Summary, files);
                     Interlocked.Exchange(ref exportMilliseconds, (long)System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds);
                 }
                 consecutive = 0;
@@ -195,9 +192,9 @@ internal sealed class ReportWriter(string primary, string fallback, string round
         }
     }
 
-    private void Export(string session, string summary)
+    private void Export(string session, string summary, FileInfo[] files)
     {
-        string temp = Path.Combine(directory!, name + ".partial");
+        string temp = ReportFiles.ReportPath(directory!, name + ".partial");
         using (var stream = File.Create(temp))
         using (var zip = new ZipArchive(stream, ZipArchiveMode.Create))
         {
@@ -208,15 +205,15 @@ internal sealed class ReportWriter(string primary, string fallback, string round
             }
             Write("session.json", session);
             Write("summary.txt", summary + Environment.NewLine + $"Dropped records {dropped}, rotated files {rotated}, IO failures {failures}");
-            foreach (var file in Directory.EnumerateFiles(Folder, "snapshot_*"))
+            foreach (var file in files.Where(f => f.Name.StartsWith("snapshot_", StringComparison.Ordinal) && File.Exists(f.FullName)))
             {
-                zip.CreateEntryFromFile(file, "snapshots/" + Path.GetFileName(file));
+                zip.CreateEntryFromFile(ReportFiles.DataPath(directory!, Folder, file.Name), "snapshots/" + file.Name);
             }
             foreach (bool readable in new[] { false, true })
             {
                 using var writer = new StreamWriter(zip.CreateEntry(readable ? "events.txt" : "events.jsonl", CompressionLevel.Fastest).Open());
                 foreach (string path in segments)
-                foreach (string line in File.ReadLines(path))
+                foreach (string line in File.ReadLines(ReportFiles.DataPath(directory!, Folder, path)))
                 {
                     if (!readable) { writer.WriteLine(line); continue; }
                     using var doc = System.Text.Json.JsonDocument.Parse(line);
@@ -231,7 +228,7 @@ internal sealed class ReportWriter(string primary, string fallback, string round
                 }
             }
         }
-        File.Move(temp, Location, true);
+        File.Move(ReportFiles.ReportPath(directory!, name + ".partial"), ReportFiles.ReportPath(directory!, name + ".zip"), true);
         status = "saved";
     }
 }

@@ -92,6 +92,7 @@ internal static class Diagnostics
         root = Path.Combine(PluginServiceProvider.GetService<IContentPackageRetrievalService>().ContentPackage.Dir, "Logs");
 #endif
         Level = File.Exists(marker) ? LogLevel.Off : Default;
+        root = Path.GetFullPath(root);
         string primary = root, secondary = fallback;
         _ = Task.Run(() => { ReportWriter.Cleanup(primary); ReportWriter.Cleanup(secondary); });
         service.RegisterCommand("erai_debug", Help, CommandFlags.None, Command,
@@ -192,9 +193,11 @@ internal static class Diagnostics
     internal static void End()
     {
         var previous = DebugTelemetry.Current;
-        if (round != null) { last = round.Writer; }
+        var writer = round?.Writer;
+        if (writer != null) { last = writer; }
         DebugTelemetry.Current = round = null;
         Guard(() => previous?.Save());
+        Guard(() => writer?.Finish());
     }
 
     internal static void Dispose()

@@ -31,7 +31,7 @@ Each scenario resets reputation before it starts. Cleanup removes temporary char
 
 ## Report checks
 
-Run `dotnet run --project tests/ReportWriter` on Windows or Linux. It uses a temporary directory and tests fallback, unavailable storage, preserving a previous ZIP when replacement fails, recovery, bounded queue memory and three-day retention.
+Run `dotnet run --project tests/ReportWriter` on Windows or Linux. It uses a temporary directory and tests fallback, unavailable storage, preserving a previous ZIP when replacement fails, recovery, bounded queue memory and three-day ZIP retention. It also checks immediate removal of stale round data and partial exports, protection of idle writers and locked files, and containment during cleanup and rotation. Directory redirection tests use junctions on Windows and symbolic links on Linux. Windows may skip the separate file symlink test if the account lacks symlink privileges.
 
 Run the existing server suite separately with `ERAI_DIAGNOSTICS` set to `Off`, `Basic`, `Detailed` and `Diagnostic`. For example, use `$env:ERAI_DIAGNOSTICS='Diagnostic'` in PowerShell or `export ERAI_DIAGNOSTICS=Diagnostic` in Bash. The runner selects the level in memory, checks for an absent recorder in Off, and otherwise ends the recording, waits for the writer and validates the ZIP, round ID, event order and text/JSONL correspondence. The variable is read only by the scenario runner. Clear it after testing. Keep all original gameplay checks and timeouts intact. Repeat the benchmark at each level on the same machine.
 
