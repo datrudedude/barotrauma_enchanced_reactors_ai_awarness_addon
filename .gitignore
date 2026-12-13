@@ -12,3 +12,5 @@ ssfn*
 **/bin/
 **/obj/
 /.vs/
+/mod/Logs/
+/EnhancedReactorAI/Logs/

@@ -72,9 +72,7 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
                 failedTravel || GeigerCounter.FreeSlot(npc.Inventory, pickup.Item.Prefab) < 0)
             {
                 if (failedTravel) { retryPickupAt[npc] = now + SearchTimeout; }
-#if CLIENT && DEBUG
                 tasks.Reason(npc, failedTravel ? "travel failed, retry cooldown" : "worker or counter unavailable");
-#endif
                 StopPickup(npc);
                 continue;
             }
@@ -85,9 +83,7 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
             {
                 retryPickupAt[npc] = now + SearchTimeout;
             }
-#if CLIENT && DEBUG
             tasks.Reason(npc, pickup.Item.GetRootInventoryOwner() == npc ? "counter collected" : "inventory full");
-#endif
             StopPickup(npc);
         }
 
@@ -129,9 +125,7 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
                 tasks.Release(pickup);
                 continue;
             }
-#if CLIENT && DEBUG
             tasks.Describe(npc, target, "Collect charged counter");
-#endif
             pickups.Add(npc, pickup);
             manager.AddObjective(goal);
             manager.SortObjectives();

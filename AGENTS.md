@@ -14,3 +14,5 @@ English is the primary language for project documentation. Keep the Windows and 
 Keep the relevant document current when behavior or tests change. Check documentation against the code and scenarios. Keep local paths and secrets out of Git, and verify behavior changes with the server scenarios. Update this file only when general rules or the documentation structure change.
 
 When a required scenario fails before a merge into `main`, preserve its setup and pass criteria while investigating. If it exposes a defect in the change being merged, fix that change and rerun the original scenario. If you confirm a defect in the test itself, document the evidence and obtain separate approval for the scenario change before merging.
+
+When adding a feature or changing AI behavior, extend diagnostics wherever the new decisions, outcomes or failure modes would otherwise be invisible. Update the debug guide and verify the report against a server scenario. Keep observation read-only and isolate failures in capture, rendering and storage from gameplay and campaign saves.

@@ -47,7 +47,8 @@ foreach ($build in $builds.GetEnumerator()) {
 $stagingDir = Join-Path $artifactDir ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
 try {
-    Copy-Item -Path (Join-Path $repoRoot 'mod/*') -Destination $stagingDir -Recurse
+    Get-ChildItem -LiteralPath (Join-Path $repoRoot 'mod') | Where-Object Name -ne 'Logs' |
+        Copy-Item -Destination $stagingDir -Recurse
     $pluginInfoPath = Join-Path $stagingDir 'PluginInfo.xml'
     $pluginInfo = [xml](Get-Content -LiteralPath $pluginInfoPath -Raw -Encoding UTF8)
     foreach ($entry in $pluginInfo.SelectNodes('/PluginInfo/MainAssemblyInfo')) {

@@ -29,6 +29,14 @@ Set `ENHANCED_REACTOR_RADIATION_BENCHMARK=1` and run the same script to time the
 
 Each scenario resets reputation before it starts. Cleanup removes temporary characters, items, and fires and gives the game time to update. All scenarios in a run share one round. The fixed seed establishes the starting level, and individual scenarios control additional conditions. For example, priority tests use active spent rods and disable some incidental damage so exposure or fire does not interrupt the behavior under test.
 
+## Report checks
+
+Run `dotnet run --project tests/ReportWriter` on Windows or Linux. It uses a temporary directory and tests fallback, unavailable storage, preserving a previous ZIP when replacement fails, recovery, bounded queue memory and three-day retention.
+
+Run the existing server suite separately with `ERAI_DIAGNOSTICS` set to `Off`, `Basic`, `Detailed` and `Diagnostic`. For example, use `$env:ERAI_DIAGNOSTICS='Diagnostic'` in PowerShell or `export ERAI_DIAGNOSTICS=Diagnostic` in Bash. The runner selects the level in memory, checks for an absent recorder in Off, and otherwise ends the recording, waits for the writer and validates the ZIP, round ID, event order and text/JSONL correspondence. The variable is read only by the scenario runner. Clear it after testing. Keep all original gameplay checks and timeouts intact. Repeat the benchmark at each level on the same machine.
+
+When changing AI behavior, check its report as well as its gameplay outcome. Verify that treatment eligibility and failed attempts can be located by target, that projected contact, use and charge are distinct, that a worker handoff retains the task ID and that a new route has a previous plan ID. Inspect a stalled movement timeline, a bulkhead reading and the replacement of a provisional signal. Check that known player names never appear in any ZIP entry.
+
 ## Manual tests in Barotrauma
 
 Install a [local Debug build](DEBUG.md), then enable Enhanced Reactors and the local addon. Open the console with **F3** in the main menu. These commands are available in the Debug client for single-player sessions.
@@ -41,8 +49,8 @@ The server suite exercises simulation behavior. Verify the [overlay](DEBUG.md#vi
 2. Load the submarine sandbox and enable the overlay before starting `rod-floor`. Compare the physical marker with the known-by list. Stay in the room, leave, then return before pickup. Check the waiting reason, worker and rejection details, path and cancellation. Repeat with a **Wait** order after pickup and check resource release.
 3. Block the selected destination during delivery. Check the revised stops, cost, exposure and history. Compare solid native waypoints with the approved dashed route. Check vanilla reactor operation in the selected engineer's objective chain.
 4. Use the Geiger character scene and add another source. Compare the witnesses, patient, supply reservations and treatment steps. Move a source out of view and compare its actual location with the selected worker's memory. Clear a source and verify that unrelated knowledge remains.
-5. Reset the scene and check that the previous pin and history disappear. End the round and verify that diagnostics are off. Verify that the command is unavailable in Release and refuses multiplayer use in Debug.
-6. Record more than 200 events with history collapsed. Pin one worker and run `erai_debug save`. Check the F3 path and verify chronological events for multiple workers, repeated refusals and readable non-ASCII names. Reset the scene, generate more events and Alt-click **[Save]**. Verify that the new file retains the first recording, a reset marker and the new events. Check that the first file is unchanged. After `erai_debug off`, save again before starting a fresh recording. Confirm that the fresh recording excludes the previous events.
+5. Reset the scene and check that the previous pin and panel history disappear. End the round and verify that the overlay closes. Check that Release has the recorder commands and no overlay. Verify owner and administrator commands on a server, denial for a regular client and absence of server paths in remote replies.
+6. Record more than 200 events with history collapsed. Pin one worker and run `erai_debug save`. Check the F3 path, verify multiple workers and confirm that a scene reset and a second save update the same ZIP while retaining earlier events. Test both campaign saves and round end. Verify that a new round has a different archive. Run `erai_debug off`, restart the game, check that no new history appears and use `erai_debug on` to restore the build default.
 
 ### Scene commands
 

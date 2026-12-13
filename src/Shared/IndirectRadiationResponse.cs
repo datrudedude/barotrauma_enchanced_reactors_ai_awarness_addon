@@ -32,11 +32,9 @@ internal sealed class IndirectRadiationResponse
     private float untilUpdate;
     private double nextSourceScan;
 
-#if CLIENT && DEBUG
     internal IEnumerable<RadiationThreat> DebugThreats =>
         threats.Values.Where(t => !t.Cleared).Select(t => t.Current);
 
-#endif
     internal int Samples { get; private set; }
     internal int SourceScans { get; private set; }
     internal int RefugeSearches { get; private set; }
@@ -152,6 +150,11 @@ internal sealed class IndirectRadiationResponse
         foreach (var rod in inventory.AllItems.Where(ExposedRod.IsExposed))
         {
             inspected.Add((observer, rod, inventory));
+            if (Diagnostics.Detailed)
+            {
+                try { DebugTelemetry.Current?.Record("knowledge.inspect", observer, rod, new { container = container.ID }); }
+                catch (System.Exception error) { Diagnostics.Fault(error); }
+            }
         }
     }
 
@@ -412,9 +415,23 @@ internal sealed class IndirectRadiationResponse
             }
             var (room, position) = RadiationSources.Locate(entity);
             // ER already produced a pulse. A bulkhead can block sight without blocking the reading.
-            return room != null && Scope(room) == scope &&
-                Vector2.DistanceSquared(position, carrier.WorldPosition) <= range * range
-                ? ThreatPlace.At(room, position) : null;
+            bool matchedSource = room != null && Scope(room) == scope &&
+                Vector2.DistanceSquared(position, carrier.WorldPosition) <= range * range;
+            if (Diagnostics.Detailed)
+            {
+                try
+                {
+                    DebugTelemetry.Current?.Record("geiger.match", carrier, entity, new
+                    {
+                        counter = counter.ID, level = level.ToString(), matchedSource, range,
+                        distance = Vector2.Distance(position, carrier.WorldPosition),
+                        sourceRoom = room?.ID, counterRoom = carrier.CurrentHull?.ID,
+                        witnesses = witnesses.Select(w => w.ID).ToArray()
+                    }, true, "Calculated");
+                }
+                catch (System.Exception error) { Diagnostics.Fault(error); }
+            }
+            return matchedSource ? ThreatPlace.At(room!, position) : null;
         }
 
         void ObserveUnknown(ThreatKey key, ThreatPlace location, float range)
@@ -485,9 +502,14 @@ internal sealed class IndirectRadiationResponse
         foreach (var witness in witnesses)
         {
             Learn(witness, scope, threat);
-#if CLIENT && DEBUG
-            DebugTelemetry.Current?.Learn(witness, threat.Key, sighting.HasValue ? "sighting" : "Geiger");
-#endif
+            if (Diagnostics.Enabled)
+            {
+                try
+                {
+                    DebugTelemetry.Current?.Learn(witness, threat.Key, sighting.HasValue ? "sighting" : "Geiger");
+                }
+                catch (System.Exception error) { Diagnostics.Fault(error); }
+            }
         }
         if (change != null && key.Kind != RadiationThreatKind.ExposedRod) { events.Publish(change); }
 
@@ -601,12 +623,17 @@ internal sealed class IndirectRadiationResponse
             else
             {
                 Learn(npc, report.Scope, threat);
-#if CLIENT && DEBUG
-                if (npc != report.Speaker)
+                if (Diagnostics.Enabled)
                 {
-                    DebugTelemetry.Current?.Learn(npc, threat.Key, $"{(report.Radio ? "radio report" : "report")} from {report.Speaker.Name}");
+                    try
+                    {
+                        if (npc != report.Speaker)
+                        {
+                            DebugTelemetry.Current?.Learn(npc, threat.Key, $"{(report.Radio ? "radio report" : "report")} from #{report.Speaker.ID}");
+                        }
+                    }
+                    catch (System.Exception error) { Diagnostics.Fault(error); }
                 }
-#endif
             }
         }
     }
@@ -664,9 +691,14 @@ internal sealed class IndirectRadiationResponse
                 bool moved = !SameArea(known.Place, current);
                 if (moved) { known.ClearedLocation = false; }
                 known.LastSeen = known.LastSeen with { Place = current };
-#if CLIENT && DEBUG
-                DebugTelemetry.Current?.Learn(npc, known.Threat.Key, "sighting");
-#endif
+                if (Diagnostics.Enabled)
+                {
+                    try
+                    {
+                        DebugTelemetry.Current?.Learn(npc, known.Threat.Key, "sighting");
+                    }
+                    catch (System.Exception error) { Diagnostics.Fault(error); }
+                }
                 if (moved) { events.Publish(new ThreatKnowledgeChanged(npc, new ThreatMoved(known.LastSeen))); }
             }
             if (known.Threat.Key.Entity is Character or Item && !RadiationSources.IsAreaEmitter(known.Threat.Key.Entity))

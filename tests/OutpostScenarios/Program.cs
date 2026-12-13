@@ -83,6 +83,7 @@ internal static class Program
         var reputation = campaign.Map.CurrentLocation.Reputation ??
             throw new InvalidOperationException("The starting outpost has no reputation.");
         var scenarios = new OutpostScenarios(outpost, reputation);
+        using var report = scenarios.StartReport();
         if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_RADIATION_BENCHMARK") == "1")
         {
             scenarios.RunRadiationBenchmark();

@@ -19,18 +19,12 @@ public sealed class Plugin : IBarotraumaPlugin
     private readonly Decontamination decontamination;
 #if CLIENT && DEBUG
     private ManualScenarios? manualScenarios;
-#if CLIENT && DEBUG
     private DebugOverlay? overlay;
-    private readonly ThreatEvents debugEvents;
-#endif
 #endif
 
     public Plugin()
     {
         var events = new ThreatEvents();
-#if CLIENT && DEBUG
-        debugEvents = events;
-#endif
         events.Raised += ThreatReputation.React;
         events.Raised += RodAnnouncements.Speak;
         tasks = new ResponseTasks(events);
@@ -55,9 +49,15 @@ public sealed class Plugin : IBarotraumaPlugin
 
     public void Init()
     {
+        Diagnostics.Guard(() => PluginServiceProvider.GetService<ISimpleHookService>()
+            .RegisterHook<PluginCampaignSaveDelegate>((_, _) => Diagnostics.Save()));
 #if CLIENT && DEBUG
-        PluginServiceProvider.GetService<ISimpleHookService>()
-            .RegisterHook<PluginGameModeDrawDelegate>((_, batch) => overlay?.Draw(batch));
+        Diagnostics.Guard(() => PluginServiceProvider.GetService<ISimpleHookService>()
+            .RegisterHook<PluginGameModeDrawDelegate>((_, batch) =>
+            {
+                try { overlay?.Draw(batch); }
+                catch (System.Exception error) { Diagnostics.Fault(error); }
+            }));
 #endif
 #if CLIENT
         PluginServiceProvider.GetService<ISimpleHookService>()
@@ -66,13 +66,14 @@ public sealed class Plugin : IBarotraumaPlugin
                 if (GameMain.Client != null)
                 {
 #if DEBUG
-                    overlay?.Disable();
+                    Diagnostics.Guard(() => overlay?.Disable());
 #endif
                     return;
                 }
 #if DEBUG
-                try { Update(deltaTime); overlay?.Update(); }
-                catch (System.Exception error) when (manualScenarios != null) { manualScenarios.ReportUpdateFailure(error); }
+                try { Update(deltaTime); }
+                catch (System.Exception error) when (manualScenarios != null) { Diagnostics.Guard(() => manualScenarios.ReportUpdateFailure(error)); }
+                Diagnostics.Guard(() => overlay?.Update());
 #else
                 Update(deltaTime);
 #endif
@@ -85,7 +86,7 @@ public sealed class Plugin : IBarotraumaPlugin
             .RegisterHook<PluginRoundEndedDelegate>(_ =>
             {
 #if CLIENT && DEBUG
-                manualScenarios?.RoundEnded();
+                Diagnostics.Guard(() => manualScenarios?.RoundEnded());
 #endif
                 Reset();
             });
@@ -93,15 +94,22 @@ public sealed class Plugin : IBarotraumaPlugin
 
     public void OnContentLoaded()
     {
+        Diagnostics.Guard(RegisterConsole);
+    }
+
+    private void RegisterConsole()
+    {
 #if SERVER
         const string target = "Dedicated server";
 #else
         const string target = "Client";
 #endif
+        Diagnostics.Guard(() => Diagnostics.Register(tasks));
         var console = PluginServiceProvider.GetService<IDebugConsole>();
         console.NewMessage($"[Enhanced Reactor AI] {target}: content loaded.");
 #if CLIENT && DEBUG
-        overlay ??= new DebugOverlay(console, debugEvents, tasks, radiationResponse, cleanup);
+        overlay ??= new DebugOverlay(console, tasks, radiationResponse, cleanup);
+        Diagnostics.Overlay = overlay;
         manualScenarios ??= new ManualScenarios(console, () => Reset(keepOutpostStock: true));
 #endif
     }
@@ -109,10 +117,12 @@ public sealed class Plugin : IBarotraumaPlugin
     public void Dispose()
     {
         Reset();
+        Diagnostics.Dispose();
 #if CLIENT && DEBUG
-        overlay?.Dispose();
+        Diagnostics.Guard(() => overlay?.Dispose());
+        Diagnostics.Overlay = null;
         overlay = null;
-        manualScenarios?.Dispose();
+        Diagnostics.Guard(() => manualScenarios?.Dispose());
         manualScenarios = null;
 #endif
     }
@@ -120,10 +130,12 @@ public sealed class Plugin : IBarotraumaPlugin
     private void Update(float deltaTime)
     {
 #if CLIENT && DEBUG
-        manualScenarios?.Update();
+        try { manualScenarios?.Update(); }
+        catch (System.Exception error) { Diagnostics.Fault(error); }
 #endif
         if (GameMain.GameSession is { RoundEnding: false } && Level.Loaded != null)
         {
+            Diagnostics.Tick();
             tasks.Update();
             cleanup.Update();
             avoidance.Update();
@@ -151,8 +163,9 @@ public sealed class Plugin : IBarotraumaPlugin
     private void Reset(bool keepOutpostStock = false)
     {
 #if CLIENT && DEBUG
-        if (!keepOutpostStock) { overlay?.Disable(); }
+        if (!keepOutpostStock) { Diagnostics.Guard(() => overlay?.Disable()); }
 #endif
+        if (!keepOutpostStock) { Diagnostics.End(); }
         response.Reset(keepOutpostStock);
         submarineResponse.Reset();
         decontamination.Reset();
@@ -165,7 +178,7 @@ public sealed class Plugin : IBarotraumaPlugin
         tasks.Reset();
         if (!keepOutpostStock) { protection.Reset(); }
 #if CLIENT && DEBUG
-        if (keepOutpostStock) { overlay?.Reset(); }
+        if (keepOutpostStock) { Diagnostics.Guard(() => { DebugTelemetry.Current?.SceneReset(); overlay?.Reset(); }); }
 #endif
     }
 }

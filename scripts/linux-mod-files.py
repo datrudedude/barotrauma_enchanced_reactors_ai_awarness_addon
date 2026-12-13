@@ -20,7 +20,7 @@ def stage_package(destination, configuration, server_only=False, include_windows
     destination.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=destination.parent) as temporary:
         staging = Path(temporary) / PACKAGE_NAME
-        shutil.copytree(ROOT / "mod", staging)
+        shutil.copytree(ROOT / "mod", staging, ignore=shutil.ignore_patterns("Logs"))
         plugin_path = staging / "PluginInfo.xml"
         plugin = ET.parse(plugin_path)
         for entry in plugin.findall("MainAssemblyInfo"):

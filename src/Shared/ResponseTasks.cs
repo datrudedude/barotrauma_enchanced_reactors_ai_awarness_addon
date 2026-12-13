@@ -20,7 +20,6 @@ internal sealed class ResponseTasks
     private readonly HashSet<Character> changed = new();
     private double nextReview;
 
-#if CLIENT && DEBUG
     internal IEnumerable<DebugJob> DebugJobs => active.Select(pair =>
         new DebugJob(pair.Key, pair.Value.Kind, pair.Value.Target, pair.Value.Step,
             reservations.Where(r => ReferenceEquals(r.Value, pair.Value.Owner)).Select(r => r.Key).ToArray(),
@@ -31,16 +30,21 @@ internal sealed class ResponseTasks
         if (!active.TryGetValue(npc, out var job)) { return; }
         job.Target = target;
         job.Step = step;
-        DebugTelemetry.Current?.Assigned(npc, job.Kind, target, step);
+        try { DebugTelemetry.Current?.Assigned(npc, job.Kind, target, step); }
+        catch (Exception error) { Diagnostics.Fault(error); }
     }
 
     internal void Step(Character npc, string step)
     {
         if (!active.TryGetValue(npc, out var job) || job.Step == step) { return; }
         job.Step = step;
-        DebugTelemetry.Current?.Log(npc, job.Target, $"{job.Kind}: {step}");
+        try
+        {
+            DebugTelemetry.Current?.Record("task.stage", npc, job.Target, new { kind = job.Kind.ToString(), step });
+            DebugTelemetry.Current?.Log(npc, job.Target, $"{job.Kind}: {step}");
+        }
+        catch (Exception error) { Diagnostics.Fault(error); }
     }
-#endif
 
     internal ResponseTasks(ThreatEvents events)
     {
@@ -52,7 +56,7 @@ internal sealed class ResponseTasks
                 if (ResponseTrace.Enabled)
                 {
                     var threat = knowledge.Observation.Threat;
-                    ResponseTrace.Write($"npc={knowledge.Npc.ID} {knowledge.Observation.GetType().Name} source={threat.Key.Entity?.ID} level={threat.Level} room={threat.Place?.Room.ID}");
+                    ResponseTrace.Write(() => $"npc={knowledge.Npc.ID} {knowledge.Observation.GetType().Name} source={threat.Key.Entity?.ID} level={threat.Level} room={threat.Place?.Room.ID}");
                 }
             }
         };
@@ -67,12 +71,10 @@ internal sealed class ResponseTasks
     internal bool TryStart(Character npc, ResponseTaskKind kind, object owner, Action stop, Func<bool>? valid = null)
     {
         if (!CanStart(npc, kind)) { return false; }
-#if CLIENT && DEBUG
         if (active.TryGetValue(npc, out var prior)) { prior.Reason = $"superseded by {kind}"; }
-#endif
         Stop(npc);
         active.Add(npc, new(kind, owner, stop, valid));
-        if (ResponseTrace.Enabled) { ResponseTrace.Write($"start npc={npc.ID} task={kind}"); }
+        if (ResponseTrace.Enabled) { ResponseTrace.Write(() => $"start npc={npc.ID} task={kind}"); }
         return true;
     }
 
@@ -80,9 +82,8 @@ internal sealed class ResponseTasks
     {
         if (active.TryGetValue(npc, out var current) && ReferenceEquals(current.Owner, owner))
         {
-#if CLIENT && DEBUG
-            DebugTelemetry.Current?.Ended(npc, current.Kind, current.Target, current.Reason);
-#endif
+            try { DebugTelemetry.Current?.Ended(npc, current.Kind, current.Target, current.Reason); }
+            catch (Exception error) { Diagnostics.Fault(error); }
             active.Remove(npc);
         }
     }
@@ -96,9 +97,15 @@ internal sealed class ResponseTasks
     // A conscious donor keeps control of their inventory. Only the committed job can request a drop.
     internal bool CanPlan(Item item, Character worker)
     {
-        return item.GetRootInventoryOwner() is Character holder && holder != worker &&
-            !holder.IsDead && !holder.IsUnconscious ? CanGive(item, holder, worker) :
-            OutpostEquipment.CanAccess(item, worker, this);
+        var holder = item.GetRootInventoryOwner() as Character;
+        bool requestDrop = holder != null && holder != worker && !holder.IsDead && !holder.IsUnconscious;
+        bool allowed = requestDrop ? CanGive(item, holder!, worker) : OutpostEquipment.CanAccess(item, worker, this);
+        if (Diagnostics.Detailed)
+        {
+            try { DebugTelemetry.Current?.Equipment(worker, item, holder, requestDrop, allowed); }
+            catch (Exception error) { Diagnostics.Fault(error); }
+        }
+        return allowed;
     }
 
     internal bool CanSpareSuit(Character holder) => !HasKnownThreat(holder) &&
@@ -168,11 +175,16 @@ internal sealed class ResponseTasks
                 pickups[item] = new(worker, holder, holder.IsBot && !holder.IsDead);
                 TracePickup(worker, item, holder, "Reserved equipment");
             }
-            if (ResponseTrace.Enabled && resource != null) { ResponseTrace.Write($"reserve {resource.ID} for {owner.GetType().Name}"); }
+            if (ResponseTrace.Enabled && resource != null) { ResponseTrace.Write(() => $"reserve {resource.ID} for {owner.GetType().Name}"); }
             if (resource != null) { reservations[resource] = owner; }
-#if CLIENT && DEBUG
-            if (resource != null) { DebugTelemetry.Current?.Resource(owner, resource, true); }
-#endif
+            if (Diagnostics.Enabled)
+            {
+                try
+                {
+                    if (resource != null) { DebugTelemetry.Current?.Resource(owner, resource, true); }
+                }
+                catch (System.Exception error) { Diagnostics.Fault(error); }
+            }
         }
         // Replans and firefighting may reserve gear after the job has started.
         if (active.TryGetValue(worker, out var current) && ReferenceEquals(current.Owner, owner))
@@ -224,10 +236,17 @@ internal sealed class ResponseTasks
 
     private static void TracePickup(Character worker, Item item, Character holder, string action)
     {
-#if CLIENT && DEBUG
-        DebugTelemetry.Current?.Log(worker, item, $"{action}, holder #{holder.ID}");
-#endif
-        if (ResponseTrace.Enabled) { ResponseTrace.Write($"{action} npc={worker.ID} item={item.ID} holder={holder.ID}"); }
+        if (Diagnostics.Enabled)
+        {
+            try
+            {
+                DebugTelemetry.Current?.Record("equipment.handoff", worker, item,
+                    new { action, holder = holder.ID, holder.IsDead, holder.IsUnconscious, item.Condition });
+                DebugTelemetry.Current?.Log(worker, item, $"{action}, holder #{holder.ID}");
+            }
+            catch (System.Exception error) { Diagnostics.Fault(error); }
+        }
+        if (ResponseTrace.Enabled) { ResponseTrace.Write(() => $"{action} npc={worker.ID} item={item.ID} holder={holder.ID}"); }
     }
 
     internal void Release(object owner, Entity? keep = null)
@@ -237,10 +256,15 @@ internal sealed class ResponseTasks
         {
             reservations.Remove(resource);
             if (resource is Item item) { pickups.Remove(item); }
-#if CLIENT && DEBUG
-            DebugTelemetry.Current?.Resource(owner, resource, false);
-#endif
-            if (ResponseTrace.Enabled) { ResponseTrace.Write($"release {resource.ID} from {owner.GetType().Name}"); }
+            if (Diagnostics.Enabled)
+            {
+                try
+                {
+                    DebugTelemetry.Current?.Resource(owner, resource, false);
+                }
+                catch (System.Exception error) { Diagnostics.Fault(error); }
+            }
+            if (ResponseTrace.Enabled) { ResponseTrace.Write(() => $"release {resource.ID} from {owner.GetType().Name}"); }
         }
     }
 
@@ -252,10 +276,15 @@ internal sealed class ResponseTasks
         {
             reservations.Remove(item);
             if (item is Item gear) { pickups.Remove(gear); }
-#if CLIENT && DEBUG
-            DebugTelemetry.Current?.Resource(owner, item, false);
-#endif
-            if (ResponseTrace.Enabled) { ResponseTrace.Write($"release {item.ID} from {owner.GetType().Name}"); }
+            if (Diagnostics.Enabled)
+            {
+                try
+                {
+                    DebugTelemetry.Current?.Resource(owner, item, false);
+                }
+                catch (System.Exception error) { Diagnostics.Fault(error); }
+            }
+            if (ResponseTrace.Enabled) { ResponseTrace.Write(() => $"release {item.ID} from {owner.GetType().Name}"); }
         }
     }
 
@@ -274,9 +303,7 @@ internal sealed class ResponseTasks
             if (!available || ordered ||
                 (review || affected?.Contains(npc) == true) && task.Valid?.Invoke() == false)
             {
-#if CLIENT && DEBUG
                 task.Reason = !available ? "worker unavailable" : ordered ? "player order" : "task conditions invalid";
-#endif
                 Stop(npc);
                 if (!npc.Removed && !npc.IsDead && npc.AIController is HumanAIController ai)
                 {
@@ -321,27 +348,22 @@ internal sealed class ResponseTasks
     {
         if (active.Remove(npc, out var task))
         {
-#if CLIENT && DEBUG
-            DebugTelemetry.Current?.Ended(npc, task.Kind, task.Target, task.Reason);
-#endif
-            if (ResponseTrace.Enabled) { ResponseTrace.Write($"interrupt npc={npc.ID} task={task.Kind}"); }
+            try { DebugTelemetry.Current?.Ended(npc, task.Kind, task.Target, task.Reason); }
+            catch (Exception error) { Diagnostics.Fault(error); }
+            if (ResponseTrace.Enabled) { ResponseTrace.Write(() => $"interrupt npc={npc.ID} task={task.Kind}"); }
             task.Stop();
         }
     }
 
-#if CLIENT && DEBUG
     internal void Reason(Character npc, string reason)
     {
         if (active.TryGetValue(npc, out var job)) { job.Reason = reason; }
     }
-#endif
 
     private sealed record Assignment(ResponseTaskKind Kind, object Owner, Action Stop, Func<bool>? Valid)
     {
-#if CLIENT && DEBUG
         internal Entity? Target;
         internal string Step = "";
         internal string Reason = "ended";
-#endif
     }
 }

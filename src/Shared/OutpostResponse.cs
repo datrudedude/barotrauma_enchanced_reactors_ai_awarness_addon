@@ -381,9 +381,7 @@ internal sealed class OutpostResponse
                         guard.CurrentHull?.Submarine == outpost && target.Key.CurrentHull?.Submarine == outpost &&
                         !target.Key.Removed && !target.Key.IsIncapacitated && !target.Key.IsHandcuffed))
                 {
-#if CLIENT && DEBUG
                     tasks.Describe(guard, target.Key, "Arrest suspect");
-#endif
                     arrests.Add(guard, objective);
                     if (rods.Any(rod => IsKnownNearby(guard, rod)))
                     {
@@ -400,9 +398,7 @@ internal sealed class OutpostResponse
     private void StopArrest(Character guard)
     {
         if (!arrests.Remove(guard, out var goal)) { return; }
-#if CLIENT && DEBUG
         tasks.Reason(guard, goal.IsCompleted ? "arrest complete" : goal.Abandon ? "arrest abandoned" : "incident ended");
-#endif
         tasks.End(guard, goal);
         if (guard.Removed) { return; }
         bool interrupted = ResponseTasks.HasPlayerOrder(guard) || !goal.Abandon && !goal.IsCompleted;
@@ -502,9 +498,14 @@ internal sealed class OutpostResponse
             {
                 continue;
             }
-#if CLIENT && DEBUG
-            DebugTelemetry.Current?.Begin(rod, ResponseTaskKind.RodCleanup, "no eligible worker");
-#endif
+            if (Diagnostics.Enabled)
+            {
+                try
+                {
+                    DebugTelemetry.Current?.Begin(rod, ResponseTaskKind.RodCleanup, "no eligible worker");
+                }
+                catch (System.Exception error) { Diagnostics.Fault(error); }
+            }
             var candidates = staff.Where(npc =>
             {
                 string? reason = !ResponseEligibility.CanWork(npc) ? "unavailable" :
@@ -514,9 +515,14 @@ internal sealed class OutpostResponse
                     npc.AIController is not HumanAIController ai ? "no human AI" :
                     ai.ObjectiveManager.Objectives.Any(goal => goal is AIObjectiveCombat &&
                         !goal.Abandon && !goal.IsCompleted) ? "combat" : null;
-#if CLIENT && DEBUG
-                if (reason != null) { DebugTelemetry.Current?.Reject(npc, rod, reason); }
-#endif
+                if (Diagnostics.Enabled)
+                {
+                    try
+                    {
+                        if (reason != null) { DebugTelemetry.Current?.Reject(npc, rod, reason); }
+                    }
+                    catch (System.Exception error) { Diagnostics.Fault(error); }
+                }
                 return reason == null;
             });
             incident.RetryAt = now + 1;

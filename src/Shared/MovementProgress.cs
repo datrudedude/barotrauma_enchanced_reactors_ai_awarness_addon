@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using Barotrauma;
 using Microsoft.Xna.Framework;
 
@@ -46,8 +47,27 @@ internal sealed class MovementProgress
             bestWithoutNode = distance;
             lastProgress = now;
         }
+        var previousPath = lastPath;
+        int previousIndex = lastNode;
         lastPath = path;
         lastNode = index;
-        return now - lastProgress >= StallSeconds;
+        bool stalled = now - lastProgress >= StallSeconds;
+        if (Diagnostics.Enabled)
+        {
+            try
+            {
+                if (stalled) { DebugTelemetry.Current?.Failure("movement.stalled", npc, target as Entity); }
+                else if (Diagnostics.Detailed && (!ReferenceEquals(path, previousPath) || index != previousIndex))
+                {
+                    DebugTelemetry.Current?.Record("movement.path", npc, target as Entity, new
+                    {
+                        index, node = node?.ID, distance, secondsWithoutProgress = now - lastProgress,
+                        StallSeconds, path?.Unreachable, nodes = path?.Nodes.Select(p => p.ID).ToArray()
+                    });
+                }
+            }
+            catch (System.Exception error) { Diagnostics.Fault(error); }
+        }
+        return stalled;
     }
 }

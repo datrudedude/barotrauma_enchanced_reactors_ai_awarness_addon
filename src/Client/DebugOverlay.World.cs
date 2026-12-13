@@ -234,7 +234,7 @@ internal sealed partial class DebugOverlay
             {
                 if (click && mouse.Y >= panel.Bottom - line - 8)
                 {
-                    if (SaveButton(panel, line).Contains(mouse)) { archive?.Save(); }
+                    if (SaveButton(panel, line).Contains(mouse)) { Diagnostics.Command(new[] { "save" }); }
                     else { ToggleLayer("history"); }
                     return;
                 }

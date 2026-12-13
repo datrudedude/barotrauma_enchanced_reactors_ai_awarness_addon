@@ -7,7 +7,12 @@ namespace EnhancedReactorAI;
 internal sealed class ThreatEvents
 {
     internal event Action<ThreatEvent>? Raised;
-    internal void Publish(ThreatEvent occurrence) => Raised?.Invoke(occurrence);
+    internal void Publish(ThreatEvent occurrence)
+    {
+        try { DebugTelemetry.Current?.Observe(occurrence); }
+        catch (Exception error) { Diagnostics.Fault(error); }
+        Raised?.Invoke(occurrence);
+    }
 }
 
 internal abstract record ThreatEvent;

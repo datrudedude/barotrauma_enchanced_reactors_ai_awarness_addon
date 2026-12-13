@@ -12,18 +12,15 @@ namespace EnhancedReactorAI;
 
 internal sealed partial class DebugOverlay : IDisposable
 {
-    private const string Command = "erai_debug";
-    private const string Help = "erai_debug [on|off|full|npc|paths|threats|tasks|history|save|focus <id>|focus clear|help]";
+    private const string Help = "erai_debug [full|npc|paths|threats|tasks|history|save|focus <id>|focus clear|help]";
     private static readonly string[] Layers = { "npc", "paths", "threats", "tasks", "history" };
     private readonly HashSet<string> layers = new();
     private bool full;
     private readonly IDebugConsole console;
-    private readonly ThreatEvents events;
     private readonly ResponseTasks tasks;
     private readonly CleanupAssignments cleanup;
     private readonly IndirectRadiationResponse radiation;
     private DebugTelemetry? trace;
-    private DebugHistory? archive;
     private DebugSnapshot? snapshot;
     private double nextCapture;
     private object? pinned, hover;
@@ -31,29 +28,20 @@ internal sealed partial class DebugOverlay : IDisposable
     private bool wasDown;
     private int? wheel;
 
-    internal DebugOverlay(IDebugConsole console, ThreatEvents events, ResponseTasks tasks, IndirectRadiationResponse radiation, CleanupAssignments cleanup)
+    internal DebugOverlay(IDebugConsole console, ResponseTasks tasks, IndirectRadiationResponse radiation, CleanupAssignments cleanup)
     {
         this.console = console;
-        this.events = events;
         this.tasks = tasks;
         this.cleanup = cleanup;
         this.radiation = radiation;
-        console.RegisterCommand(Command, Help, CommandFlags.DoNotRelayToServer, Execute,
-            () => new[] { Layers.Concat(new[] { "on", "off", "full", "save", "focus", "help" }).ToArray(), new[] { "clear" } });
     }
 
-    private void Execute(string[] args)
+    internal void Execute(string[] args)
     {
         if (GameMain.NetworkMember != null) { console.NewMessage("ERAI diagnostics are single-player only."); return; }
         string action = args.Length == 0 ? trace == null ? "on" : "off" : args[0].ToLowerInvariant();
         if (args.Length > (action == "focus" ? 2 : 1)) { console.NewMessage(Help); return; }
         if (action == "off") { Disable(); console.NewMessage("ERAI overlay off"); return; }
-        if (action == "save")
-        {
-            if (archive == null) { console.NewMessage("No ERAI history. Start recording with erai_debug on."); }
-            else { archive.Save(); }
-            return;
-        }
         if (action == "focus" && args.Length == 2 && args[1] == "clear") { Pin(null); return; }
         if (action == "focus" && args.Length == 2 && ushort.TryParse(args[1], out var id))
         {
@@ -95,15 +83,12 @@ internal sealed partial class DebugOverlay : IDisposable
         layers.UnionWith(Layers);
         layers.Remove("history");
         full = false;
-        archive?.Dispose();
-        archive = new DebugHistory(message => console.NewMessage(message));
         StartRecording();
     }
 
     private void StartRecording()
     {
-        DebugTelemetry.Current = trace = new() { Archive = archive };
-        events.Raised += trace.Observe;
+        trace = DebugTelemetry.Current;
         wheel = null;
         nextCapture = 0;
     }
@@ -111,8 +96,7 @@ internal sealed partial class DebugOverlay : IDisposable
     internal void Disable()
     {
         if (trace == null) { return; }
-        events.Raised -= trace.Observe;
-        DebugTelemetry.Current = trace = null;
+        trace = null;
         snapshot = null;
         hover = null;
         Pin(null);
@@ -121,7 +105,6 @@ internal sealed partial class DebugOverlay : IDisposable
     internal void Reset()
     {
         if (trace == null) { return; }
-        trace.Log(null, null, "--- Test scene reset ---");
         Disable();
         StartRecording();
     }
@@ -129,9 +112,6 @@ internal sealed partial class DebugOverlay : IDisposable
     public void Dispose()
     {
         Disable();
-        archive?.Dispose();
-        archive = null;
-        console.DeregisterCommand(Command);
     }
 
     private void Pin(object? target)
@@ -158,7 +138,7 @@ internal sealed partial class DebugOverlay : IDisposable
     private void Fail(Exception error)
     {
         Disable();
-        console.NewMessage($"ERAI overlay disabled: {error}");
+        console.NewMessage($"ERAI overlay disabled: {error.GetType().Name}");
     }
 
     internal void Draw(SpriteBatch batch)

@@ -37,10 +37,15 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
     {
         var field = new ThreatField(knowledge.PlanningKnowledge(npc, room?.Submarine), source);
         double rank = Risk(npc, null) * field.Level(room, false, tongs != null && npc.HasEquippedItem(tongs));
-#if CLIENT && DEBUG
-        DebugTelemetry.Current?.Rank(npc, source, rank);
-#endif
-        if (ResponseTrace.Enabled) { ResponseTrace.Write($"candidate={npc.ID} source={source.ID} rank={rank:F3} tongs={tongs?.ID}"); }
+        if (Diagnostics.Enabled)
+        {
+            try
+            {
+                DebugTelemetry.Current?.Rank(npc, source, rank);
+            }
+            catch (System.Exception error) { Diagnostics.Fault(error); }
+        }
+        if (ResponseTrace.Enabled) { ResponseTrace.Write(() => $"candidate={npc.ID} source={source.ID} rank={rank:F3} tongs={tongs?.ID}"); }
         return rank;
     }
 
@@ -56,10 +61,8 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
         (T Choice, RadiationPlan Plan)? best = null;
         int found = 0;
         int remainingQueries = NativeQueryLimit;
-#if CLIENT && DEBUG
         RadiationPlan? rejected = null;
         Entity? blocked = null;
-#endif
 
         // Every equipment and disposal seed gets an initial search before alternate paths.
         foreach (Search search in Enum.GetValues<Search>())
@@ -86,10 +89,23 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
 
         (T Choice, RadiationPlan Plan)? Finish()
         {
-#if CLIENT && DEBUG
-            DebugTelemetry.Current?.Route(npc, source, best?.Plan, rejected, profile.Limit, blocked,
-                choices.Length == 0 ? "no resources" : remainingQueries == 0 ? "search limit" : "no safe path");
-#endif
+            if (Diagnostics.Enabled)
+            {
+                try
+                {
+                    if (Diagnostics.Detailed)
+                    {
+                        DebugTelemetry.Current?.Record("route.search", npc, source, new
+                        {
+                            found, variants = choices.Length, remainingQueries, NativeQueryLimit, VariantLimit,
+                            profile.Weight, profile.Limit, profile.Decontamination, carrying
+                        });
+                    }
+                    DebugTelemetry.Current?.Route(npc, source, best?.Plan, rejected, profile.Limit, blocked,
+                        choices.Length == 0 ? "no resources" : remainingQueries == 0 ? "search limit" : "no safe path");
+                }
+                catch (System.Exception error) { Diagnostics.Fault(error); }
+            }
             return best;
         }
 
@@ -98,13 +114,24 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
             var plan = Evaluate(variant, search, alternateStep);
             if (plan == null || !seen.Add((variant.Choice, Signature(plan)))) { return; }
             found++;
-#if CLIENT && DEBUG
+            if (Diagnostics.Detailed)
+            {
+                try
+                {
+                    DebugTelemetry.Current?.Record("route.alternative", npc, source, new
+                    {
+                        search = search.ToString(), alternateStep, plan.Cost, plan.Exposure, profile.Limit,
+                        feasible = plan.Exposure <= profile.Limit, previousBestCost = best?.Plan.Cost,
+                        tongs = variant.Tongs?.ID, steps = variant.Steps.Select(step => (step.Target as Entity)?.ID)
+                    }, confidence: "Calculated");
+                }
+                catch (Exception error) { Diagnostics.Fault(error); }
+            }
             if (DebugTelemetry.Current != null && plan.Exposure > profile.Limit &&
                 (rejected == null || rejected.Exposure > plan.Exposure)) { rejected = plan; }
-#endif
             if (ResponseTrace.Enabled)
             {
-                ResponseTrace.Write($"npc={npc.ID} source={source.ID} cost={plan.Cost:F2} exposure={plan.Exposure:F2}/{profile.Limit} " +
+                ResponseTrace.Write(() => $"npc={npc.ID} source={source.ID} cost={plan.Cost:F2} exposure={plan.Exposure:F2}/{profile.Limit} " +
                     $"steps={string.Join(",", plan.Routes.Select(r => (r.Travel.Target as Entity)?.ID))} tongs={variant.Tongs?.ID}");
             }
             if (plan.Exposure <= profile.Limit && (best == null || plan.Cost < best.Value.Plan.Cost))
@@ -135,9 +162,7 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
                 }
                 if (route == null)
                 {
-#if CLIENT && DEBUG
                     blocked ??= step.Target as Entity;
-#endif
                     return null;
                 }
                 routes.Add(route);
@@ -200,10 +225,28 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
         }
         exposure += Exposure(npc, field, risk, carrying, usingTongs, position,
             StopShort(position, approved.Travel.Target.WorldPosition, approved.Travel.CloseEnough), previous, null);
-        if (!approved.OverridePath && exposure <= profile.Limit) { return true; }
-#if CLIENT && DEBUG
-        DebugTelemetry.Current?.Log(npc, source, $"Native path rejected: {(approved.OverridePath ? "override" : "limit")} {exposure:F1}/{profile.Limit}");
-#endif
+        bool accepted = !approved.OverridePath && exposure <= profile.Limit;
+        if (Diagnostics.Detailed)
+        {
+            try
+            {
+                DebugTelemetry.Current?.Record("route.native", npc, source, new
+                {
+                    accepted, approved.OverridePath, exposure, profile.Limit, current.CurrentIndex,
+                    nodes = current.Nodes.Select(p => p.ID), planned = approved.Path?.Nodes.Select(p => p.ID)
+                }, true, "Calculated");
+            }
+            catch (Exception error) { Diagnostics.Fault(error); }
+        }
+        if (accepted) { return true; }
+        if (Diagnostics.Enabled)
+        {
+            try
+            {
+                DebugTelemetry.Current?.Log(npc, source, $"Native path rejected: {(approved.OverridePath ? "override" : "limit")} {exposure:F1}/{profile.Limit}");
+            }
+            catch (System.Exception error) { Diagnostics.Fault(error); }
+        }
         ai.SteeringManager.Reset();
         if (approved.Path != null) { Install(ai, npc, approved with { OverridePath = true }); }
         else { ai.PathSteering.ResetPath(); }
@@ -310,7 +353,20 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
             bool swimming = room == null || room.WaterPercentage >= 50;
             float speed = swimming ? npc.AnimController.GetSpeed(AnimationType.SwimSlow) :
                 ladder ? npc.AnimController.WalkParams.ClimbSpeed : npc.AnimController.GetSpeed(AnimationType.Walk);
-            dose += risk * level * length * portion / Math.Max(0.1, speed);
+            double contribution = risk * level * length * portion / Math.Max(0.1, speed);
+            dose += contribution;
+            if (Diagnostics.Detailed)
+            {
+                try
+                {
+                    DebugTelemetry.Current?.Record("risk.segment", npc, room, new
+                    {
+                        first = first?.ID, second = second?.ID, risk, level, carrying, usingTongs, length,
+                        portion, swimming, ladder, speed, contribution, dose, factors = field.Factors(room, carrying, usingTongs)
+                    }, true, "Calculated");
+                }
+                catch (Exception error) { Diagnostics.Fault(error); }
+            }
         }
         return dose;
     }
@@ -355,10 +411,8 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
         return distance > 0 && length > 0 ? Vector2.Lerp(start, end, Math.Max(0, 1 - distance / length)) : end;
     }
 
-#if CLIENT && DEBUG
     internal static double DebugRisk(Character npc) => Risk(npc, null);
 
-#endif
     private static double Risk(Character npc, Item? replacementSuit)
     {
         var health = npc.CharacterHealth;
@@ -374,7 +428,19 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
             .Append(replacementSuit).OfType<Item>().Select(item => GearProtection(item, sickness)).DefaultIfEmpty().Max();
         double role = npc.IsEscorted ? 2 : npc.HasJob("assistant") ? 0.6 : npc.HasJob("engineer") ? 0.7 :
             npc.IsSecurity || npc.HasJob("mechanic") ? 0.8 : 1;
-        return ProtectionFactor(gear, state, vulnerability, role);
+        double factor = ProtectionFactor(gear, state, vulnerability, role);
+        if (Diagnostics.Detailed)
+        {
+            try
+            {
+                DebugTelemetry.Current?.Record("risk.protection", npc, replacementSuit, new
+                {
+                    condition, severity, vulnerability, role, gear, state, replaced = replaced?.ID, factor
+                }, true, "Calculated");
+            }
+            catch (Exception error) { Diagnostics.Fault(error); }
+        }
+        return factor;
     }
 
     private static double ProtectionFactor(double gear, double state, double vulnerability, double role) =>
@@ -413,10 +479,28 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
                 }
                 else { environment = Math.Max(environment, level); }
                 rooms[place.Room] = (task, environment);
+                if (Diagnostics.Detailed)
+                {
+                    try
+                    {
+                        DebugTelemetry.Current?.Record("risk.source", null, source, new
+                        {
+                            emitter = threat.Key.Entity?.ID, room = place.Room.ID, level, task, environment, decontamination
+                        }, true, "Calculated");
+                    }
+                    catch (Exception error) { Diagnostics.Fault(error); }
+                }
             }
         }
 
         internal bool HasThreats => rooms.Count > 0;
+
+        internal object Factors(Hull? room, bool carrying, bool usingTongs)
+        {
+            var (task, environment) = room == null ? default : rooms.GetValueOrDefault(room);
+            return new { task = carrying ? sourceLevel : task, environment, decontamination,
+                toolProtection = decontamination ? DecontaminationProtection : usingTongs ? TongsProtection : 0 };
+        }
 
         internal double Level(Hull? room, bool carrying, bool usingTongs)
         {
