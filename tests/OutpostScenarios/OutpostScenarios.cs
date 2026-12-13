@@ -206,6 +206,14 @@ internal sealed partial class OutpostScenarios
             ("travel timing: separate tank and shower clocks", () => PickupStudy("floor", "local", "shower", regression: "timed")),
             ("travel timing: remote spray equipment and return", () => PickupStudy("floor", "local", "spray", regression: "timed"))
         };
+        cases = cases.Concat(new (string Name, Action Run)[]
+        {
+            ("task planning fire report alone does not disclose radiation", UnknownFireRadiation),
+            ("task planning two rods and a shared crate", RodSequence),
+            ("task planning sequence and cancellation model", AssignmentModel),
+            ("task planning carrier stops for a fire and resumes cleanup", InterruptCarrierWithFire),
+            ("task planning two firefighters and independent handoff", FireTeam)
+        }).ToArray();
         string? filter = Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER");
         if (filter?.StartsWith("travel study", StringComparison.OrdinalIgnoreCase) == true)
         {
@@ -870,6 +878,11 @@ internal sealed partial class OutpostScenarios
                 crewManager.AddObjective(vanilla);
             }
             vanilla.AddTarget(fireRoom);
+            if (!handoff && !shielded && specialist != null && suit != null)
+            {
+                ReportFireAndRod(specialist, fireRoom, rod);
+                RunPluginUpdate();
+            }
 
             var preferredId = "enhancedreactorai.preferredfirefighter".ToIdentifier();
             if (handoff)
@@ -969,6 +982,7 @@ internal sealed partial class OutpostScenarios
             Check(fireRoom.FireSources.Contains(fire), "Could not start the engineer's test fire.");
             Item rod = SpawnItem(SpentRodId, -25, fireRoom);
             Check(rod.HasTag(Active), "The engineer's firefighting scenario rod was inactive.");
+            if (!onOutpost) { ReportFireAndRod(engineer, fireRoom, rod); }
             RunPluginUpdate();
             var getCurrentObjective = typeof(AIObjectiveManager).GetMethod("GetCurrentObjective",
                 BindingFlags.Instance | BindingFlags.NonPublic)!;

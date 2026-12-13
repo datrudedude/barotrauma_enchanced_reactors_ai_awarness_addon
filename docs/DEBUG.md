@@ -48,7 +48,7 @@ In any single-player round with a Debug build, open F3 and enter `erai_debug`. C
 
 Hover over a world label for details. **Alt + left click** pins a label or a task, candidate or witness in the panel. Repeat on the same object or click empty space with Alt held to clear. Alt-click **[+] History** to show earlier decisions or **[-] History** to collapse them. Recording continues while collapsed. Scroll over the panel with the mouse wheel. If a contaminated NPC has both a character and a source card, select the source card to see who knows about them. Numeric focus prefers the NPC.
 
-Compact NPC labels show the worker and current addon task, falling back to the native objective. Detailed labels include native objective priority and the addon step when applicable. Pin a worker to see the full native objective chain, order, gear, reservations and route. The priority index within the addon is separate from native objective priority. Larger indices can displace smaller ones.
+Compact NPC labels show the worker and current addon task, falling back to the native objective. Detailed labels include native objective priority and the addon step when applicable. Pin a worker to see the full native objective chain, order, gear, reservations and route. The panel shows the active head and queued assignments with priority, assigned/desired workers, minimum crew, forecast cost, exposure and equipment IDs. Personal reactions follow ordinary work and are excluded from the totals.
 
 For player treatment, compare the patient team with the worker's. A friendly visitor from another crew should produce `player outside crew`. Spray entries include patient state, aim point, worker position, the first obstruction or predicted contact, and sampled changes in charge and contamination. Check `progress` to distinguish actual treatment from an attempt. Try a prone patient beside a ladder with a bystander between the worker and the patient. The charge should stay steady while the line is blocked.
 
@@ -66,7 +66,7 @@ For an equipment handoff, pin the replacement worker. Look for `Reserved equipme
 
 The circle shows the source range. Actual detection also depends on the sensing rules. Knowledge counts use living human bots in the round. A report records its broadcast channel. A recipient may also have heard it locally. The risk value for a single source is a baseline before any route-specific gear changes or combined exposure.
 
-The task panel lists active assignments and recent requests still waiting for a worker or resources. Pin a worker or source for the last candidate comparison. Cleanup and treatment try lower ranks first, breaking ties by entity ID. A ranked candidate whose route was never tested is marked `ranked, not tried`. Route cost and exposure are separate checks. An otherwise cheap plan can exceed the exposure limit.
+The task panel lists active assignments and recent requests still waiting for a worker or resources. Pin a worker or source for the last candidate comparison. Preliminary rank and ID determine which three candidates enter the comparison. The lowest feasible remaining cost wins. A ranked candidate whose route was never tested is marked `ranked, not tried`. Route cost and exposure are separate checks. An otherwise cheap plan can exceed the exposure limit.
 
 The panel keeps up to 200 entries, groups repeated refusals and filters by the pinned worker or source. Enabling diagnostics mid-task shows current state immediately. Earlier decisions and observation times may be unavailable. Resetting a test scene clears the panel and keeps diagnostics enabled. Ending the round closes the overlay.
 
@@ -99,7 +99,7 @@ Detailed adds `timing` with predicted and allowed seconds, time remaining and th
 
 Look for `pickup.approach` after native arrival without access or a change of target. A closer approach can belong to the same attempt. Use `cleanup.gearSkipped` to identify an item released during preparation and follow the revised plan before counting a failed job.
 
-In Detailed, compare `movement` and individual `legs` in `route.alternative` with the corresponding entries in `plan.review.costs`. Arrival coordinates are estimates. Compare Diagnostic `plannedPickups` with `pickupLocations` to distinguish a predicted stop from the physical cabinet. Check `weight` and `tongsProtection` separately. The segment factors in `risk.segment` show the applied reduction. Tongs cannot reduce travel exposure when the plan ends at rod pickup.
+In Detailed, compare `movement` and individual `legs` in `route.alternative` with the corresponding entries in `plan.review.costs`. Arrival coordinates are estimates. Compare Diagnostic `plannedPickups` with `pickupLocations` to distinguish a predicted stop from the physical cabinet. Check `kv` and `tongsProtection` separately. `exposure` already includes the task coefficient. The segment factors in `risk.segment` show the applied reduction. Tongs cannot reduce travel exposure when the plan ends at rod pickup.
 
 In Diagnostic, compare `tasks[].pickupLocations` for reserved items with the actor's objective, subobjective, path and room. A native goal can finish and idle work resume between counter checks. Leave the result of an unsampled interaction unknown.
 
@@ -112,6 +112,12 @@ Basic records `treatment.posture` with the old and new state and `threat.corpse`
 Basic shows confirmed threat outcomes. Detailed adds one `geiger.match` per measurement and records rejected startup pulses. Use `npcId` for the carrier and `data.counter` for the device. `StartupStabilization` skips source checks. `NoMatchingSource` means no eligible source in the response area and `OutsideEmissionRange` means all checked sources were too far away. Neither creates an alert. `SourceIdentified` lists the source and threat IDs in matching order. `RememberedEmitter` marks an inference from recent contact. The nearest candidate's distance and range explain misses. The check count includes live rechecks between scans.
 
 Diagnostic adds `geiger.state` transitions (Started, Ready, Stopped) and pulse timing and positions at sampling. Compare the estimated onset with Started plus 0.6 seconds. A pulse that began earlier can still be playing at Ready. Routine misses do not trigger snapshots.
+
+### Checking the queue
+
+Use `queue.change` to follow an assignment through selection, activation and removal. Compare the assignment ID with the task and attempt IDs. A second responder has a distinct attempt for the same task. In Detailed, `queue.candidate` shows the retained prefix, cancellation cost, remaining cost and exposure and whether the aggregate limits applied. `queue.personal` tracks personal requests and pauses. `equipment.retained` shows a reservation carried over into another assignment. `equipment.return.wait` records the safe interval before a borrowed suit can be returned. `equipment.return` records a tool drop. `fire.knowledge` distinguishes vanilla visibility and reports from known radiation. `task.closed` retires a pending task when its source is no longer eligible.
+
+To reproduce a handoff, filter server scenarios on `task planning`. In the two-firefighter case both responders start together. After the first dies the second keeps the original objective. In the two-rod case only the head starts. Inspect the queue on the worker's snapshot and compare the second activation against its earlier forecast.
 
 ## Extending diagnostics
 

@@ -113,7 +113,7 @@ Use `BALANCE` records for the initial travel prediction, overall budget when fir
 
 The five `pickup regression` cases cover retrieval from the Dugong reactor cabinet, a moved counter, loss of access, on-path versus detour geometry and continued cleanup after losing a reserved suit.
 
-For a separate comparison set `ENHANCED_REACTOR_SCENARIO_FILTER` to `route balance` and `ERAI_DIAGNOSTICS` to `Detailed`. Run the usual script three times in fresh processes, saving each console log, then clear both variables. Each run compares cleanup weights 0.50, 0.75 and 1.00 against tongs protection 0.50, 0.75 and 0.90 in 12 Dugong fixtures (108 cases). A narrower filter such as `route balance 0.75 0.75 tongs-margin` selects one case. The runner overrides the two values for each case and restores them afterward. The exposure limit stays at 45.
+For a separate comparison set `ENHANCED_REACTOR_SCENARIO_FILTER` to `route balance` and `ERAI_DIAGNOSTICS` to `Detailed`. Run the usual script three times in fresh processes, saving each console log, then clear both variables. Each run compares cleanup weights 0.50, 0.75 and 1.00 against tongs protection 0.50, 0.75 and 0.90 in 12 Dugong fixtures (108 cases). A narrower filter such as `route balance 0.75 0.75 tongs-margin` selects one case. The runner overrides the two values for each case and restores them afterward. The weighted exposure limit stays at 22.5. Movement is total cost minus weighted exposure.
 
 Read the JSON after `BALANCE ` for actual outcomes. Check for a recorded plan before comparing equipment selection, use, delivery and elapsed simulation time. The worker learns of the rod before release from routine work to limit competition from native cleanup. Delivery to a deconstructor records insertion, not destruction. Exposure is a model estimate and changes with tool protection. Wall time includes simulation and diagnostics.
 
@@ -166,6 +166,14 @@ In a full outpost run the worker picked up the rod and transferred it to a decon
 | Airlocks | The scenarios remove the options for disposal inside the outpost. The engineer releases the rod through an airlock without a suit or keeps the standard suit with higher radiation protection when a pressure suit is also available. The checks confirm the rod is outside, the engineer stays inside the outpost, and the outer hatch closes. |
 | Shared response tasks | Inspecting a cabinet reveals a hidden rod and closing it preserves the observations already made. A silent report updates a distant NPC. Explicit player orders hand off a rod carried in tongs on an outpost and submarine, release the preferred firefighter, and pause guard enforcement without charging again afterward. A stopped deconstructor preserves its rod alert until it processes the rod, then leaves an independent alert in memory. A scene reset releases the rod, clears knowledge, and allows the same crew to start a fresh assignment. |
 
+### Assignment planning
+
+Set `ENHANCED_REACTOR_SCENARIO_FILTER` to `task planning` and run the normal server script. Set `ERAI_DIAGNOSTICS` to `Detailed` or `Diagnostic` to check the exported report, then clear both variables.
+
+The model fixture drives a separate coordinator from the packaged assembly with known travel costs. It checks remaining-cost selection, order, displaced assignments, changing priorities, both aggregate limits, cancellation costs, the three-candidate cap and reservation conflicts. A personal request survives reordering and a failed attempt, then expires before it can run again.
+
+The simulation cases check two real rods using one crate, a carrier releasing a rod to fight a fire and resuming cleanup afterwards, simultaneous firefighters with independent interruption, and a remote fire report without any known rod. The report check distinguishes separate fire episodes in the same room and verifies that both members of a team share a task ID. The preferred-firefighter setup supplies separate fire and rod observations when the target compartment is out of sight. The former role-only handoff fixtures could select a nearby backup before the intended worker started. The cleanup handoff places both candidates outside pickup range and gives the intended first worker the shorter trip. The player-order and spray handoffs keep the candidates at their starting positions until assignment. These setups preserve the original interruption and completion checks.
+
 ## Reading the results
 
 - A successful full run prints `PASS` for each scenario and ends with `Outpost scenarios: 96/96 passed.` A failure returns a nonzero exit code so the CI check fails.
@@ -173,6 +181,6 @@ In a full outpost run the worker picked up the rod and transferred it to a decon
 - If a scenario fails, start with the `FAIL` line. The following output includes NPC compartments, coordinates, current objectives, condition, and inventory, as well as item owners and shielding. Compare this information with the setup in the scenario. Run it again if the game simulation may have affected the setup.
 - Add checks to the group whose behavior changes. When changing scenario setup, keep the assertion about the observable result. Update the table when coverage changes.
 
-In the cleanup and spray handoff cases the assistant has a lower subjective threat multiplier (0.6) than the engineer (0.7). The assistant accepts the job first. Incapacitation or a forced order transfers it to the engineer. Fire still interrupts treatment.
+In the cleanup and spray handoff cases the assistant has a lower subjective threat multiplier (0.6) than the engineer (0.7). The expected first assignment also depends on the remaining travel cost. Incapacitation or a forced order transfers it to the engineer. Fire still interrupts treatment.
 
 The suite checks server behavior at one generated outpost and on one submarine with Enhanced Reactors installed. Use in-game sessions to verify the client interface, multiplayer connections, and other outpost configurations. The scenarios use Enhanced Reactors XML effects without LuaCs and do not require the Home & Harbor DLC.

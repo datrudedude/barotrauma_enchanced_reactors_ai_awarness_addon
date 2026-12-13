@@ -35,10 +35,11 @@ internal sealed class CleanupObjective(EngineerCleanup job, Submarine submarine,
 
     protected override void Act(float deltaTime)
     {
+        // The coordinator compares the carrier's cancellation with the other fire bids first.
+        if (!Job.IsConfirming && ExposedRod.GetRoom(Job.Rod)?.FireSources.Count > 0) { return; }
         string? interruption = Abandon ? "objective abandoned" :
             ResponseTasks.HasPlayerOrder(character) ? "player order" :
-            ShouldYieldToPlayer() ? "player returned before pickup" :
-            !Job.IsConfirming && ExposedRod.GetRoom(Job.Rod)?.FireSources.Count > 0 ? "fire in source room" : null;
+            ShouldYieldToPlayer() ? "player returned before pickup" : null;
         if (interruption != null)
         {
             DebugReason = interruption;

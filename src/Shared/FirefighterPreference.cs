@@ -9,10 +9,10 @@ namespace EnhancedReactorAI;
 
 internal enum FireScope { Outpost, Submarine }
 
-internal sealed class FirefighterPreference(ProtectionGear protection, RadiationThreats threats, ResponseTasks tasks)
+internal sealed class FirefighterPreference(ProtectionGear protection, RadiationThreats threats, ResponseTasks tasks, RadiationRoutePlanner planner)
 {
     private const double SuitSearchSeconds = 6;
-    private readonly Dictionary<Hull, Assignment> dispatched = new();
+    private readonly Dictionary<(Hull Room, Character Worker), Assignment> dispatched = new();
     private readonly Dictionary<Hull, (FireScope Scope, HashSet<Character> Responders)> failed = new();
     private readonly Dictionary<Hull, (FireScope Scope, Character Responder)> interrupted = new();
     private readonly Dictionary<(AIObjectiveExtinguishFires Objective, Hull Room), FireScope> deferred = new();
@@ -28,113 +28,133 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
         {
             if (previous.Scope == scope && !burningRooms.Contains(room)) { interrupted.Remove(room); }
         }
-        foreach (var (room, assignment) in dispatched.ToArray())
+        foreach (var (key, assignment) in dispatched.ToArray())
         {
             if (assignment.Scope != scope) { continue; }
-            if (!burningRooms.Contains(room))
+            var room = key.Room;
+            if (!burningRooms.Contains(room)) { Stop(key); }
+            else if (!responders.Contains(key.Worker) || !CanRespond(key.Worker, room) || planner.Level(key.Worker, room) <= 0)
             {
-                Stop(room);
-            }
-            else if (!responders.Contains(assignment.Responder) || !CanRespond(assignment.Responder, room))
-            {
-                Stop(room, handoff: true);
+                Stop(key, handoff: true);
             }
             else if (assignment.Objective.Abandon || assignment.Objective.IsCompleted || assignment.Objective.IsStalled() ||
-                !OutpostEquipment.HasSuit(assignment.Responder) && !assignment.Objective.CanPrepare)
+                !OutpostEquipment.HasSuit(key.Worker) && !assignment.Objective.CanPrepare)
             {
-                Stop(room);
+                Stop(key);
                 if (!failed.TryGetValue(room, out var attempts))
                 {
                     failed.Add(room, attempts = (scope, new HashSet<Character>()));
                 }
-                attempts.Responders.Add(assignment.Responder);
+                attempts.Responders.Add(key.Worker);
             }
         }
 
         var protectedRooms = responders.Where(npc => npc.CurrentHull is { } room &&
                 burningRooms.Contains(room) && IsProtectedFirefighter(npc, room))
             .Select(npc => npc.CurrentHull!).ToHashSet();
-
-        Item[]? availableSuits = null;
         foreach (Hull room in burningRooms)
         {
-            if (protectedRooms.Contains(room) || dispatched.ContainsKey(room)) { continue; }
-            if (Diagnostics.Enabled)
+            if (ResponseTrace.Enabled || Diagnostics.Detailed)
             {
-                try
+                foreach (var n in responders.Where(n => CanRespond(n, room)))
                 {
-                    DebugTelemetry.Current?.Begin(room, ResponseTaskKind.Firefighting, "no eligible equipped worker or suit");
-                }
-                catch (System.Exception error) { Diagnostics.Fault(error); }
-            }
-            availableSuits ??= Item.ItemList.Where(OutpostEquipment.IsUsableSuit).ToArray();
-            var selected = responders.Where(npc => CanRespond(npc, room) &&
-                    tasks.CanStart(npc, ResponseTaskKind.Firefighting) &&
-                    failed.GetValueOrDefault(room).Responders?.Contains(npc) != true &&
-                    !dispatched.Values.Any(current => current.Responder == npc &&
-                        !current.Objective.Abandon && !current.Objective.IsCompleted))
-                .Select(npc => (Npc: npc, Equipped: OutpostEquipment.HasSuit(npc)))
-                .Select(candidate => (candidate.Npc, candidate.Equipped,
-                    Suit: candidate.Equipped ? null : FindSuit(candidate.Npc, room, availableSuits)))
-                .Where(candidate =>
-                {
-                    bool ready = candidate.Equipped || candidate.Suit != null;
-                    if (Diagnostics.Enabled)
+                    if (Diagnostics.Detailed)
                     {
                         try
                         {
-                            DebugTelemetry.Current?.FireCandidate(candidate.Npc, room, ready, candidate.Equipped,
-                                candidate.Npc == interrupted.GetValueOrDefault(room).Responder);
+                            var ai = (HumanAIController)n.AIController;
+                            DebugTelemetry.Current?.Record("fire.knowledge", n, room, new
+                            {
+                                visible = n.CurrentHull == room || ai.VisibleHulls.Contains(room),
+                                known = KnowsFire(n, room), radiation = planner.Level(n, room)
+                            }, true);
                         }
-                        catch (System.Exception error) { Diagnostics.Fault(error); }
+                        catch (Exception error) { Diagnostics.Fault(error); }
                     }
-                    return ready;
-                })
-                .OrderBy(candidate => candidate.Npc == interrupted.GetValueOrDefault(room).Responder)
-                .ThenByDescending(candidate => candidate.Npc.HasJob("engineer"))
-                .ThenByDescending(candidate => candidate.Equipped)
-                .ThenByDescending(candidate => candidate.Npc.Inventory.FindItemByTag(Tags.FireExtinguisher) is { Condition: > 0 })
-                .ThenBy(candidate => Vector2.DistanceSquared(candidate.Npc.WorldPosition, room.WorldPosition))
-                .FirstOrDefault();
-            if (selected.Npc?.AIController is not HumanAIController ai)
-            {
-                if (Diagnostics.Enabled)
-                {
-                    try
-                    {
-                        DebugTelemetry.Current?.Wait(room, ResponseTaskKind.Firefighting, "no eligible equipped worker or suit");
-                    }
-                    catch (System.Exception error) { Diagnostics.Fault(error); }
+                    if (ResponseTrace.Enabled) { ResponseTrace.Write(() => $"fire={room.ID} npc={n.ID} visibleOrReported={KnowsFire(n, room)} radiation={planner.Level(n, room)}"); }
                 }
-                continue;
             }
-            var manager = ai.ObjectiveManager;
-            var objective = new PreferredFirefighting(selected.Npc, room, manager, selected.Suit, protection, threats, tasks);
-            if (!tasks.TryStart(selected.Npc, ResponseTaskKind.Firefighting, objective, () => Stop(room, handoff: true),
-                () => CanRespond(selected.Npc, room) && room.FireSources.Count != 0))
-            {
-                continue;
-            }
-            if (!tasks.Reserve(selected.Npc, objective, selected.Suit))
-            {
-                tasks.End(selected.Npc, objective);
-                continue;
-            }
-            tasks.Describe(selected.Npc, room, selected.Equipped ? "Fight fire" : "Acquire suit for fire");
-            dispatched.Add(room, new Assignment(scope, selected.Npc, objective));
-            manager.AddObjective(objective);
-            manager.SortObjectives();
-        }
+            IEnumerable<Character> Informed() => responders.Where(n => CanRespond(n, room) &&
+                KnowsFire(n, room) && planner.Level(n, room) > 0 && failed.GetValueOrDefault(room).Responders?.Contains(n) != true);
+            IEnumerable<Character> Candidates() => Informed()
+                .OrderBy(n => n == interrupted.GetValueOrDefault(room).Responder)
+                .ThenByDescending(n => n.HasJob("engineer"))
+                .ThenByDescending(OutpostEquipment.HasSuit)
+                .ThenByDescending(n => n.Inventory.FindItemByTag(Tags.FireExtinguisher) is { Condition: > 0 })
+                .ThenBy(n => Vector2.DistanceSquared(n.WorldPosition, room.WorldPosition)).ThenBy(n => n.ID);
 
-        // Give the designated firefighter time to put on the reserved suit before sending unprotected help.
-        foreach (var (room, assignment) in dispatched)
+            tasks.Offer(new ResponseTask(new(ResponseTaskKind.Firefighting, room),
+                () => 3 * Informed().Select(n => planner.Level(n, room)).DefaultIfEmpty().Max(),
+                () => room.FireSources.Count != 0 && threats.Rods.Values.Any(rod => rod.Room == room),
+                Candidates, (npc, state) => PlanFire(npc, room, scope, state), DesiredExecutors: 2)
+                { RouteSettings = _ => RouteProfile.Fire });
+        }
+        foreach (var (key, assignment) in dispatched)
         {
             if (assignment.Scope != scope) { continue; }
             bool preparing = assignment.Objective.IsPreparing;
-            if (preparing) { protectedRooms.Add(room); }
+            if (preparing) { protectedRooms.Add(key.Room); }
             tasks.Step(assignment.Responder, preparing ? "Acquire suit for fire" : "Respond to fire");
         }
         UpdateOtherResponders(scope, protectedRooms, responders);
+    }
+
+    private bool KnowsFire(Character npc, Hull room)
+    {
+        if (dispatched.ContainsKey((room, npc))) { return true; }
+        var ai = (HumanAIController)npc.AIController;
+        var loop = ai.ObjectiveManager.GetObjective<AIObjectiveExtinguishFires>();
+        return npc.CurrentHull == room || ai.VisibleHulls.Contains(room) || loop != null &&
+            (loop.ReportedTargets.Contains(room) || loop.Targets.Contains(room) || deferred.ContainsKey((loop, room)));
+    }
+
+    private TaskPlan? PlanFire(Character npc, Hull room, FireScope scope, PlanningState state)
+    {
+        bool equipped = OutpostEquipment.HasSuit(npc) || state.Suit != null;
+        Item? suit = equipped ? null : FindSuit(npc, room, Item.ItemList.Where(OutpostEquipment.IsUsableSuit).ToArray());
+        if (Diagnostics.Detailed)
+        {
+            try { DebugTelemetry.Current?.FireCandidate(npc, room, equipped || suit != null, equipped,
+                npc == interrupted.GetValueOrDefault(room).Responder); }
+            catch (Exception error) { Diagnostics.Fault(error); }
+        }
+        if (!equipped && suit == null) { return null; }
+        RadiationPlan? Remaining(PlanningState? projection)
+        {
+            var steps = new List<RadiationTravel>();
+            if (suit != null && !OutpostEquipment.HasSuit(npc))
+            {
+                steps.Add(new(RadiationRoutePlanner.AccessPoint(suit), TravelStep.Suit, suit, SuitAfter: suit, Pickup: true));
+            }
+            steps.Add(new(room, TravelStep.Fire, room));
+            var variant = new RadiationRoutePlanner.Variant<Hull>(room, steps.ToArray());
+            return planner.Choose(npc, room, room.Submarine, RouteProfile.Fire, new[] { variant },
+                h => h == room || h == npc.CurrentHull || ThreatAvoidance.IsSafeFor(npc, h), state: projection)?.Plan;
+        }
+        if (Remaining(state) is not { } route) { return null; }
+        var extinguisher = npc.Inventory.FindItemByTag(Tags.FireExtinguisher);
+        return new(route, new Entity?[] { suit ?? state.Suit, extinguisher },
+            () => Start(npc, room, scope, suit, extinguisher), projection => projection.Resolved.Add(room),
+            () => Remaining(null));
+    }
+
+    private bool Start(Character npc, Hull room, FireScope scope, Item? suit, Item? extinguisher)
+    {
+        var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
+        var objective = new PreferredFirefighting(npc, room, manager, suit, protection, threats, tasks);
+        var key = (room, npc);
+        if (!tasks.TryStart(npc, ResponseTaskKind.Firefighting, objective, () => Stop(key, handoff: true),
+            () => CanRespond(npc, room) && room.FireSources.Count != 0)) { return false; }
+        if (!tasks.Reserve(npc, objective, suit, extinguisher))
+        {
+            tasks.End(npc, objective);
+            return false;
+        }
+        tasks.Describe(npc, room, suit == null ? "Fight fire" : "Acquire suit for fire");
+        dispatched.Add(key, new Assignment(scope, npc, objective));
+        manager.AddObjective(objective);
+        manager.SortObjectives();
+        return true;
     }
 
     internal bool HasFireWork(Character npc) =>
@@ -178,9 +198,10 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
         }
     }
 
-    private void Stop(Hull room, bool handoff = false)
+    private void Stop((Hull Room, Character Worker) key, bool handoff = false)
     {
-        if (!dispatched.Remove(room, out var assignment)) { return; }
+        var room = key.Room;
+        if (!dispatched.Remove(key, out var assignment)) { return; }
         if (handoff) { interrupted[room] = (assignment.Scope, assignment.Responder); }
         var objective = assignment.Objective;
         tasks.Reason(assignment.Responder, handoff ? "handoff" : room.FireSources.Count == 0 ? "fire cleared" :

@@ -17,7 +17,6 @@ internal sealed partial class DebugOverlay
     {
         ResponseTaskKind.GeigerAvoidance or ResponseTaskKind.RodAvoidance => "Avoid radiation",
         ResponseTaskKind.RodCleanup => "Collect rod",
-        ResponseTaskKind.ProtectionReturn => "Return suit",
         ResponseTaskKind.CounterPickup => "Get counter",
         ResponseTaskKind.Treatment => "Decontaminate",
         ResponseTaskKind.Firefighting => "Fight fire",
@@ -61,16 +60,17 @@ internal sealed partial class DebugOverlay
             Add($"{Name(bot.Npc)}   {bot.Npc.Info?.Job?.Prefab.Identifier}", Amber);
             Add("AI  " + string.Join(" > ", bot.Objectives), Color.White);
             Add($"Order  {bot.Order}    Risk factor  {bot.Risk:F2}", Dim);
+            foreach (var entry in tasks.QueueDetails(bot.Npc)) { Add(entry, Dim); }
             foreach (var (target, pending) in log.Decisions)
             {
-                if (pending.Worker != bot.Npc && pending.Candidates.TryGetValue(bot.Npc, out var option))
+                if (!pending.Workers.Contains(bot.Npc) && pending.Candidates.TryGetValue(bot.Npc, out var option))
                 {
                     Add($"{pending.Kind} #{target.ID} / {option.Outcome}", Dim, target);
                 }
             }
             if (bot.Job is { } job)
             {
-                Add($"{job.Kind} (priority {(int)job.Kind}) / {job.Step}", Cyan);
+                Add($"{job.Kind} / {job.Step}", Cyan);
                 Add($"Target  {Name(job.Target)}", Color.White);
                 foreach (var resource in job.Resources) { Add($"Reserved  {Name(resource)}", Dim); }
                 if (job.Plan is { } plan)
@@ -109,7 +109,7 @@ internal sealed partial class DebugOverlay
             Add($"{decision.Kind}   #{source.ID}    CANDIDATES", Cyan);
             foreach (var (npc, candidate) in decision.Candidates.OrderBy(pair => pair.Value.Rank).ThenBy(pair => pair.Key.ID))
             {
-                var tint = decision.Worker == npc ? Green : candidate.Outcome.StartsWith("rejected") ? Color.Salmon : Dim;
+                var tint = decision.Workers.Contains(npc) ? Green : candidate.Outcome.StartsWith("rejected") ? Color.Salmon : Dim;
                 Add(Name(npc) + (candidate.Rank is { } rank ? $"   rank {rank:F3}" : ""), tint, npc);
                 Add("  " + candidate.Outcome, tint, npc);
                 if (candidate.Route.Length > 0) { Add("  " + candidate.Route, Dim, npc); }
@@ -122,14 +122,14 @@ internal sealed partial class DebugOverlay
         if (layers.Contains("tasks"))
         {
             int active = data.Jobs.Length + data.Confirming.Length;
-            var waiting = log.Decisions.Where(p => p.Value.Worker == null).ToArray();
+            var waiting = log.Decisions.Where(p => p.Value.Workers.Count == 0).ToArray();
             if (full) { Add($"ACTIVE    {active}", Cyan); }
             else { Single($"Active  {active}       Waiting  {waiting.Length}", Cyan); }
             foreach (var job in data.Confirming)
             {
                 Single($"Rod #{job.Rod.ID} / Confirm transfer", Dim, new ThreatKey(RadiationThreatKind.ExposedRod, job.Rod));
             }
-            foreach (var job in data.Jobs.OrderByDescending(j => j.Kind))
+            foreach (var job in data.Jobs.OrderBy(j => j.Npc.ID))
             {
                 if (!full)
                 {

@@ -83,6 +83,7 @@ internal sealed partial class OutpostScenarios
             }
             var attempts = new Dictionary<int, int>();
             var workers = new Dictionary<int, int>();
+            var fireAttempts = new Dictionary<int, HashSet<int>>();
             int id = 0;
             var codes = new HashSet<string>();
             while (lines.ReadLine() is { } line)
@@ -159,6 +160,11 @@ internal sealed partial class OutpostScenarios
                             Check(workers.GetValueOrDefault(task) == prior.GetInt32(), "Task handoff lost the previous worker.");
                         }
                         workers[task] = e.GetProperty("npcId").GetInt32();
+                        if (e.GetProperty("data").GetProperty("kind").GetString() == "Firefighting")
+                        {
+                            if (!fireAttempts.TryGetValue(task, out var responders)) { fireAttempts[task] = responders = new(); }
+                            responders.Add(workers[task]);
+                        }
                     }
                     Check(attempts.GetValueOrDefault(attempt) == task, "Attempt switched tasks.");
                 }
@@ -166,6 +172,17 @@ internal sealed partial class OutpostScenarios
                 if (code == "repeat") { Check(e.GetProperty("data").GetProperty("previousEvent").GetInt32() == id, "Broken repeat."); }
                 Check(e.GetProperty("eventId").GetInt32() == ++id && readable.ReadLine()!.Contains($"#{id} {code} ") &&
                     e.GetProperty("roundId").GetString() == meta.RootElement.GetProperty("roundId").GetString(), "Broken event sequence.");
+            }
+            if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") == "task planning")
+            {
+                Check(fireAttempts.Count == 2 && fireAttempts.Values.Any(group => group.Count == 2),
+                    "Independent fires shared a task ID or teammates received separate task IDs.");
+                Check(codes.Contains("queue.change") && codes.Contains("queue.personal"), "Queue events missing.");
+                if (!level.Equals("Basic", StringComparison.OrdinalIgnoreCase))
+                {
+                    Check(codes.Contains("queue.candidate") && codes.Contains("equipment.retained") &&
+                        codes.Contains("fire.knowledge"), "Missing detailed planning evidence.");
+                }
             }
             Check(readable.EndOfStream && id > 0 && zip.GetEntry("summary.txt") != null, "Incomplete report.");
             Check((int)type.GetField("errors", flags)!.GetValue(null)! == 0, "Telemetry raised an exception.");

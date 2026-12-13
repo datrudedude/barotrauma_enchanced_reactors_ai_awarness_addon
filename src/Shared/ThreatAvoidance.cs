@@ -13,8 +13,10 @@ internal sealed class ThreatAvoidance(ResponseTasks assignments)
     private readonly Dictionary<Character, Task> tasks = new();
     private readonly Dictionary<(Character Npc, Hull Refuge), double> retries = new();
     private double nextProgressCheck;
+    internal Func<Character, bool>? NeedsTreatment { get; set; }
     internal Func<Character, Hull, bool>? IsKnownDanger { get; set; }
     internal Func<Character, Hull, bool>? IsPendingDanger { get; set; }
+    internal bool Busy(Character npc) => assignments.Managed(npc);
     internal bool IsResponding(Character npc) => tasks.ContainsKey(npc);
 
     internal Task? Get(Character npc, AvoidanceMode mode) =>
@@ -28,7 +30,6 @@ internal sealed class ThreatAvoidance(ResponseTasks assignments)
     internal void Move(Character npc, Hull refuge, Hull? sourceRoom, AvoidanceMode mode, double until = double.PositiveInfinity,
         WayPoint? anchor = null, Func<WayPoint, bool>? allowNode = null, bool hold = false)
     {
-        if (HasEmergencyWork(npc)) { return; }
         if (tasks.TryGetValue(npc, out var previous))
         {
             if (previous.Mode > mode && !previous.Goal.Abandon && !previous.Goal.IsCompleted) { return; }
@@ -40,25 +41,43 @@ internal sealed class ThreatAvoidance(ResponseTasks assignments)
             }
             Stop(npc, previous.Mode);
         }
-        var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
-        var goal = new ThreatAvoidanceMovement(refuge, npc, manager, mode, anchor, allowNode, hold);
         var kind = mode is AvoidanceMode.OutpostRod or AvoidanceMode.SubmarineRod
             ? ResponseTaskKind.RodAvoidance : ResponseTaskKind.GeigerAvoidance;
-        if (!assignments.TryStart(npc, kind, goal, () => Stop(npc, mode),
-            () => !goal.Abandon && !goal.IsCompleted && !refuge.Removed &&
-                ResponseEligibility.CanWork(npc) && (mode == AvoidanceMode.ContaminatedWait || IsSafeFor(npc, refuge))))
+        assignments.Personal(npc, "refuge", kind, Relevant, Start, priority: 1);
+
+        bool Relevant() => tasks.ContainsKey(npc) || npc.CurrentHull != null &&
+            (mode == AvoidanceMode.ContaminatedWait ? NeedsTreatment?.Invoke(npc) == true :
+                sourceRoom is { Removed: false } && (IsKnownDanger?.Invoke(npc, sourceRoom) == true ||
+                IsPendingDanger?.Invoke(npc, sourceRoom) == true) &&
+                (mode is AvoidanceMode.GeigerIdle or AvoidanceMode.OutpostRod || npc.CurrentHull == sourceRoom));
+
+        bool Start()
         {
-            return;
+            if (HasEmergencyWork(npc) || refuge.Removed || retries.ContainsKey((npc, refuge)) ||
+                npc.AIController is not HumanAIController ai || anchor?.Removed == true ||
+                mode != AvoidanceMode.ContaminatedWait && (!IsSafeFor(npc, refuge) ||
+                    IsKnownDanger?.Invoke(npc, refuge) == true || npc.CurrentHull is not { } current ||
+                    current != refuge && !HasRoute(npc, ai, current, refuge))) { return false; }
+            var manager = ai.ObjectiveManager;
+            var goal = new ThreatAvoidanceMovement(refuge, npc, manager, mode, anchor, allowNode, hold);
+            if (!assignments.TryStart(npc, kind, goal, () => Stop(npc, mode, pause: true),
+                () => !goal.Abandon && !goal.IsCompleted && !refuge.Removed &&
+                    ResponseEligibility.CanWork(npc) && (mode == AvoidanceMode.ContaminatedWait || IsSafeFor(npc, refuge))))
+            {
+                return false;
+            }
+            assignments.Describe(npc, refuge, mode.ToString());
+            tasks[npc] = new(mode, refuge, sourceRoom, goal, until, new MovementProgress(), anchor, hold);
+            manager.AddObjective(goal);
+            manager.SortObjectives();
+            return true;
         }
-        assignments.Describe(npc, refuge, mode.ToString());
-        tasks[npc] = new(mode, refuge, sourceRoom, goal, until, new MovementProgress(), anchor, hold);
-        manager.AddObjective(goal);
-        manager.SortObjectives();
     }
 
-    internal void Stop(Character npc, AvoidanceMode mode)
+    internal void Stop(Character npc, AvoidanceMode mode, bool pause = false)
     {
         if (Get(npc, mode) is not { } task) { return; }
+        if (!pause || task.Goal.IsCompleted) { assignments.FinishPersonal(npc, "refuge"); }
         tasks.Remove(npc);
         assignments.Reason(npc, task.Goal.IsCompleted ? "arrived" : task.Goal.Abandon ? "movement abandoned" :
             "danger or refuge changed");
@@ -107,7 +126,7 @@ internal sealed class ThreatAvoidance(ResponseTasks assignments)
             if (!task.Goal.Abandon && !task.Progress.IsStalled(npc, (ISpatialEntity?)task.Anchor ?? task.Refuge,
                 ai.ObjectiveManager.CurrentObjective == task.Goal, now)) { continue; }
             retries[(npc, task.Refuge)] = now + 12;
-            Stop(npc, task.Mode);
+            Stop(npc, task.Mode, pause: true);
         }
     }
 

@@ -51,7 +51,7 @@ internal sealed class ProtectionGear(ResponseTasks tasks, Action<Character, Inve
             }
             if (npc.IsIncapacitated || npc.IsHandcuffed || npc.CurrentHull is not { } room ||
                 !ThreatAvoidance.IsSafeFor(npc, room) || npc.InWater || isResponding(npc) ||
-                !tasks.CanStart(npc, ResponseTaskKind.ProtectionReturn) ||
+                tasks.Retained(npc, loan.Suit) || tasks.IsReserved(loan.Suit) || ResponseTasks.HasPlayerOrder(npc) ||
                 loan.Hazards.Any(rod => ExposedRod.IsExposed(rod) && ExposedRod.GetRoom(rod)?.Submarine == room.Submarine) ||
                 hasRadiation(npc, room) || tasks.HasKnownThreat(npc))
             {
@@ -63,7 +63,7 @@ internal sealed class ProtectionGear(ResponseTasks tasks, Action<Character, Inve
             {
                 try
                 {
-                    DebugTelemetry.Current?.Wait(loan.Suit, ResponseTaskKind.ProtectionReturn, $"#{npc.ID} safe for {now - loan.SafeSince:F0}/5s");
+                    DebugTelemetry.Current?.Record("equipment.return.wait", npc, loan.Suit, new { safeSeconds = now - loan.SafeSince }, true);
                 }
                 catch (System.Exception error) { Diagnostics.Fault(error); }
             }

@@ -95,11 +95,8 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
             }
             if (task.Abandon || !CanRespond(npc) || !ResponseEligibility.CanWork(npc) || npc.BothHandsDisabled ||
                 npc.CurrentHull?.Submarine != task.Submarine ||
-                (job.IsClosingCrate
-                    ? ExposedRod.GetRoom(rod)?.FireSources.Count > 0
-                    : (rod.ParentInventory != null && rod.GetRootInventoryOwner() != npc) ||
-                      !hazards.Any(source => source.Rod == rod && source.Room?.Submarine == task.Submarine &&
-                          source.Room.FireSources.Count == 0)))
+                !job.IsClosingCrate && ((rod.ParentInventory != null && rod.GetRootInventoryOwner() != npc) ||
+                    !hazards.Any(source => source.Rod == rod && source.Room?.Submarine == task.Submarine)))
             {
                 task.DebugReason = task.Abandon ? "objective abandoned" : npc.BothHandsDisabled ? "hands disabled" :
                     npc.CurrentHull?.Submarine != task.Submarine ? "left submarine" : "worker, source or room changed";
@@ -120,7 +117,6 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
         foreach (var hazard in hazards)
         {
             if (hazard.Rod.ParentInventory != null || hazard.Room?.Submarine is not { } sub ||
-                hazard.Room.FireSources.Count != 0 ||
                 retryAt.ContainsKey(hazard.Rod) || cleanupAssignments.IsAssigned(hazard.Rod) ||
                 PlayerPresent(hazard.Room))
             {
@@ -150,11 +146,10 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
             var candidates = Character.CharacterList.Where(npc =>
             {
                 if (npc.CurrentHull?.Submarine != sub || !CanRespond(npc) || !ResponseEligibility.CanWork(npc) ||
-                    npc.AIController is not HumanAIController ai) { return false; }
+                    npc.AIController is not HumanAIController) { return false; }
                 string? reason = npc.BothHandsDisabled ? "hands disabled" :
                     !radiation.KnowsRodAt(npc, hazard.Rod, hazard.Room) ? "location unknown" :
-                    cleanupAssignments.IsResponding(npc) ? "already cleaning" :
-                    FirefighterPreference.HasFireWork(ai.ObjectiveManager) ? "fire emergency" : null;
+                    null;
                 if (Diagnostics.Enabled)
                 {
                     try
@@ -177,13 +172,7 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
                 }
                 continue;
             }
-            var assignment = cleanupAssignments.Assign(hazard.Rod, sub, candidates,
-                () => Item.ItemList.Where(item => !item.Removed && OutpostEquipment.IsInSubmarine(item, sub)).ToArray(), now);
-            if (assignment is { } selected)
-            {
-                cleanupAssignments.Start(selected.Job, sub);
-            }
-            else { retryAt[hazard.Rod] = now + 3; }
+            cleanupAssignments.Assign(hazard.Rod, sub, candidates, now);
         }
     }
 
