@@ -192,13 +192,44 @@ internal sealed partial class OutpostScenarios
             ("spray transition wakes up during treatment", () => PlayerSpray(PlayerCase.Wakes)),
             ("spray transition death mid-dose", () => PlayerSpray(PlayerCase.MidDeath)),
             ("spray transition distant known corpse", () => KnownCorpse(true)),
-            ("spray transition missing emitter", () => KnownCorpse(false))
+            ("spray transition missing emitter", () => KnownCorpse(false)),
+            ("pickup regression: counter from the Dugong reactor cabinet", () => PickupStudy("reactorcab", "card", "counter", regression: "collect")),
+            ("pickup regression: retarget a moved counter", () => PickupStudy("reactorcab", "card", "counter", regression: "move")),
+            ("pickup regression: release an unavailable counter", () => PickupStudy("reactorcab", "card", "counter", regression: "deny")),
+            ("pickup regression: compare on-path and detour geometry", PickupGeometry),
+            ("pickup regression: replan without the reserved suit", () => PickupStudy("reactorcab", "onpath", "suit", regression: "lose suit")),
+            ("travel timing: minimum, margin and independent clocks", TravelClockRules),
+            ("travel timing: movement through safe water, ladders and rooms", TravelSpeeds),
+            ("travel timing: minimum budgets and replacement", CleanupBudgetRules),
+            ("travel timing: remote suit and tongs before delivery", () => TimedCleanup("remote")),
+            ("travel timing: remote crate with one return leg", () => TimedCleanup("remote-crate")),
+            ("travel timing: separate tank and shower clocks", () => PickupStudy("floor", "local", "shower", regression: "timed")),
+            ("travel timing: remote spray equipment and return", () => PickupStudy("floor", "local", "spray", regression: "timed"))
         };
         string? filter = Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER");
+        if (filter?.StartsWith("travel study", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            cases = TimeCases().ToArray();
+        }
+        if (filter?.StartsWith("route balance", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            cases = BalanceCases().ToArray();
+        }
+        if (filter?.StartsWith("pickup study", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            cases = PickupStudyCases().ToArray();
+        }
         if (!string.IsNullOrEmpty(filter))
         {
             cases = cases.Where(test => test.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToArray();
             Check(cases.Length != 0, "No scenario matched the filter.");
+        }
+        if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_REPEAT") is { Length: > 0 } repeat)
+        {
+            Check(cases.Length == 1 && !string.IsNullOrEmpty(filter), "Repeat requires one filtered scenario.");
+            Check(int.TryParse(repeat, out int count) && count > 0, "Expected a positive scenario repeat count.");
+            var selected = cases.Single();
+            cases = Enumerable.Range(1, count).Select(i => ($"{selected.Name} [{i}/{count}]", selected.Run)).ToArray();
         }
         int failures = 0;
         foreach (var scenario in cases) { RunCase(scenario.Name, scenario.Run); }
@@ -1266,11 +1297,12 @@ internal sealed partial class OutpostScenarios
 
     private void Advance(float seconds) => Until(() => false, seconds, failure: null);
 
-    private void Until(Func<bool> condition, float seconds, string? failure)
+    private void Until(Func<bool> condition, float seconds, string? failure, Action? beforeStep = null)
     {
         for (int frame = 0; frame < Math.Ceiling(seconds / Step); frame++)
         {
             if (condition()) { return; }
+            beforeStep?.Invoke();
             foreach (Character npc in Character.CharacterList.Where(npc =>
                 npc.CurrentHull?.Submarine == outpost && !characters.Contains(npc)).ToArray())
             {

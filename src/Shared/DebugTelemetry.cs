@@ -6,7 +6,7 @@ using Barotrauma;
 namespace EnhancedReactorAI;
 
 internal sealed record DebugJob(Character Npc, ResponseTaskKind Kind, Entity? Target, string Step,
-    Entity[] Resources, RadiationPlan? Plan);
+    Entity[] Resources, RadiationPlan? Plan, TravelTimer? Timer, double? Remaining);
 
 internal sealed partial class DebugTelemetry
 {

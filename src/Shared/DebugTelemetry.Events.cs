@@ -342,7 +342,7 @@ internal sealed partial class DebugTelemetry
         var plan = selected ?? rejected;
         var old = plans.GetValueOrDefault((npc, source));
         var legs = plan?.Routes.Select(r => new { target = (r.Travel.Target as Entity)?.ID,
-            suit = r.Travel.SuitAfter?.ID, r.Travel.CarrySourceAfter, r.Travel.CloseEnough,
+            step = r.Travel.Step.ToString(), resource = r.Travel.Resource.ID, suit = r.Travel.SuitAfter?.ID, r.Travel.CarrySourceAfter, r.Travel.CloseEnough,
             r.OverridePath, nodes = r.Path?.Nodes.Select(n => n.ID).ToArray() }).ToArray();
         string fingerprint = Json(new { accepted = selected != null, legs });
         bool changed = old.Signature != fingerprint;
@@ -350,8 +350,9 @@ internal sealed partial class DebugTelemetry
         plans[(npc, source)] = (fingerprint, id);
         Record("plan.review", npc, source, new { changed, previousPlanId = old.Id, accepted = selected != null,
             reason = selected != null ? "minimum feasible cost" : rejected != null ? "exposure limit" : reason,
-            blocked = blocked?.ID, plan?.Cost, plan?.Exposure, limit, legs,
-            costs = plan?.Routes.Select(r => new { r.Cost, r.Exposure }) }, true, "Calculated", planId: id);
+            blocked = blocked?.ID, plan?.Cost, plan?.Exposure, plan?.Seconds, limit, legs,
+            costs = plan?.Routes.Select(r => new { r.Cost, r.Exposure, r.Seconds, r.Travel.Pickup,
+                x = r.Arrival.X, y = r.Arrival.Y }) }, true, "Calculated", planId: id);
         if (changed && old.Id != 0)
         {
             replans++;

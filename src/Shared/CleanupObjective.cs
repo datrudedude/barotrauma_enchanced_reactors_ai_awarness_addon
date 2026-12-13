@@ -8,7 +8,6 @@ internal sealed class CleanupObjective(EngineerCleanup job, Submarine submarine,
 {
     private AIObjectiveGoTo? movement;
     private RadiationRoute? approved;
-    private MovementProgress progress = new();
     private double nextAction = Timing.TotalTimeUnpaused + (submarine.Info.IsOutpost ? 0.25 : 0);
     private bool released;
     internal string DebugReason = "cancelled: job or route invalid";
@@ -50,14 +49,23 @@ internal sealed class CleanupObjective(EngineerCleanup job, Submarine submarine,
         if (now >= nextAction)
         {
             nextAction = now + 0.25;
-            if (movement is { Abandon: true, IsCompleted: false } ||
-                movement is { Abandon: false, IsCompleted: false } &&
-                    progress.IsStalled(character, movement.Target, true, now))
+            if (movement != null && Job.Timer.Resource != null)
             {
-                Job.MarkMovementFailed(movement.Target);
-                DebugReason = "movement stalled or abandoned";
-                Cancel();
-                return;
+                string? failure = Job.Timer.Expired ? "transition timeout" :
+                    movement.Abandon && !movement.IsCompleted ? "movement abandoned" :
+                    Job.Timer.Progress.IsStalled(character, movement.Target, true, now) ? "movement stalled" : null;
+                if (failure != null)
+                {
+                    if (Job.SkipStalledGear(failure)) { StopMovement(); }
+                    else
+                    {
+                        Job.EndTravel(failure);
+                        Job.MarkMovementFailed(movement.Target);
+                        DebugReason = failure;
+                        Cancel();
+                        return;
+                    }
+                }
             }
             bool continuing = assignments.Continue(Job, now, Move, StopMovement);
             assignments.DebugStep(Job);
@@ -67,6 +75,7 @@ internal sealed class CleanupObjective(EngineerCleanup job, Submarine submarine,
                 return;
             }
         }
+        if (movement != null && Job.Timer.Resource == null) { StopMovement(); }
         movement?.TryComplete(deltaTime);
         if (movement is { IsCompleted: false, Abandon: false } && approved != null &&
             !assignments.CheckNativePath(Job, ai, approved))
@@ -77,16 +86,13 @@ internal sealed class CleanupObjective(EngineerCleanup job, Submarine submarine,
 
     private void Move(ISpatialEntity target)
     {
-        approved = Job.Route?.Routes.FirstOrDefault(route => route.Travel.Target == target);
+        if (approved?.Travel.Step != Job.ActiveRoute?.Travel.Step || approved?.Travel.Resource != Job.ActiveRoute?.Travel.Resource) { StopMovement(); }
+        approved = Job.ActiveRoute;
         if (approved != null) { RadiationRoutePlanner.Install(ai, character, approved); }
         if (movement is { Abandon: false, IsCompleted: false } && movement.Target == target) { return; }
-        if (movement?.Target != target) { progress = new MovementProgress(); }
-        movement = new AIObjectiveGoTo(target, character, objectiveManager, getDivingGearIfNeeded: false)
-        {
-            IgnoreIfTargetDead = false,
-            AllowGoingOutside = false,
-            SpeakIfFails = false
-        };
+        bool closer = movement?.Target == target;
+        if (closer) { DebugTelemetry.Approach(character, target as Entity, "cleanup outside reach"); }
+        movement = new PickupTravel(target, character, objectiveManager, closer);
         if (Job.UsesOcean) { movement.ExtraNodeFilter = node => node.Waypoint.CurrentHull?.Submarine == Submarine; }
     }
 

@@ -71,6 +71,10 @@ After the last assignment, workers drop tools and spare supplies they picked up 
 
 The informed NPC with the lowest subjective threat and a viable route gets the cleanup assignment. The NPC compares going directly with fetching a suit, tongs or both. A usable suit needs oxygen. Tongs reduce the carrier's assessed risk from the rod in their grip. Other nearby sources continue to affect the carrier.
 
+Workers compare movement cost plus half the exposure they expect along the way. Cleanup allows up to 45 units of estimated exposure. Gear within reach along the route adds no separate pickup fee. A detour must save enough exposure to offset the extra travel. If the crate is already beside the rod, there may be no carrying distance for tongs to protect. If optional gear becomes unavailable, the worker can continue without it when the remaining route is safe enough.
+
+Workers allow 50% extra travel time for each trip during cleanup or decontamination, with at least five seconds for a trip. Going to a distant cabinet leaves the next trip its own time. Five seconds without movement progress can still end an approach. Longer cleanup plans can exceed the usual 40 seconds on a submarine or 75 seconds at an outpost. Treatment can continue while it makes progress.
+
 If the tongs reject a rod or lose it in transit, the NPC tries picking the rod up directly. Another NPC can take over if pickup or movement fails.
 
 The assigned worker announces the start and confirmed completion of cleanup. Confirmation clears that rod's alert for the NPCs who knew about it. Other sources and readings without a known source retain their independent alerts.

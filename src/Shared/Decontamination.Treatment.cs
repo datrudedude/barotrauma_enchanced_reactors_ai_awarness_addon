@@ -24,11 +24,15 @@ internal sealed partial class Decontamination
         private RadiationRoute? approved;
         private RadiationPlan? approvedPlan;
         internal RadiationPlan? DebugPlan => approvedPlan;
-        private MovementProgress progress = new();
+        internal TravelTimer Timer { get; } = new(worker);
+
+        private void Arrived(Entity item)
+        {
+            if (Timer.Resource == item) { Timer.End("arrived"); }
+        }
         private double nextTravelReview;
         private bool usedDevice;
         private bool announcedSpray;
-        private double suitDeadline = Timing.TotalTimeUnpaused + 6;
         private double? noProgressSince;
         private double? doorBlockedSince;
         private float? previousContamination;
@@ -87,7 +91,6 @@ internal sealed partial class Decontamination
             }
             Tank = replacement.Tank;
             Suit = replacement.Suit;
-            suitDeadline = Timing.TotalTimeUnpaused + 6;
             landing = null;
             missedLandings.Clear();
             ladderApproach = false;
@@ -209,7 +212,7 @@ internal sealed partial class Decontamination
         private bool PrepareSuit(float deltaTime)
         {
             if (Suit is not { } suit) { return false; }
-            if (Timing.TotalTimeUnpaused >= suitDeadline || !OutpostEquipment.IsUsableSuit(suit) ||
+            if (!OutpostEquipment.IsUsableSuit(suit) ||
                 !OutpostEquipment.CanAccess(suit, character, coordinator.protection.Tasks))
             {
                 ReleaseSuit();
@@ -221,7 +224,9 @@ internal sealed partial class Decontamination
             }
             else
             {
-                coordinator.protection.Equip(character, suit, Array.Empty<Item>());
+                Arrived(suit);
+                bool equipped = coordinator.protection.Equip(character, suit, Array.Empty<Item>());
+                DebugTelemetry.Received(character, suit, "treatment suit", equipped);
             }
             ReleaseSuit();
             return false;
@@ -229,6 +234,7 @@ internal sealed partial class Decontamination
 
         private void ReleaseSuit()
         {
+            if (Timer.Step == TravelStep.Suit) { Timer.End("suit unavailable"); }
             coordinator.Release(this, Suit);
             Suit = null;
         }
@@ -237,6 +243,7 @@ internal sealed partial class Decontamination
         {
             if (LoadedTank(Device) is { } loaded)
             {
+                if (Timer.Step == TravelStep.Tank) { Timer.End("tank loaded"); }
                 return SetTank(loaded);
             }
             LeaveShower();
@@ -255,9 +262,10 @@ internal sealed partial class Decontamination
             }
             if (!OutpostEquipment.CanReachItem(character, tank))
             {
-                GoTo(AccessPoint(tank), deltaTime);
+                GoTo(AccessPoint(tank), deltaTime, tankPickup: true);
                 return false;
             }
+            Arrived(tank);
             coordinator.Inspect(character, tank.ParentInventory);
             if (!OutpostEquipment.CanReachItem(character, Device))
             {
@@ -269,6 +277,7 @@ internal sealed partial class Decontamination
                 GoTo(AccessPoint(Device), deltaTime);
                 return false;
             }
+            Arrived(Device);
             if (Device.GetComponent<ItemContainer>() is not { Locked: false } container ||
                 container.Inventory.Capacity != 1 || container.Inventory.HowManyCanBePut(tank.Prefab, 0, tank.Condition) <= 0 &&
                 container.Inventory.GetItemAt(0) == null)
@@ -278,7 +287,9 @@ internal sealed partial class Decontamination
             }
             var old = container.Inventory.GetItemAt(0);
             old?.Drop(character);
-            if (!container.Inventory.TryPutItem(tank, character))
+            bool inserted = container.Inventory.TryPutItem(tank, character);
+            DebugTelemetry.Received(character, tank, "load tank", inserted);
+            if (!inserted || tank.ParentInventory != container.Inventory)
             {
                 if (old != null) { container.Inventory.TryPutItem(old, character); }
                 Abandon = true;
@@ -291,6 +302,7 @@ internal sealed partial class Decontamination
         {
             if (Tank == item) { return true; }
             if (!coordinator.Reserve(this, item)) { Abandon = true; return false; }
+            if (Timer.Step == TravelStep.Tank) { Timer.End("tank replaced"); }
             coordinator.Release(this, Tank);
             Tank = item;
             return true;
@@ -298,13 +310,17 @@ internal sealed partial class Decontamination
 
         private bool CarryTank(Item tank)
         {
-            if (character.Inventory.TryPutItem(tank, character, new[] { InvSlotType.Any })) { return true; }
+            bool stored = character.Inventory.TryPutItem(tank, character, new[] { InvSlotType.Any });
+            DebugTelemetry.Received(character, tank, "carry tank", stored);
+            if (stored && tank.ParentInventory == character.Inventory) { return true; }
             // A carried sprayer occupies both hands. Put it down while fetching a refill if the pockets are full.
             if (!Shower && Device.GetRootInventoryOwner() == character && character.HeldItems.Contains(Device))
             {
                 Device.Drop(character);
             }
-            return character.Inventory.TryPutItem(tank, character, new[] { InvSlotType.LeftHand, InvSlotType.RightHand });
+            bool held = character.Inventory.TryPutItem(tank, character, new[] { InvSlotType.LeftHand, InvSlotType.RightHand });
+            DebugTelemetry.Received(character, tank, "hold tank", held);
+            return held && character.HeldItems.Contains(tank);
         }
 
         private void UseShower(float deltaTime)
@@ -316,6 +332,7 @@ internal sealed partial class Decontamination
                 return;
             }
             SteeringManager.Reset();
+            Arrived(Device);
             coordinator.DebugStep(character, "Use shower");
             if (controller!.User != character)
             {
@@ -333,10 +350,16 @@ internal sealed partial class Decontamination
                 GoTo(AccessPoint(Device), deltaTime);
                 return;
             }
-            if (!character.HeldItems.Contains(Device) && !character.Inventory.TryPutItem(Device, character, Hands))
+            Arrived(Device);
+            if (!character.HeldItems.Contains(Device))
             {
-                Abandon = true;
-                return;
+                bool equipped = character.Inventory.TryPutItem(Device, character, Hands);
+                DebugTelemetry.Received(character, Device, "sprayer", equipped);
+                if (!equipped || !character.HeldItems.Contains(Device))
+                {
+                    Abandon = true;
+                    return;
+                }
             }
             if (Device.GetComponent<RepairTool>() is not { } nozzle) { Abandon = true; return; }
             var aim = Target.AnimController.GetLimb(AimPoints[aimIndex])?.WorldPosition ??
@@ -391,6 +414,7 @@ internal sealed partial class Decontamination
                 return;
             }
             if (travel?.Target == Target || travel?.Target is WayPoint) { travel = null; }
+            if (Timer.Step is TravelStep.Patient or TravelStep.Landing) { Timer.End("arrived"); }
             // After a climb the hands can settle at a different height. Leave room for the
             // barrel offset without backing out of range of a high target.
             double now = Timing.TotalTimeUnpaused;
@@ -548,13 +572,15 @@ internal sealed partial class Decontamination
 
         private sealed class TreatmentTravel : AIObjectiveGoTo
         {
-            internal TreatmentTravel(Entity destination, Character npc, AIObjectiveManager manager, float closeEnough = 0)
+            internal TreatmentTravel(Entity destination, Character npc, AIObjectiveManager manager, float closeEnough = 0,
+                bool closer = false)
                 : base(destination, npc, manager, minimumCloseEnoughDistance: closeEnough, getDivingGearIfNeeded: false)
             {
                 AllowGoingOutside = false;
                 IgnoreIfTargetDead = false;
                 SpeakIfFails = false;
                 ExtraNodeFilter = node => node.Waypoint.CurrentHull is { } room && ThreatAvoidance.IsSafeFor(npc, room);
+                if (closer) { CloseEnough = 20; }
                 if (destination is WayPoint point)
                 {
                     endNodeFilter = node => node.Waypoint == point;
@@ -606,10 +632,9 @@ internal sealed partial class Decontamination
                 {
                     landing = selected.Value.Choice;
                     travel = new TreatmentTravel(landing, character, objectiveManager);
-                    progress = new MovementProgress();
                     HumanAIController.PathSteering.ResetPath();
                 }
-                Approve(selected.Value.Plan, landing);
+                Approve(selected.Value.Plan, landing, TravelStep.Landing);
             }
             if (!Follow(travel, landing, deltaTime)) { DeferSpray(); }
 
@@ -625,7 +650,7 @@ internal sealed partial class Decontamination
             (WayPoint Choice, RadiationPlan Plan)? Choose(IEnumerable<WayPoint> points) =>
                 coordinator.planner.Choose(character, Target, character.CurrentHull?.Submarine, RouteProfile.Spray,
                     points.Select(point => new RadiationRoutePlanner.Variant<WayPoint>(point,
-                        new[] { new RadiationTravel(point) })), room => ThreatAvoidance.IsSafeFor(character, room));
+                        new[] { new RadiationTravel(point, TravelStep.Landing, point) })), room => ThreatAvoidance.IsSafeFor(character, room));
         }
 
         private void DeferSpray()
@@ -692,13 +717,19 @@ internal sealed partial class Decontamination
             noProgressSince ??= Timing.TotalTimeUnpaused;
         }
 
-        private bool GoTo(Entity destination, float deltaTime, bool optional = false, float closeEnough = 0)
+        private bool GoTo(Entity destination, float deltaTime, bool optional = false, float closeEnough = 0, bool tankPickup = false)
         {
-            if (travel?.Target != destination)
+            var step = optional ? TravelStep.Suit : tankPickup ? TravelStep.Tank : destination == Target ? TravelStep.Patient :
+                Shower ? TravelStep.Shower : TravelStep.Sprayer;
+            if (travel?.Target != destination || approved?.Travel.Step != step)
             {
-                progress = new MovementProgress();
                 nextTravelReview = 0;
                 travel = new TreatmentTravel(destination, character, objectiveManager, closeEnough);
+            }
+            else if (travel.IsCompleted && destination != Target && destination is not WayPoint)
+            {
+                DebugTelemetry.Approach(character, destination, "treatment equipment outside reach");
+                travel = new TreatmentTravel(destination, character, objectiveManager, closeEnough, closer: true);
             }
             if (Timing.TotalTimeUnpaused >= nextTravelReview)
             {
@@ -719,7 +750,7 @@ internal sealed partial class Decontamination
                     }
                     return false;
                 }
-                Approve(plan.Value.Plan, destination);
+                Approve(plan.Value.Plan, destination, step);
             }
             if (Follow(travel, destination, deltaTime)) { return true; }
             travel = null;
@@ -728,28 +759,36 @@ internal sealed partial class Decontamination
                 retryLanding = true;
                 nextTravelReview = 0;
             }
-            else if (!optional) { FailureReason = "equipment travel failed"; Abandon = true; }
+            else if (!optional && !coordinator.TryReplacePlan(this)) { FailureReason = "equipment travel failed"; Abandon = true; }
             return false;
         }
 
-        private void Approve(RadiationPlan route, Entity destination)
+        private void Approve(RadiationPlan route, Entity destination, TravelStep step)
         {
             approvedPlan = route;
             if (ResponseTrace.Enabled) { ResponseTrace.Write(() => $"move npc={character.ID} room={character.CurrentHull?.ID} target={destination.ID} exposure={approvedPlan.Exposure}"); }
-            approved = approvedPlan.Routes.FirstOrDefault(leg => leg.Travel.Target == destination);
+            approved = approvedPlan.Routes.FirstOrDefault(leg => leg.Travel.Step == step);
             if (approved != null) { RadiationRoutePlanner.Install(HumanAIController, character, approved); }
         }
 
         private bool Follow(AIObjectiveGoTo movement, Entity destination, float deltaTime)
         {
+            if (approved == null) { Timer.End("missing route"); return false; }
+            // Treatment progress is measured while applying a dose, not during a separate trip.
+            noProgressSince = null;
+            Timer.Start(approved);
             movement.TryComplete(deltaTime);
-            if (!movement.IsCompleted && !movement.Abandon && approved != null && approvedPlan != null &&
+            if (!movement.IsCompleted && !movement.Abandon && approvedPlan != null &&
                 !coordinator.planner.CheckNativePath(HumanAIController, character, Target,
                     Shower ? RouteProfile.Shower : RouteProfile.Spray, approvedPlan, approved))
             {
                 nextTravelReview = Timing.TotalTimeUnpaused;
             }
-            return !movement.Abandon && !progress.IsStalled(character, destination, active: true, Timing.TotalTimeUnpaused);
+            string? failure = Timer.Expired ? "transition timeout" : movement.Abandon ? "movement abandoned" :
+                Timer.Progress.IsStalled(character, destination, active: true, Timing.TotalTimeUnpaused) ? "movement stalled" : null;
+            if (failure == null) { return true; }
+            Timer.End(failure);
+            return false;
         }
 
         private void LeaveShower()
@@ -761,6 +800,7 @@ internal sealed partial class Decontamination
 
         internal void Release()
         {
+            Timer.End("released");
             LeaveShower();
             if (character.Removed || character.IsDead || Device.Removed || Shower ||
                 Device.GetRootInventoryOwner() != character) { return; }

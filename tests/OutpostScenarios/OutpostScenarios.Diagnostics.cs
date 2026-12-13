@@ -1,6 +1,8 @@
 using System.Reflection;
 using System.IO.Compression;
 using System.Text.Json;
+using System.Xml.Linq;
+using Barotrauma;
 
 internal sealed partial class OutpostScenarios
 {
@@ -32,6 +34,18 @@ internal sealed partial class OutpostScenarios
             const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Static;
             const BindingFlags instance = BindingFlags.NonPublic | BindingFlags.Instance;
             var round = type.GetField("round", flags)!.GetValue(null);
+            if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER")?
+                .StartsWith("pickup study", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                var plugin = typeof(GameMain).Assembly.GetType("Barotrauma.PluginData", true)!;
+                var hooks = (IEnumerable<Delegate>)plugin.GetMethod("GetHooks", flags)!
+                    .MakeGenericMethod(typeof(PluginCampaignSaveDelegate)).Invoke(null, null)!;
+                var save = hooks.OfType<PluginCampaignSaveDelegate>().Single(h => h.Method.DeclaringType?.Assembly == type.Assembly);
+                var xml = new XElement("campaign", new XAttribute("probe", 1));
+                var original = new XElement(xml);
+                save(GameMain.GameSession.Campaign!, xml);
+                Check(XNode.DeepEquals(original, xml), "Pickup report changed campaign XML.");
+            }
             if (level.Equals("off", StringComparison.OrdinalIgnoreCase))
             {
                 Check(round == null, "Off created a report.");
@@ -78,6 +92,42 @@ internal sealed partial class OutpostScenarios
                 string code = e.GetProperty("code").GetString()!;
                 codes.Add(code);
                 bool diagnostic = level.Equals("Diagnostic", StringComparison.OrdinalIgnoreCase);
+                if (code is "pickup.travel" or "pickup.route" or "pickup.reach" or "route.excluded")
+                {
+                    Check(!level.Equals("Basic", StringComparison.OrdinalIgnoreCase), "Detailed pickup leaked into Basic.");
+                }
+                if (code == "movement.transition")
+                {
+                    var transition = e.GetProperty("data");
+                    Check(transition.GetProperty("elapsed").GetDouble() >= 0 &&
+                        transition.GetProperty("outcome").GetString() != null, "Missing transition result.");
+                    var timing = transition.GetProperty("timing");
+                    if (level.Equals("Basic", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Check(timing.ValueKind == JsonValueKind.Null, "Detailed timing leaked into Basic.");
+                    }
+                    else
+                    {
+                        double predicted = timing.GetProperty("predicted").GetDouble();
+                        Check(predicted >= 0 && timing.GetProperty("limit").GetDouble() == Math.Max(5, 1.5 * predicted),
+                            "Telemetry allowance differs from the trip estimate.");
+                    }
+                }
+                if (code == "cleanup.budget")
+                {
+                    var budget = e.GetProperty("data");
+                    double expected = Math.Max(budget.GetProperty("minimum").GetDouble(),
+                        budget.GetProperty("movement").GetDouble() + budget.GetProperty("actions").GetDouble());
+                    Check(Math.Abs(expected - budget.GetProperty("total").GetDouble()) < 0.0001, "Wrong total budget.");
+                }
+                if (code == "pickup.result")
+                {
+                    var result = e.GetProperty("data");
+                    Check(result.GetProperty("interactionId").TryGetInt32(out _) &&
+                        result.GetProperty("returned").ValueKind is JsonValueKind.True or JsonValueKind.False &&
+                        (result.GetProperty("after").ValueKind == JsonValueKind.Null) ==
+                            level.Equals("Basic", StringComparison.OrdinalIgnoreCase), "Unexpected pickup result.");
+                }
                 if (code == "spray.position")
                 {
                     var position = e.GetProperty("data");

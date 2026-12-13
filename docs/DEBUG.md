@@ -78,6 +78,31 @@ Start with `summary.txt` for frequent retries and end reasons. Check `session.js
 
 The `snapshots` folder contains state JSON and, in Diagnostic, timeline JSONL. Repeated attempts, stalls, a failed transfer, spending charge without improvement and a missing assignment can trigger captures. The timeline retains up to ten preceding seconds and adds up to three seconds afterward while recording continues. Save again after that interval to include the tail.
 
+### Equipment pickup
+
+Follow a `CounterPickup` task across attempts. In Basic, `pickup.stopped` identifies the first failed pickup update condition. A deadline and an abandoned goal share the older travel failure message. Cancellations by the task manager can appear only in `attempt.ended`.
+
+In Detailed, check the observations in order.
+
+1. `equipment.considered` shows access and ownership. `pickup.route` shows whether the route filter accepted the item. Same-room candidates skip pathfinding. A failed search can prevent assignment altogether.
+2. `pickup.travel` shows the counter goal, remaining time, completion, abandonment and whether the goal is current. Compare its target with the access point if the counter moved.
+3. `pickup.reach` covers world items and personal inventory. Compare the worker's room with the access point and read `before` for the item's state. A null `interact` means that check was skipped. Distance alone cannot establish access.
+4. Basic `pickup.result` distinguishes the return value of a counter transfer, cleanup equip, tank insertion or sprayer equip call from observed ownership and equipment. Detailed adds `after` with the container and slot. A tank can be loaded while the sprayer is still in a cabinet. Check treatment progress separately.
+
+For a rod, compare `route.alternative` suit, tongs, destination, cost and exposure with `plan.review`. The same cabinet can appear on two legs. `route.excluded` records blocked legs or exhausted query budgets. Basic `cleanup.gear` shows the choice and the end of preparation, including what the worker equipped. Selection can precede reservation. Detailed adds equipment excluded during reevaluation. Older reports used expiry flags for the fixed preparation timers. Check `cleanup.transfer` for the actual pickup method.
+
+### Travel timing
+
+Follow `movement.transition` by worker, attempt, step and resource. Basic gives the start, end, outcome and elapsed seconds. Distinguish `transition timeout`, `movement stalled`, abandonment and the overall `cleanup.timeout`. The task summary records total attempt duration. A new goal for the same resource does not imply a fresh allowance.
+
+Detailed adds `timing` with predicted and allowed seconds, time remaining and the actual-to-predicted ratio (null for a zero prediction). Check `cleanup.budget` for the minimum, movement including prior trips, action allowance and total. Compare `seconds` on `route.alternative` and `plan.review` with individual legs. A `risk.segment` can have nonzero duration and zero contribution. Candidate edge calculations have `route=false`. Multiple route alternatives and reviews can cover the same geometry, so use the selected plan for totals. Diagnostic task snapshots include the current transition and remaining assignment time.
+
+Look for `pickup.approach` after native arrival without access or a change of target. A closer approach can belong to the same attempt. Use `cleanup.gearSkipped` to identify an item released during preparation and follow the revised plan before counting a failed job.
+
+In Detailed, compare `movement` and individual `legs` in `route.alternative` with the corresponding entries in `plan.review.costs`. Arrival coordinates are estimates. Compare Diagnostic `plannedPickups` with `pickupLocations` to distinguish a predicted stop from the physical cabinet. Check `weight` and `tongsProtection` separately. The segment factors in `risk.segment` show the applied reduction. Tongs cannot reduce travel exposure when the plan ends at rod pickup.
+
+In Diagnostic, compare `tasks[].pickupLocations` for reserved items with the actor's objective, subobjective, path and room. A native goal can finish and idle work resume between counter checks. Leave the result of an unsampled interaction unknown.
+
 ### Treatment transitions
 
 Basic records `treatment.posture` with the old and new state and `threat.corpse` with the original threat ID and the state of the emitter handoff. Follow the same attempt ID across a collapse or recovery. Detailed adds `spray.position` on changes of approach, with both rooms, distance and reach. Diagnostic adds the door ID and gap opening when available. Compare `AcrossOpening` and `Blocked` with `spray.projection` and `treatment.result` to check actual progress.

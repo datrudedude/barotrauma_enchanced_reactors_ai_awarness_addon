@@ -90,7 +90,7 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
     private (EngineerCleanup.Choice Choice, RadiationPlan Plan)? FindPlan(Character npc, Item rod, Submarine submarine,
         Item[] items, bool allowOcean, EngineerCleanup? job = null)
     {
-        var available = items.Where(item => tasks.CanPlan(item, npc)).ToArray();
+        var available = items.Where(item => job?.Skipped(item) != true && tasks.CanPlan(item, npc)).ToArray();
         var choices = available.Where(item => (!submarine.Info.IsOutpost || item.GetComponent<Reactor>() == null) &&
                 EngineerCleanup.AcceptsRod(item, rod, npc))
             .OrderBy(item => Vector2.DistanceSquared(item.WorldPosition, rod.WorldPosition)).ThenBy(item => item.ID)
@@ -155,7 +155,7 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
     private (EngineerCleanup.Choice Choice, RadiationPlan Plan)? Evaluate(Character npc, Item rod, Submarine submarine,
         IEnumerable<EngineerCleanup.Choice> choices, EngineerCleanup? job) =>
         planner.Choose(npc, rod, submarine, RouteProfile.Cleanup,
-            choices.Select(choice => job?.AvailableGear(choice, Timing.TotalTimeUnpaused) ?? choice).Distinct().Select(choice =>
+            choices.Select(choice => job?.AvailableGear(choice) ?? choice).Distinct().Select(choice =>
             new RadiationRoutePlanner.Variant<EngineerCleanup.Choice>(choice,
                 job?.Remaining(choice) ?? EngineerCleanup.Travel(npc, rod, choice), choice.Tongs)),
             room => room.Submarine == submarine && room.FireSources.Count == 0 &&
@@ -168,6 +168,11 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
         if (!job.CanChangeChoice) { return true; }
         if (job.CanUseChoice && Evaluate(job.Responder, job.Rod, station, new[] { current }, job) is { } plan)
         {
+            if (!job.IsCarrying)
+            {
+                if (current.Suit is { } suit && plan.Choice.Suit == null) { job.SkipGear(suit, "suit excluded on review"); }
+                if (current.Tongs is { } grip && plan.Choice.Tongs == null) { job.SkipGear(grip, "tongs excluded on review"); }
+            }
             job.Route = plan.Plan;
             return true;
         }
@@ -184,7 +189,7 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
             return false;
         }
         foreach (var item in current.Resources.Except(replacement.Choice.Resources)) { tasks.ReleaseResource(job, item); }
-        job.ChangeChoice(replacement.Choice, now);
+        job.ChangeChoice(replacement.Choice);
         job.Route = replacement.Plan;
         if (Diagnostics.Enabled)
         {

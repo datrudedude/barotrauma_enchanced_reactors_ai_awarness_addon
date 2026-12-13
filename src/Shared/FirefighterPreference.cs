@@ -281,8 +281,8 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
             var travel = getSuit ?? CurrentSubObjective as AIObjectiveGoTo;
             if (lastTravel != travel)
             {
+                if (travel?.Target != lastTravel?.Target) { progress = new MovementProgress(); }
                 lastTravel = travel;
-                progress = new MovementProgress();
             }
             if (travel is not { IsCompleted: false }) { return false; }
             bool active = objectiveManager.CurrentObjective == this;
@@ -314,21 +314,20 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
             }
             if (OutpostEquipment.CanReachItem(character, Suit, tasks: tasks))
             {
-                if (!protection.Equip(character, Suit, threats.Rods.Values.Where(rod => rod.Room == Room).Select(rod => rod.Rod)))
+                bool equipped = protection.Equip(character, Suit, threats.Rods.Values.Where(rod => rod.Room == Room).Select(rod => rod.Rod));
+                DebugTelemetry.Received(character, Suit, "fire suit", equipped);
+                if (!equipped)
                 {
                     Abandon = true;
                 }
                 return;
             }
             var target = RadiationRoutePlanner.AccessPoint(Suit);
-            if (getSuit?.Target != target)
+            if (getSuit?.Target != target || getSuit.IsCompleted)
             {
-                getSuit = new AIObjectiveGoTo(target, character, objectiveManager, getDivingGearIfNeeded: false)
-                {
-                    IgnoreIfTargetDead = false,
-                    AllowGoingOutside = false,
-                    SpeakIfFails = false
-                };
+                bool closer = getSuit?.Target == target;
+                if (closer) { DebugTelemetry.Approach(character, Suit, "fire suit outside reach"); }
+                getSuit = new PickupTravel(target, character, objectiveManager, closer);
             }
             getSuit.TryComplete(deltaTime);
             if (getSuit.Abandon) { Abandon = true; }
