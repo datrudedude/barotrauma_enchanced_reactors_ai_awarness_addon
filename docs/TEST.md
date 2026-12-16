@@ -206,10 +206,11 @@ During player exposure verification, the outpost handoff missed the initial assi
 
 ### Intermittent results during ER 1.0.37 verification
 
-One Windows server-only run with Detailed recording missed two checks. Both passed five unchanged repetitions in isolation. Use the following filter fragments with `ENHANCED_REACTOR_SCENARIO_REPEAT=5`, then clear the filter and repeat count for a full run.
+One Windows server-only run with Detailed recording missed the first two checks below. Both passed five unchanged repetitions in isolation. Longer runs reproduced the passenger issue and a separate contact timing issue. Use the filter fragments below with `ENHANCED_REACTOR_SCENARIO_REPEAT=40`, then clear the filter and repeat count for a full run.
 
 - `submarine radiation memory`: the crew member's Geiger retreat ended at 324.02 seconds. No new retreat started during the firefighting check. The failure dump showed the native `find safety` objective, not addon avoidance. The scenario still requires a firefighting objective within four seconds.
-- `compartment with a known carried rod`: the rod resolved at 1135.50 seconds. At 1136.00 both candidates saw a Quiet environment. The engineer won on route cost (0.774 versus the protected passenger's 0.804) and picked up the sprayer. The scenario still requires the passenger to get the assignment within eight seconds. Compare `treatment.environment`, `queue.candidate` and `attempt.started` before diagnosing a stale rod blocker.
+- `compartment with a known carried rod`: the rod resolved at 1135.50 seconds. At 1136.00 both candidates saw a Quiet environment. The engineer won on route cost (0.774 versus the protected passenger's 0.804) and picked up the sprayer. Windows PR checks also missed the passenger assignment. In isolated repetition 2 of 20, the engineer again had the cheaper route (0.769 versus 0.801). After rod removal the fixture now holds both candidates at their starting positions until the first assignment. The planner must still block both workers while the rod is present, assign the passenger within eight seconds and deliver treatment within twenty seconds.
+- `personal exposure: medium contact threshold`: in repetition 8 of 20, `exposure.contact` started at 51.00 on the native frame advanced by item creation. The first controlled sample was at 51.25, so the nominal 2.75-second assertion ran at 54.00, exactly three seconds after contact began. The fixture now keeps the NPC out of range until the item exists. The original checks still reject recognition at 2.75 seconds, require it at three seconds for Medium and reject it for Low.
 
 ## Reading the results
 

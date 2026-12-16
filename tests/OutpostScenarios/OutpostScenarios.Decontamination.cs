@@ -257,6 +257,8 @@ internal sealed partial class OutpostScenarios
         var passenger = SpawnCharacter("assistant", -75, compartment: compartment);
         var patient = SpawnCharacter("assistant", 70, compartment: compartment);
         var engineer = SpawnCharacter("engineer", -125, compartment: compartment);
+        var passengerStart = passenger.WorldPosition;
+        var engineerStart = engineer.WorldPosition;
         passenger.IsEscorted = true;
         passenger.TeamID = CharacterTeamType.FriendlyNPC;
         foreach (var npc in new[] { passenger, patient, engineer }) { HoldPosition(npc); }
@@ -291,8 +293,15 @@ internal sealed partial class OutpostScenarios
                 "A known carried rod did not block treatment in the patient's compartment.");
             rod.Remove();
         }
+        // Retreat after the rod disappears can reverse the route costs before the first bid.
+        void PositionCandidates()
+        {
+            if (TreatmentOf(passenger) != null || TreatmentOf(engineer) != null) { return; }
+            passenger.TeleportTo(passengerStart);
+            engineer.TeleportTo(engineerStart);
+        }
         Until(() => Property(TreatmentOf(passenger), "Target") == patient, 8,
-            "The protected passenger did not get the treatment assignment.");
+            "The protected passenger did not get the treatment assignment.", withRod ? PositionCandidates : null);
         Check(TreatmentOf(engineer) == null, "The unprotected engineer was assigned instead of the passenger.");
         Until(() => tank.Condition < tank.MaxCondition && ContaminationOf(patient) < 40, 20,
             "The passenger did not deliver treatment.");
