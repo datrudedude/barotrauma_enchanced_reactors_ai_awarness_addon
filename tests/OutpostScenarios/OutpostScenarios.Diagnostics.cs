@@ -24,10 +24,10 @@ internal sealed partial class OutpostScenarios
         if (level.Equals("off", StringComparison.OrdinalIgnoreCase)) { mode.SetValue(null, Enum.Parse(mode.PropertyType, level, true)); }
         else { Command("level", level); }
         Check(mode.GetValue(null)!.ToString()!.Equals(level, StringComparison.OrdinalIgnoreCase), "Incorrect level.");
-        return new ReportCheck(type, level);
+        return new ReportCheck(type, level, LegacyRods);
     }
 
-    private sealed class ReportCheck(Type type, string level) : IDisposable
+    private sealed class ReportCheck(Type type, string level, bool legacyRods) : IDisposable
     {
         public void Dispose()
         {
@@ -90,6 +90,7 @@ internal sealed partial class OutpostScenarios
             var patients = new HashSet<int>();
             var treatments = new HashSet<int>();
             bool linkedTreatment = false;
+            bool loadedReactor = false, rejectedReactor = false;
             bool observedSymptoms = false, delayedPatient = false;
             bool excludedStart = false, rejectedRefuge = false, heldTongs = false, highBackground = false;
             var landings = new HashSet<string>();
@@ -99,6 +100,23 @@ internal sealed partial class OutpostScenarios
                 var e = doc.RootElement;
                 string code = e.GetProperty("code").GetString()!;
                 codes.Add(code);
+                if (code is "reactor.leak" or "cleanup.reactorRejected")
+                {
+                    var data = e.GetProperty("data");
+                    Check(!level.Equals("Basic", StringComparison.OrdinalIgnoreCase) &&
+                        e.GetProperty("confidence").GetString() == "Calculated" &&
+                        data.GetProperty("conditionPercentage").GetDouble() < 75, "Invalid reactor decision.");
+                    if (code == "reactor.leak")
+                    {
+                        loadedReactor |= data.GetProperty("availableFuel").GetDouble() >= 200 &&
+                            data.GetProperty("level").GetString() == "Extreme";
+                    }
+                    else
+                    {
+                        rejectedReactor |= data.GetProperty("reactor").TryGetInt32(out _) &&
+                            data.GetProperty("reason").GetString() == "projected leak";
+                    }
+                }
                 if (code == "refuge.selected")
                 {
                     var selected = e.GetProperty("data");
@@ -269,6 +287,10 @@ internal sealed partial class OutpostScenarios
             if (!level.Equals("Basic", StringComparison.OrdinalIgnoreCase))
             {
                 string? filter = Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER");
+                if (filter == "ER compatibility" && !legacyRods)
+                {
+                    Check(loadedReactor && rejectedReactor, "Missing reactor leak or cleanup rejection evidence.");
+                }
                 if (filter == "refuge planning") { Check(excludedStart && rejectedRefuge, "Missing retreat budget evidence."); }
                 if (filter == "decontamination") { Check(heldTongs && highBackground, "Missing treatment blockers."); }
             }

@@ -7,6 +7,114 @@ using Microsoft.Xna.Framework;
 
 internal sealed partial class OutpostScenarios
 {
+    private static ItemPrefab RodPrefab(string tag) => ItemPrefab.Prefabs.Single(prefab =>
+        prefab.Tags.Contains("fuelroditem".ToIdentifier()) && prefab.Tags.Contains(tag.ToIdentifier()));
+
+    private float InterferenceRange(Item item) => (float)ModAssembly
+        .GetType("EnhancedReactorAI.RadiationInterference", true)!
+        .GetMethod("GetRange", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, new[] { item })!;
+
+    private object? CatalogueSource(Item item)
+    {
+        var rods = Property(Field(RadiationResponse, "sources"), "Rods");
+        var capture = ModAssembly.GetType("EnhancedReactorAI.RadiationSources", true)!
+            .GetMethod("Capture", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var sources = (IEnumerable)capture.Invoke(null, new[] { rods, true, true })!;
+        return sources.Cast<object>().SingleOrDefault(source => Property(source, "Entity") == item);
+    }
+
+    private void RodProfiles()
+    {
+        float common = LegacyRods ? 1500f : 999f;
+        var wreck = SpawnItem("reactor1wrecked".ToIdentifier(), 0);
+        foreach (var (tag, proximity, emission) in new[]
+        {
+            ("fuelrod", 650f, common), ("thoriumfuelrod", 500f, 1000f),
+            ("fulguriumfuelrod", 750f, 2000f), ("fulguriumfuelrodvolatile", 750f, common),
+            ("emptyfuelrod", 230f, common)
+        })
+        {
+            var rod = SpawnItem(RodPrefab(tag).Identifier, 0);
+            Check(LegacyRods || rod.Prefab.Identifier == tag.ToIdentifier(), $"Unexpected prefab for {tag}.");
+            if (tag is "fuelrod" or "thoriumfuelrod" or "fulguriumfuelrod")
+            {
+                Check(!rod.HasTag(Active) && wreck.OwnInventory.TryPutItem(rod, user: null),
+                    $"Could not load fresh {tag} into the wreck.");
+                Until(() => rod.HasTag(Active), 2, $"ER did not activate {tag} in the wreck.");
+                Check(CatalogueSource(rod) == null, $"Installed {tag} counted as exposed.");
+                rod.Drop(null);
+            }
+            Advance(0.3f); // Past the conversion delay of ER's hidden migration prefabs.
+            var source = CatalogueSource(rod);
+            Check(Property(source, "IsRod") is true && Equals(Property(source, "Range"), emission),
+                $"Wrong emitter or physical radius for {tag}.");
+            Check(InterferenceRange(rod) == emission, $"Wrong casualty exclusion radius for {tag}.");
+            var rods = (IDictionary)Property(Field(RadiationResponse, "sources"), "Rods")!;
+            Check(Equals(Property(Property(rods[rod], "Description"), "Range"), proximity),
+                $"Wrong NPC proximity radius for {tag}.");
+            rod.Remove();
+        }
+        // An old save can supply instance tags before ER runs the conversion effect.
+        var conversions = ItemPrefab.Prefabs.Where(p => p.Tags.Contains("fuelroditem".ToIdentifier()) &&
+            p.Tags.Contains("nuclearcartridge".ToIdentifier()));
+        foreach (var prefab in conversions)
+        {
+            var stub = new Item(prefab, room.Position, room.Submarine);
+            items.Add(stub);
+            stub.AddTag(Active);
+            Check(InterferenceRange(stub) == 0, $"Conversion item {prefab.Identifier} looked like an active emitter.");
+            stub.Remove();
+        }
+    }
+
+    private void VolatileCarrier()
+    {
+        var carrier = SpawnCharacter("captain", -35, player: true);
+        carrier.GodMode = true;
+        SpawnCharacter("mechanic", 15);
+        var rod = SpawnItem(RodPrefab("fulguriumfuelrodvolatile").Identifier, -35);
+        Check(rod.HasTag(Active) && carrier.Inventory.TryPutItem(rod, carrier, Hands),
+            "The naturally active volatile rod could not be equipped.");
+        float before = reputation.Value;
+        Advance(0.75f);
+        CheckReputation(before - 5, "Close contact with a volatile rod did not bypass the normal warning interval.");
+    }
+
+    private void ReactorLeakBands()
+    {
+        var (reactor, rod) = SpawnLeakingReactor();
+        Advance(0.3f);
+        Check(rod.ParentInventory?.Owner == reactor && CatalogueSource(rod) == null,
+            "An installed rod was lost or counted as a separate emitter.");
+        CheckBand(LegacyRods ? null : "High");
+        reactor.Condition = reactor.MaxCondition * 0.4f;
+        CheckBand(LegacyRods ? "Medium" : "Extreme");
+        reactor.Condition = reactor.MaxCondition * 0.75f;
+        CheckBand(null);
+        var extra = SpawnItem(RodPrefab("fulguriumfuelrod").Identifier, 150);
+        Check(reactor.OwnInventory.TryPutItem(extra, user: null), "Could not load the second fuel rod.");
+        extra.AddTag(Active);
+        reactor.Condition = reactor.MaxCondition * 0.6f;
+        Advance(0.3f);
+        CheckBand(LegacyRods ? "Medium" : "Extreme");
+        rod.Remove();
+        extra.Remove();
+        var spent = SpawnItem(SpentRodId, 150);
+        Check(reactor.OwnInventory.TryPutItem(spent, user: null), "Could not load spent fuel.");
+        Advance(0.3f);
+        CheckBand(LegacyRods ? null : "Low");
+        reactor.Condition = 0;
+        Check(InterferenceRange(reactor) == (LegacyRods ? 3000f : 4500f),
+            "Wrong casualty exclusion radius for a broken reactor.");
+
+        void CheckBand(string? expected)
+        {
+            var actual = Property(CatalogueSource(reactor), "Level")?.ToString();
+            Check(actual == expected, $"Expected {expected ?? "no leak"}, found {actual ?? "no leak"} at " +
+                $"{reactor.ConditionPercentage}% and {reactor.GetComponent<Reactor>().AvailableFuel} fuel.");
+        }
+    }
+
     private void FloorRodWitness(bool onOutpost)
     {
         Hull sourceRoom = onOutpost ? room : GetSubmarineRoom();
@@ -442,6 +550,7 @@ internal sealed partial class OutpostScenarios
                 engineer.TeleportTo(RoomCenter(compartment) + new Vector2(-155, 0));
             }
             if (setup == "damaged") { reactor.Condition = reactor.MaxCondition * 0.4f; }
+            if (setup == "partly damaged") { reactor.Condition = reactor.MaxCondition * 0.6f; }
             var rod = SpawnItem(setup == "spent outside" ? SpentRodId : RodId, 20, compartment);
             rod.AddTag(Active);
             var assignments = Field(ModUpdate.Target, "cleanup")!;
@@ -466,7 +575,7 @@ internal sealed partial class OutpostScenarios
                     Property(job, "Reactor") == null && (carrying ? rod.ParentInventory?.Owner == tongs : rod.ParentInventory == null),
                     $"Cleanup did not preserve the assignment and pickup state when the reactor {setup}.");
             }
-            Item expected = setup is "empty" or "spent inside" ? reactor : crate;
+            Item expected = setup is "empty" or "spent inside" || setup == "partly damaged" && LegacyRods ? reactor : crate;
             // Check the reserved route before vanilla travel or evacuation can change the scene.
             Check(Field(jobs[rod], "destination") == expected, $"Cleanup did not reserve the expected destination for {setup}.");
             Check(oldRod == null || oldRod.ParentInventory?.Owner == reactor, "Cleanup removed the rod already in the reactor.");

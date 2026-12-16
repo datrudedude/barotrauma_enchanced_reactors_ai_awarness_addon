@@ -22,6 +22,11 @@ internal sealed record ExposedRod(Item Rod, Hull? Room, Character? Carrier, Radi
 {
     private static readonly Identifier FuelRod = "fuelroditem".ToIdentifier();
     private static readonly Identifier ActiveRod = "activefuelrod".ToIdentifier();
+    private static readonly Identifier Cartridge = "nuclearcartridge".ToIdentifier();
+    private static readonly Identifier Uranium = "fuelrod".ToIdentifier();
+    private static readonly Identifier Thorium = "thoriumfuelrod".ToIdentifier();
+    private static readonly Identifier Fulgurium = "fulguriumfuelrod".ToIdentifier();
+    private static readonly Identifier Volatile = "fulguriumfuelrodvolatile".ToIdentifier();
     private static readonly Identifier Shielding = "containradiation".ToIdentifier();
     private static readonly Identifier PressureShielding = "deepdivinglarge".ToIdentifier();
 
@@ -53,9 +58,13 @@ internal sealed record ExposedRod(Item Rod, Hull? Room, Character? Carrier, Radi
             (container.GetComponent<Reactor>() == null && !IsShielding(container));
     }
 
-    internal static bool IsActive(Item rod) => !rod.Removed && rod.HasTag(FuelRod) && rod.HasTag(ActiveRod);
+    // A migration prefab may inherit an active tag from a save. It has no rod radiation effects.
+    private static bool IsRod(Item item) => !item.Removed && item.HasTag(FuelRod) &&
+        !(item.Prefab.HideInMenus && item.Prefab.Tags.Contains(Cartridge));
 
-    internal static bool HasFuel(Item rod) => rod.HasTag(FuelRod) && rod.Condition > 0 &&
+    internal static bool IsActive(Item rod) => IsRod(rod) && rod.HasTag(ActiveRod);
+
+    internal static bool HasFuel(Item rod) => IsRod(rod) && rod.Condition > 0 &&
         rod.Prefab.Identifier != "emptyfuelrod".ToIdentifier();
 
     internal static bool IsShielding(Item container) =>
@@ -70,13 +79,26 @@ internal sealed record ExposedRod(Item Rod, Hull? Room, Character? Carrier, Radi
     internal static Hull? GetRoom(Item rod) => GetCarrier(rod) is { } carrier
         ? carrier.CurrentHull : (rod.RootContainer ?? rod).CurrentHull;
 
-    internal static float GetRange(Item rod) => rod.Prefab.Identifier.Value switch
+    // ER 1.0.36 registers the vanilla ID as a conversion stub. In 1.0.37 it is the real rod.
+    internal static bool UsesVanillaRodIds => ItemPrefab.Prefabs.TryGet(Uranium, out var prefab) &&
+        prefab.Tags.Contains(Uranium);
+
+    // Use the specific tags: empty rods have all four recycling tags (fuelroduranium, etc.).
+    internal static bool IsVolatile(Item rod) => rod.HasTag(Volatile);
+    internal static bool IsFulgurium(Item rod) => rod.HasTag(Fulgurium) || IsVolatile(rod);
+
+    internal static float GetRange(Item rod) => rod.Prefab.Identifier.Value == "emptyfuelrod" ? 230f :
+        rod.HasTag(Thorium) ? 500f : IsFulgurium(rod) ? 750f : 650f;
+
+    // Unlike the NPC proximity rule above, these are the physical radii of ER's effects.
+    internal static float EmissionRange(Item rod)
     {
-        "emptyfuelrod" => 230f,
-        "thoriumfuelrod_er" => 500f,
-        "fulguriumfuelrod_er" or "fulguriumfuelrodvolatile_er" => 750f,
-        _ => 650f
-    };
+        if (rod.HasTag(Thorium)) { return 1000f; }
+        if (rod.HasTag(Fulgurium)) { return 2000f; }
+        if (UsesVanillaRodIds && (rod.HasTag(Uranium) || IsVolatile(rod) ||
+            rod.Prefab.Identifier.Value is "emptyfuelrod" or "fuelrod_outpost")) { return 999f; }
+        return 1500f;
+    }
 
     internal static bool IsNear(Character npc, Item rod, float fraction = 1f)
     {

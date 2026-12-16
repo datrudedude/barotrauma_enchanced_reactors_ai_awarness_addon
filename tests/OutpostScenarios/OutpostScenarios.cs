@@ -7,7 +7,9 @@ internal sealed partial class OutpostScenarios
 {
     private const float Step = 1f / 60;
     private static readonly InvSlotType[] Hands = { InvSlotType.LeftHand, InvSlotType.RightHand };
-    private static readonly Identifier RodId = "uraniumfuelrod_er".ToIdentifier();
+    private readonly bool LegacyRods;
+    // Both ER versions register both IDs. Only the working rod has the material-specific tag.
+    private readonly Identifier RodId = RodPrefab("fuelrod").Identifier;
     private static readonly Identifier SpentRodId = "emptyfuelrod".ToIdentifier();
     private static readonly Identifier Active = "activefuelrod".ToIdentifier();
     private static readonly Identifier Shielding = "containradiation".ToIdentifier();
@@ -22,8 +24,9 @@ internal sealed partial class OutpostScenarios
     private readonly List<Character> characters = new();
     private readonly List<Item> items = new();
 
-    internal OutpostScenarios(Submarine outpost, Reputation reputation)
+    internal OutpostScenarios(Submarine outpost, Reputation reputation, string erVersion)
     {
+        LegacyRods = erVersion == "1.0.36";
         this.outpost = outpost;
         this.reputation = reputation;
         var pluginData = typeof(GameMain).Assembly.GetType("Barotrauma.PluginData", throwOnError: true)!;
@@ -250,7 +253,11 @@ internal sealed partial class OutpostScenarios
             ("ladder refuge: Geiger retreat", () => ReachLadderRefuge("Geiger")),
             ("ladder refuge: blocked idle route", () => ReachLadderRefuge("GeigerIdle")),
             ("ladder refuge: an order interrupts the exit", () => LadderRefuge(ExitCase.Order)),
-            ("ladder refuge: a grounded patient stays put", () => LadderRefuge(ExitCase.Grounded))
+            ("ladder refuge: a grounded patient stays put", () => LadderRefuge(ExitCase.Grounded)),
+            ("ER compatibility: rod profiles and exposure ranges", RodProfiles),
+            ("ER compatibility: volatile rod accelerates the outpost penalty", VolatileCarrier),
+            ("ER compatibility: reactor leak bands", ReactorLeakBands),
+            ("ER compatibility: cleanup at 60 percent reactor condition", () => ReactorCleanup("partly damaged"))
         }).ToArray();
         string? filter = Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER");
         if (filter?.StartsWith("travel study", StringComparison.OrdinalIgnoreCase) == true)

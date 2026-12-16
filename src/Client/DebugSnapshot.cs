@@ -55,7 +55,7 @@ internal sealed class DebugSnapshot
 
         // RadiationThreats.Rods also performs housekeeping. Never force a gameplay sample here.
         var rods = Item.ItemList.Where(ExposedRod.IsExposed).ToDictionary(item => item, ExposedRod.Capture);
-        var sources = RadiationSources.Capture(rods).GroupBy(source => new ThreatKey(
+        var sources = RadiationSources.Capture(rods, recordLeaks: false).GroupBy(source => new ThreatKey(
             source.IsRod ? RadiationThreatKind.ExposedRod : RadiationThreatKind.GeigerDetected, source.Entity))
             .ToDictionary(group => group.Key, group => group.Max(source => source.Range));
         foreach (var rod in rods.Values) { sources[rod.Description.Key] = rod.Description.Range; }

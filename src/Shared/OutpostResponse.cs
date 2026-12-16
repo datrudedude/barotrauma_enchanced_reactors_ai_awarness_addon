@@ -287,7 +287,7 @@ internal sealed class OutpostResponse
 
         // Exposure here is a gameplay threshold: time and proximity to a witnessed source.
         // The underlying mod remains responsible for applying radiation and protection.
-        bool severe = rod.Prefab.Identifier.Value == "fulguriumfuelrodvolatile_er" &&
+        bool severe = ExposedRod.IsVolatile(rod) &&
             nearby.Any(npc => ExposedRod.IsNear(npc, rod, 0.35f));
         incident.Exposure += nearby.Any(npc => ExposedRod.IsNear(npc, rod, 0.5f)) ? elapsed * 2f : elapsed;
         if (!severe && (now - incident.WarnedAt < WarningSeconds || incident.Exposure < ConfirmedExposure))

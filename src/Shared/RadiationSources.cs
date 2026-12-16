@@ -41,19 +41,15 @@ internal static class RadiationSources
         item.Prefab.Identifier.Value.StartsWith("effect_trigger_radiation_", System.StringComparison.Ordinal);
 
     // A catalogue entry alone never triggers an observation.
-    internal static IEnumerable<Source> Capture(IReadOnlyDictionary<Item, ExposedRod> rods, bool includeWeak = false)
+    internal static IEnumerable<Source> Capture(IReadOnlyDictionary<Item, ExposedRod> rods, bool includeWeak = false,
+        bool recordLeaks = true)
     {
         foreach (var item in Item.ItemList)
         {
             if (item.Removed) { continue; }
             if (rods.TryGetValue(item, out var rod))
             {
-                yield return new Source(item, item.Prefab.Identifier.Value switch
-                {
-                    "thoriumfuelrod_er" => 1000,
-                    "fulguriumfuelrod_er" => 2000,
-                    _ => 1500
-                }, rod.Description.Level, IsRod: true);
+                yield return new Source(item, ExposedRod.EmissionRange(item), rod.Description.Level, IsRod: true);
                 continue;
             }
             float range = item.Prefab.Identifier.Value switch
@@ -76,24 +72,14 @@ internal static class RadiationSources
                     item.GetRootInventoryOwner() is Character corpse ? corpse : item;
                 yield return new Source(emitter, range, ItemLevel(item));
             }
-            else if (item.ConditionPercentage < 75 && item.GetComponent<Reactor>() != null &&
+            else if (item.ConditionPercentage < 75 && item.GetComponent<Reactor>() is { } reactor &&
                 item.OwnInventory is { } inventory)
             {
-                RadiationLevel leak = RadiationLevel.Quiet;
-                foreach (var fuel in inventory.AllItems)
-                {
-                    if (!ExposedRod.IsActive(fuel) || !ReactorCanLeak(item, fuel)) { continue; }
-                    var band = fuel.Prefab.Identifier.Value switch
-                    {
-                        "emptyfuelrod" or "fuelrod_outpost" => RadiationLevel.Low,
-                        "fulguriumfuelrod_er" or "fulguriumfuelrodvolatile_er" =>
-                            item.ConditionPercentage < 25 ? RadiationLevel.Extreme :
-                            item.ConditionPercentage < 50 ? RadiationLevel.High : RadiationLevel.Medium,
-                        _ => item.ConditionPercentage < 25 ? RadiationLevel.High : RadiationLevel.Medium
-                    };
-                    if (band > leak) { leak = band; }
-                }
-                if (leak > RadiationLevel.Quiet) { yield return new Source(item, 1000, leak); }
+                float fuel = reactor.AvailableFuel;
+                var leak = ReactorLeak(item, fuel, inventory.AllItems);
+                if (leak == RadiationLevel.Quiet) { continue; }
+                if (recordLeaks && Diagnostics.Detailed) { DebugTelemetry.ReactorLeak(item, fuel, leak); }
+                yield return new Source(item, 1000, leak);
             }
         }
         foreach (var character in Character.CharacterList)
@@ -107,9 +93,43 @@ internal static class RadiationSources
         }
     }
 
+    // Cleanup projects a fueled rod into an empty reactor. Its current AvailableFuel is not the forecast.
     internal static bool ReactorCanLeak(Item reactor, Item rod) => reactor.ConditionPercentage < 75 &&
-        !reactor.HasTag(ExtraShielding) && (reactor.ConditionPercentage < 50 ||
-            rod.Prefab.Identifier.Value is "fulguriumfuelrod_er" or "fulguriumfuelrodvolatile_er");
+        (ExposedRod.UsesVanillaRodIds || !reactor.HasTag(ExtraShielding) &&
+            (reactor.ConditionPercentage < 50 || ExposedRod.IsFulgurium(rod)));
+
+    private static RadiationLevel ReactorLeak(Item item, float availableFuel, IEnumerable<Item> contents)
+    {
+        var leak = RadiationLevel.Quiet;
+        bool fuelBands = ExposedRod.UsesVanillaRodIds;
+        foreach (var rod in contents)
+        {
+            if (!ExposedRod.IsActive(rod)) { continue; }
+            if (fuelBands)
+            {
+                // ER 1.0.37: at 50 to <75% condition and 10 to <200 fuel the sound strength is 2.
+                // All higher fuel or damage bands produce at least 4 (Extreme starts at 3).
+                if (availableFuel >= 10)
+                {
+                    return availableFuel >= 200 || item.ConditionPercentage < 50
+                        ? RadiationLevel.Extreme : RadiationLevel.High;
+                }
+                // Spent and outpost rods retain their own weak effect even without reactor fuel.
+                if (rod.Prefab.Identifier.Value is "emptyfuelrod" or "fuelrod_outpost") { leak = RadiationLevel.Low; }
+                continue;
+            }
+            if (!ReactorCanLeak(item, rod)) { continue; }
+            var band = rod.Prefab.Identifier.Value switch
+            {
+                "emptyfuelrod" or "fuelrod_outpost" => RadiationLevel.Low,
+                _ when ExposedRod.IsFulgurium(rod) => item.ConditionPercentage < 25 ? RadiationLevel.Extreme :
+                    item.ConditionPercentage < 50 ? RadiationLevel.High : RadiationLevel.Medium,
+                _ => item.ConditionPercentage < 25 ? RadiationLevel.High : RadiationLevel.Medium
+            };
+            if (band > leak) { leak = band; }
+        }
+        return leak;
+    }
 
     internal static bool IsContaminatedEmitter(Character character) => !character.Removed && !character.IsDead &&
         Emission(Contamination(character)) >= RadiationLevel.Medium;
