@@ -91,6 +91,8 @@ In Detailed, check the observations in order.
 
 For a rod, compare `route.alternative` suit, tongs, destination, cost and exposure with `plan.review`. The same cabinet can appear on two legs. `route.excluded` records blocked legs or exhausted query budgets. Basic `cleanup.gear` shows the choice and the end of preparation, including what the worker equipped. Selection can precede reservation. Detailed adds equipment excluded during reevaluation. Older reports used expiry flags for the fixed preparation timers. Check `cleanup.transfer` for the actual pickup method.
 
+Detailed distinguishes a possible source from a rejected destination. In `reactor.leak`, `targetId` is the reactor. Compare its condition, current available fuel and calculated level with `geiger.match` to see whether a pulse was actually matched. In `cleanup.reactorRejected`, `targetId` is the rod and `data.reactor` identifies the proposed destination. A projected leak can exclude an empty reactor before a transfer. Neither event proves that anyone received a dose.
+
 ### Travel timing
 
 Follow `movement.transition` by worker, attempt, step and resource. Basic gives the start, end, outcome and elapsed seconds. Distinguish `transition timeout`, `movement stalled`, abandonment and the overall `cleanup.timeout`. The task summary records total attempt duration. A new goal for the same resource does not imply a fresh allowance.

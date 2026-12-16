@@ -7,7 +7,7 @@ using Microsoft.Xna.Framework;
 namespace EnhancedReactorAI;
 
 // Enhanced Reactors can add the same affliction from several kinds of sources without assigning an attacker.
-// These are conservative maximum ranges from the XML/Lua effects, including radiation through walls.
+// These are conservative maximum ranges from the XML effects, including radiation through walls.
 internal sealed class RadiationInterference
 {
     private static readonly Identifier RadioactiveMaterial = "radioactivematerial".ToIdentifier();
@@ -48,17 +48,16 @@ internal sealed class RadiationInterference
     {
         if (ExposedRod.IsExposed(item))
         {
-            return item.Prefab.Identifier.Value switch
-            {
-                "thoriumfuelrod_er" => 1000,
-                "fulguriumfuelrod_er" => 2000,
-                _ => 1500
-            };
+            return ExposedRod.EmissionRange(item);
         }
         if (item.ConditionPercentage < 75 && item.OwnInventory is { } inventory &&
             item.GetComponent<Reactor>() != null && inventory.AllItems.Any(ExposedRod.IsActive))
         {
-            return item.Condition <= 0 ? 3000 : 1000;
+            if (item.Condition > 0) { return 1000; }
+            // The remaining fuel need not match the load at the time of the radiation burst.
+            if (ExposedRod.UsesVanillaRodIds &&
+                item.Prefab.Identifier.Value is "reactor1" or "reactor1wrecked" or "outpostreactor") { return 4500; }
+            return 3000;
         }
         if (item.HasTag(RadioactiveMaterial) &&
             (item.ParentInventory?.Owner is not Item container || !container.HasTag(ContainRadiation)))

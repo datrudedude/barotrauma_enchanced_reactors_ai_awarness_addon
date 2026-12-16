@@ -33,6 +33,31 @@ An explicit threat enters through the shared exposed-rod sample. The outpost, su
 
 For a rod carried by a character, the hazard uses that character's `CurrentHull`. Otherwise, it uses the root container or the rod itself. An ownerless rod is a normal case. Leaving a compartment or changing carriers updates the sampled source. Removal and shielding resolve its exposed state.
 
+### Enhanced Reactors 1.0.37
+
+ER restored the vanilla IDs for working rods. The old `_er` IDs still resolve, but they create hidden conversion items, not persistent rods. ER 1.0.36 did the reverse. The addon distinguishes the two layouts by checking whether the `fuelrod` prefab actually has the `fuelrod` tag. Material-specific tags identify working rods in both versions. Do not use the recycling tags such as `fuelrodthorium` to infer material: spent rods carry all four.
+
+ER can hide the old loose uranium item instead of removing it. A hidden prefab with the `nuclearcartridge` tag is a converter, not a source or usable rod, even if its instance has an old `activefuelrod` tag. The addon leaves conversion to ER and evaluates the replacement on its own tags. The hidden outpost fuel prefab is not a converter.
+
+The NPC proximity rule is separate from visual range and from ER's physical emission radius. The [source catalogue](../src/Shared/RadiationSources.cs) and [casualty attribution](../src/Shared/RadiationInterference.cs) use the same physical radius.
+
+| Rod | Working ID in 1.0.37 | NPC proximity | Emission in 1.0.37 | Emission in 1.0.36 |
+| --- | --- | ---: | ---: | ---: |
+| Uranium | `fuelrod` | 650 | 999 | 1500 |
+| Thorium | `thoriumfuelrod` | 500 | 1000 | 1000 |
+| Fulgurium | `fulguriumfuelrod` | 750 | 2000 | 2000 |
+| Volatile fulgurium | `fulguriumfuelrodvolatile` | 750 | 999 | 1500 |
+| Spent | `emptyfuelrod` | 230 | 999 | 1500 |
+
+In 1.0.37, standard reactors below 75% condition use the combined `AvailableFuel` and an active rod to produce a leak within 1000 units. With at least 10 fuel, the base estimate is High (sound strength 2) or Extreme (strength 4 or more) if fuel reaches 200 or condition falls below 50%. Spent and outpost rods can still contribute a Low effect without fuel. Cleanup considers the load **after** insertion: even one fresh uranium rod adds 80 fuel. The addon retains the previous material and shielding rules on 1.0.36. The conservative interference radius for a broken standard reactor in 1.0.37 is 4500; this is not a continuous leak radius.
+
+Other changes in the 1.0.37 package:
+
+- ER skips its reactor refill event at player-owned outposts and targets AI-controlled submarines in transit. The addon does not refill reactors at round start. It reads the inventory that exists when sampling or planning. The event set for disabling spent rods at player outposts is commented out, so there is no blanket exemption for those rods.
+- ER can supply campaign outpost operators with a hazmat suit. The addon still checks for a usable suit with oxygen before stocking a spare. ER's removal of overheating from bots does not change the sickness or contamination samples.
+- ER's optional Home & Harbor singularity reactor has `containradiation` and a separate component. Its contents are shielded; the addon does not offer it as a standard reactor cleanup destination or assume the standard leak table. Neither Home & Harbor nor Immersive Repairs is required for the addon.
+- ER no longer starts its two Lua scripts from the autorun file. The addon uses native C# hooks and reads the XML-driven effects. The counter, radiation sound thresholds, suit and treatment identifiers used by the addon did not change.
+
 ### Witnesses and reports
 
 The radiation response samples visual witnesses, Geiger readings and personal exposure during the same update. A visual witness needs a line of sight within 650 game units to a floor rod, a carrier visibly holding the rod or its handling gear, or an exposed rod in an open crate. An NPC also learns about exposed rods in an ordinary container while it has the container selected and can access its inventory, or when it accesses that inventory as part of an addon task. New contents require another inspection. The shared exposed-rod sample supplies physical identification and resolution data. Individual observations and reports populate NPC memory.

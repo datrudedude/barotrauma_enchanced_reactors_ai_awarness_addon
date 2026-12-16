@@ -49,6 +49,7 @@ internal static class Program
         ContentPackageManager.ApproveContentPackages(new[] { production });
         ContentPackageManager.EnabledPackages.SetRegular(new[] { enhancedReactors, production });
         Console.WriteLine("Enabled packages: " + string.Join(", ", ContentPackageManager.EnabledPackages.All.Select(p => p.Name)));
+        Console.WriteLine($"Enhanced Reactors version: {enhancedReactors.ModVersion}");
         if (!ContentPackageManager.EnabledPackages.Regular.Contains(production))
         {
             Console.WriteLine("Package load errors: " + string.Join(" | ", production.FatalLoadErrors));
@@ -69,6 +70,19 @@ internal static class Program
             return 1;
         }
         host.StartServer();
+        try
+        {
+            return RunScenarios(enhancedReactors.ModVersion.ToString());
+        }
+        finally
+        {
+            // Let the native Steam server stop its worker threads before the test process exits.
+            host.CloseServer();
+        }
+    }
+
+    private static int RunScenarios(string erVersion)
+    {
         var submarine = SubmarineInfo.SavedSubmarines.First(sub => sub.Name == "Dugong");
         GameMain.GameSession = new GameSession(submarine, CampaignDataPath.CreateRegular("Saves/test.save"),
             GameModePreset.MultiPlayerCampaign, CampaignSettings.Empty, seed: "reactor-ai-test");
@@ -82,7 +96,7 @@ internal static class Program
         Console.WriteLine("Testing " + outpost.Info.Name);
         var reputation = campaign.Map.CurrentLocation.Reputation ??
             throw new InvalidOperationException("The starting outpost has no reputation.");
-        var scenarios = new OutpostScenarios(outpost, reputation);
+        var scenarios = new OutpostScenarios(outpost, reputation, erVersion);
         using var report = scenarios.StartReport();
         if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_RADIATION_BENCHMARK") == "1")
         {
