@@ -72,6 +72,10 @@ Workers move under native AI after release. In report runs the study invokes the
 
 Install a [local Debug build](DEBUG.md), then enable Enhanced Reactors and the local addon. Open the console with **F3** in the main menu. These commands are available in the Debug client for single-player sessions.
 
+### Single-player campaign transitions (#35)
+
+Use a disposable single-player campaign with bots. Leave an outpost, travel to another inhabited location and dock. Let the next map load behind the round summary before continuing. Repeat with another destination. Check F3 after each transition for `Enhanced Reactor AI update failed` or collection modification errors: the Debug client can log an exception instead of crashing. After arrival, expose an active rod in sight of an idle bot and verify that the bot responds. A clean transition alone does not establish that AI resumed. The dedicated server suite does not exercise the client summary screen.
+
 ### Visual diagnostics checks
 
 The server suite exercises simulation behavior. Verify the [overlay](DEBUG.md#visual-ai-diagnostics) in a running Debug client.

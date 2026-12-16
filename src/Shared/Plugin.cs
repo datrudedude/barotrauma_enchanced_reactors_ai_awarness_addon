@@ -73,6 +73,14 @@ public sealed class Plugin : IBarotraumaPlugin
 #endif
                     return;
                 }
+                // Campaign loading mutates world collections on a worker while the summary
+                // screen still receives post-update hooks. Level.Loaded can already be set.
+                bool inGame = Screen.Selected == GameMain.GameScreen && !GameMain.Instance.LoadingScreenOpen;
+#if DEBUG
+                try { manualScenarios?.Update(inGame); }
+                catch (System.Exception error) { Diagnostics.Fault(error); }
+#endif
+                if (!inGame) { return; }
 #if DEBUG
                 try { Update(deltaTime); }
                 catch (System.Exception error) when (manualScenarios != null) { Diagnostics.Guard(() => manualScenarios.ReportUpdateFailure(error)); }
@@ -132,10 +140,6 @@ public sealed class Plugin : IBarotraumaPlugin
 
     private void Update(float deltaTime)
     {
-#if CLIENT && DEBUG
-        try { manualScenarios?.Update(); }
-        catch (System.Exception error) { Diagnostics.Fault(error); }
-#endif
         if (GameMain.GameSession is { RoundEnding: false } && Level.Loaded != null)
         {
             Diagnostics.Tick();
