@@ -230,17 +230,20 @@ internal sealed partial class OutpostScenarios
 
     private void TreatmentEnvironment()
     {
-        var worker = SpawnCharacter("assistant", 0);
-        HoldPosition(worker);
+        // The spent rod is active on spawn. Keep the worker out of sight during SpawnItem's native frame.
+        var worker = SpawnCharacter("assistant", 0, compartment: DistantPlayerRoom());
         var patient = SpawnCharacter("captain", 40, player: true);
         var other = SpawnCharacter("assistant", -40, player: true);
         var hazard = SpawnItem(SpentRodId, 50);
+        worker.TeleportTo(RoomCenter(room));
+        HoldPosition(worker);
         var coordinator = Field(ModUpdate.Target, "decontamination")!;
         var gate = coordinator.GetType().GetMethod("RadiationBlocker", BindingFlags.NonPublic | BindingFlags.Instance)!;
         bool Blocked() => gate.Invoke(coordinator, new object[] { worker, patient, true }) != null;
         SeedPatientKnowledge(worker, patient, outpost, "Extreme");
         SeedPatientKnowledge(worker, other, outpost, "High");
         hazard.AddTag(Active);
+        Check(!Knows(worker, hazard), "The worker already knew about the unreported rod.");
         Check(!Blocked(), "A character or unknown source blocked treatment.");
         SeedEmitter(worker, hazard, room, outpost, "Medium");
         Check(!Blocked(), "Medium must remain eligible.");
