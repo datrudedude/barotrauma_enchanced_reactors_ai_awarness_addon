@@ -2,7 +2,7 @@
 
 ## Local runs and CI
 
-Install native Barotrauma `1.15.38.1`, Enhanced Reactors, and a .NET SDK that can target `net8.0`. Use the game directory with its bundled managed assemblies. Run the command for your OS from the repository root. [Contributor setup](../README.md)
+Install native Barotrauma `1.15.40.0`, Enhanced Reactors, and a .NET SDK that can target `net8.0`. Use the game directory with its bundled managed assemblies. Run the command for your OS from the repository root. [Contributor setup](../README.md)
 
 | Task | Windows (PowerShell) | Linux (Bash) |
 | --- | --- | --- |
