@@ -134,7 +134,11 @@ internal sealed class ManualScenario
         }
         if (clothing == null) { Equip(SpawnSuit(Room, 0), InvSlotType.OuterClothes); }
         var tongs = SpawnItem(Room, "fuelrodtongs", 0);
-        if (tongs.OwnInventory?.TryPutItem(SpawnRod(Room, "uraniumfuelrod_er", 0), user: null) != true)
+        string uranium = ExposedRod.UsesVanillaRodIds ? "fuelrod" :
+            ItemPrefab.Prefabs.Find(p => p.Tags.Contains("fuelrod".ToIdentifier()) &&
+                p.Tags.Contains("fuelroditem".ToIdentifier()))?.Identifier.Value ??
+            throw new InvalidOperationException("Missing Enhanced Reactors uranium rod.");
+        if (tongs.OwnInventory?.TryPutItem(SpawnRod(Room, uranium, 0), user: null) != true)
         {
             throw new InvalidOperationException("The active rod could not be placed in the tongs.");
         }

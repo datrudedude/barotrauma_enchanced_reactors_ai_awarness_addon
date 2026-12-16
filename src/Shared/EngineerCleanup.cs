@@ -600,8 +600,13 @@ internal sealed class EngineerCleanup
     {
         if (destination.GetComponent<Reactor>() != null)
         {
-            return ExposedRod.HasFuel(rod) && !RadiationSources.ReactorCanLeak(destination, rod) &&
-                destination.CurrentHull is { FireSources.Count: 0 } room &&
+            if (!ExposedRod.HasFuel(rod)) { return false; }
+            if (RadiationSources.ReactorCanLeak(destination, rod))
+            {
+                if (Diagnostics.Detailed) { DebugTelemetry.ReactorRejected(engineer, rod, destination); }
+                return false;
+            }
+            return destination.CurrentHull is { FireSources.Count: 0 } room &&
                 engineer.AIController is HumanAIController ai && !ai.UnreachableHulls.Contains(room) &&
                 destination.GetComponent<ItemContainer>() is { Locked: false } container &&
                 !container.Inventory.AllItems.Any(ExposedRod.HasFuel) && container.Inventory.CanBePut(rod);

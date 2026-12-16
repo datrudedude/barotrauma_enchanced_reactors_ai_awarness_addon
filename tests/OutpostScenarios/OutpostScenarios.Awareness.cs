@@ -163,10 +163,12 @@ internal sealed partial class OutpostScenarios
 
     private void ExposureBoundary(string band)
     {
-        var npc = SpawnCharacter("assistant", 0);
-        HoldPosition(npc);
+        // SpawnItem advances a native frame that can sample contact before the first controlled tick.
+        var npc = SpawnCharacter("assistant", 0, compartment: DistantPlayerRoom());
         var source = SpawnItem((band == "Medium" ? "fulgurium" : "wrench").ToIdentifier(), 15);
         if (band == "Low") { source.AddTag("radioactivematerial".ToIdentifier()); }
+        npc.TeleportTo(RoomCenter(room));
+        HoldPosition(npc);
         ExposureTicks(1);
         Contaminate(npc, 10);
         npc.CharacterHealth.ApplyAffliction(null, AfflictionPrefab.Prefabs[RadiationSickness].Instantiate(65));

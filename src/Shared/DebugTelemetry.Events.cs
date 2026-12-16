@@ -79,6 +79,30 @@ internal sealed partial class DebugTelemetry
         }, true);
     }
 
+    internal static void ReactorLeak(Item reactor, float availableFuel, RadiationLevel level)
+    {
+        try
+        {
+            Current?.Record("reactor.leak", null, reactor, new
+            {
+                reactor.ConditionPercentage, availableFuel, level = level.ToString()
+            }, repeat: true, confidence: "Calculated");
+        }
+        catch (Exception error) { Diagnostics.Fault(error); }
+    }
+
+    internal static void ReactorRejected(Character worker, Item rod, Item reactor)
+    {
+        try
+        {
+            Current?.Record("cleanup.reactorRejected", worker, rod, new
+            {
+                reactor = reactor.ID, reactor.ConditionPercentage, reason = "projected leak"
+            }, repeat: true, confidence: "Calculated");
+        }
+        catch (Exception error) { Diagnostics.Fault(error); }
+    }
+
     internal static void Transfer(Character worker, Item rod, Item? device, string action, bool success)
     {
         if (Current is not { } log) { return; }
