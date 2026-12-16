@@ -2,7 +2,7 @@
 
 ## Local runs and CI
 
-Install native Barotrauma `1.15.38.1`, Enhanced Reactors, and a .NET SDK that can target `net8.0`. Use the game directory with its bundled managed assemblies. Run the command for your OS from the repository root. [Contributor setup](../README.md)
+Install native Barotrauma `1.15.40.0`, Enhanced Reactors, and a .NET SDK that can target `net8.0`. Use the game directory with its bundled managed assemblies. Run the command for your OS from the repository root. [Contributor setup](../README.md)
 
 | Task | Windows (PowerShell) | Linux (Bash) |
 | --- | --- | --- |
@@ -71,6 +71,10 @@ Workers move under native AI after release. In report runs the study invokes the
 ## Manual tests in Barotrauma
 
 Install a [local Debug build](DEBUG.md), then enable Enhanced Reactors and the local addon. Open the console with **F3** in the main menu. These commands are available in the Debug client for single-player sessions.
+
+### Single-player campaign transitions (#35)
+
+Use a disposable single-player campaign with bots. Leave an outpost, travel to another inhabited location and dock. Let the next map load behind the round summary before continuing. Repeat with another destination. Check F3 after each transition for `Enhanced Reactor AI update failed` or collection modification errors: the Debug client can log an exception instead of crashing. After arrival, expose an active rod in sight of an idle bot and verify that the bot responds. A clean transition alone does not establish that AI resumed. The dedicated server suite does not exercise the client summary screen.
 
 ### Visual diagnostics checks
 
@@ -212,6 +216,8 @@ One Windows server-only run with Detailed recording missed the first two checks 
 - `compartment with a known carried rod`: the rod resolved at 1135.50 seconds. At 1136.00 both candidates saw a Quiet environment. The engineer won on route cost (0.774 versus the protected passenger's 0.804) and picked up the sprayer. Windows PR checks also missed the passenger assignment. In isolated repetition 2 of 20, the engineer again had the cheaper route (0.769 versus 0.801). After rod removal the fixture now holds both candidates at their starting positions until the first assignment. The planner must still block both workers while the rod is present, assign the passenger within eight seconds and deliver treatment within twenty seconds.
 - `personal exposure: medium contact threshold`: in repetition 8 of 20, `exposure.contact` started at 51.00 on the native frame advanced by item creation. The first controlled sample was at 51.25, so the nominal 2.75-second assertion ran at 54.00, exactly three seconds after contact began. The fixture now keeps the NPC out of range until the item exists. The original checks still reject recognition at 2.75 seconds, require it at three seconds for Medium and reject it for Low.
 - `decontamination environment threshold and personal knowledge`: Windows CI and two of 25 isolated repetitions failed the unknown-source check. At 585.23 in a local full run the worker learned about the spent rod by sight before the treatment check reported that same rod as High. The rod is already active when spawned. The worker now starts outside visual range and returns before the checks, without another simulation frame. The fixture verifies that the rod is initially unknown, then tests the same Medium, High and Extreme reports.
+
+- `a quiet report still updates a distant listener`: Linux CI and one of 20 isolated Windows repetitions missed the initial report. At timeout the speaker in the Windows run was 448 units from the counter despite a wait order, beyond the 350-unit hearing range. An earlier failure before the game update showed the same pattern (427 units). The fixture now places the speaker 30 units from the carrier before each step in both rooms. The distant listener must still learn the initial location within three seconds and the new location within four, with a matching silent report and no additional chat announcement.
 
 ## Reading the results
 

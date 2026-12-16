@@ -4,7 +4,7 @@
     <Version>0.6.0</Version>
   </PropertyGroup>
   <ItemGroup>
-    <AssemblyMetadata Include="GameVersion" Value="1.15.38.1" />
+    <AssemblyMetadata Include="GameVersion" Value="1.15.40.0" />
     <Compile Include="$(MSBuildThisFileDirectory)Shared/**/*.cs" Link="Shared/%(RecursiveDir)%(Filename)%(Extension)" />
     <BarotraumaReference Include="$(BarotraumaDir)/$(BarotraumaAssembly).dll" />
     <BarotraumaReference Include="$(BarotraumaDir)/BarotraumaCore.dll" />

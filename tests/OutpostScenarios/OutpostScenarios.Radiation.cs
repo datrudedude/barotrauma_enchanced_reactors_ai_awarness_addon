@@ -218,12 +218,15 @@ internal sealed partial class OutpostScenarios
         HoldPosition(distant);
         var counter = CarryCounter(carrier);
         Contaminate(source, 45);
-        Until(() => KnownRoom(distant, source) == room, 3, "The distant listener did not learn the initial source location.");
+        // A native wait order can move the witness out of earshot. Test report delivery, not movement.
+        void KeepSpeakerNearCounter() => speaker.TeleportTo(carrier.WorldPosition + new Vector2(-30, 0));
+        Until(() => KnownRoom(distant, source) == room, 3,
+            "The distant listener did not learn the initial source location.", KeepSpeakerNearCounter);
         int announcements = RadiationCount("Announcements");
         source.TeleportTo(RoomCenter(next) + new Vector2(35, 0));
         carrier.TeleportTo(RoomCenter(next));
-        speaker.TeleportTo(RoomCenter(next) + new Vector2(-30, 0));
-        Until(() => KnownRoom(distant, source) == next, 4, "Chat suppression prevented the report from updating the listener.");
+        Until(() => KnownRoom(distant, source) == next, 4,
+            "Chat suppression prevented the report from updating the listener.", KeepSpeakerNearCounter);
         Check(RadiationCount("Announcements") == announcements && events.Any(entry =>
             entry.GetType().Name == "ThreatReported" && Property(entry, "Announce") is false &&
             Property(Property(Property(Property(entry, "Observation"), "Threat"), "Key"), "Entity") == source),

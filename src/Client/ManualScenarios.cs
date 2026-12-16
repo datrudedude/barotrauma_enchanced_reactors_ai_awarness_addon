@@ -32,10 +32,10 @@ internal sealed class ManualScenarios : IDisposable
             } });
     }
 
-    internal void Update()
+    internal void Update(bool inGame)
     {
         if (loading == null) { return; }
-        if (Screen.Selected != GameMain.GameScreen || GameMain.GameSession is not { RoundEnding: false } session ||
+        if (!inGame || GameMain.GameSession is not { RoundEnding: false } session ||
             Level.Loaded == null || Character.Controlled == null)
         {
             if (DateTime.UtcNow <= loadDeadline) { return; }
