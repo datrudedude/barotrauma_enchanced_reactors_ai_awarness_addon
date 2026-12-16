@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <Company>Enhanced Reactor AI</Company>
-    <Version>0.6.0</Version>
+    <Version>0.6.1</Version>
   </PropertyGroup>
   <ItemGroup>
     <AssemblyMetadata Include="GameVersion" Value="1.15.40.0" />
