@@ -1,0 +1,5 @@
+- Some vanilla tasks ignore radiation when they shouldn't: changing fuel, repairing the reactor, following player orders, etc.
+- Priorities are off. Right now they're rough estimates. We also need a factor for weighting subjective exposure when scoring a segment. For example, putting out a reactor fire should have top priority, an infinite exposure limit, and a route weight close to zero.
+- Sort out retreat priorities.
+- Check performance.
+- Update the Workshop description.

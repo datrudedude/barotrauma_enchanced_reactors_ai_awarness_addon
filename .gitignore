@@ -14,3 +14,4 @@ ssfn*
 /.vs/
 /mod/Logs/
 /EnhancedReactorAI/Logs/
+*.obsidian/
