@@ -43,15 +43,11 @@ The witness must see three continuous seconds of exposure to one Medium or stron
 - An NPC keeps the counter on near a visible exposed rod or a known source or last known location. It keeps measuring briefly after leaving or hearing an all-clear. NPCs can verify known locations along their normal route. A feasible explicit player order ends an automatic scan and releases the switch if the addon enabled it. A manually enabled counter keeps its setting.
 - Idle NPCs show an automatic scan by holding the counter in a free hand. At the end of the scan or when work arrives, they stow it or switch it off and drop it if their inventory is full. Collecting a counter from the floor or a cabinet requires ordinary inventory space.
 
-## Recovering equipment
+## Equipment access
 
-NPCs look for their own gear and accessible shared supplies first. If they cannot find a usable option, they can collect equipment from an unconscious ally (including a player) or any accessible body, even an enemy's. This applies both to new work and when another worker takes over. Stun, paralysis or handcuffs alone do not make someone's gear available.
+NPCs plan with their own equipment, loose items and accessible storage. They do not search other characters' inventories, including unconscious allies and bodies, or ask another NPC to drop supplies. Confiscating an exposed rod from a restrained or incapacitated carrier at an outpost is a separate safety action.
 
-Workers can recover Deconsol, sprayers, empty tongs and shielding crates, charged counters and usable hazmat suits. Living players keep their worn suits. A friendly NPC, conscious or unconscious, can give up a worn suit only if the surroundings are safe and the owner has no outstanding radiation reports, including reports from other compartments. Workers take only the needed item from an accessible bag and keep a loaded sprayer together with its tank.
-
-As a last resort, a friendly NPC can drop reserved equipment if their current action, assignment and orders do not require it. Unrelated work can continue. The same rule applies when an NPC wakes during collection. Cancelling the assignment cancels the drop. A player who wakes up keeps their gear. The worker must then find another supply or give up the assignment.
-
-When work finishes or is interrupted, workers drop borrowed tools and spare supplies that no later assignment needs. They retain personal gear and counters used for regular checks. They leave shielded rods in place. Borrowed suits go back into a nearby accessible cabinet after five safe seconds, or onto the floor if storage is unavailable.
+An assignment reserves specific resources even before work starts. When an attempt stops, the NPC sets down unused borrowed tools and spare supplies, keeping personal equipment, installed cartridges and counters in use. A reservation can remain on a dropped item. Borrowed suits go back into a nearby accessible cabinet after five safe seconds, or onto the floor if storage is unavailable.
 
 ## Decontamination
 
@@ -65,7 +61,7 @@ When work finishes or is interrupted, workers drop borrowed tools and spare supp
 - When a patient collapses, wakes or dies during treatment, the worker keeps the assignment and re-aims. Everyone who still knew about the living source learns the body's location on death. The body keeps the same radiation alert while Enhanced Reactors creates its emitter.
 - A bot already standing on a safe floor waits there for treatment. A climbing patient first tries to step onto a reachable landing in the same compartment, then a safe neighboring compartment. If neither has a usable landing, the bot climbs down when safe and retries the search every two seconds. Retreating bots also try to leave ladders at their refuge. The addon leaves player movement and explicit orders alone.
 - Workers can climb ladders to reach a patient, but must step off before aiming or spraying. They can treat someone still on a ladder from a nearby landing with a clear view and enough room to aim. If no suitable position is reachable, the worker releases the supplies and waits five seconds before trying that patient again. Another worker can take over immediately.
-- Orders, firefighting, combat, rescue, and immediate environmental danger take priority. A treatment with a viable exposure plan takes priority over autonomous radiation retreat or waiting because of contamination.
+- Orders, firefighting, combat, rescue, and immediate environmental danger take priority. A feasible treatment normally outranks a Geiger retreat or waiting for treatment, but not an urgent retreat from a rod.
 - NPCs replace empty tanks and cartridges for other substances, setting the old cartridge down beside the device. They use any remaining Deconsol and fetch a refill when it runs out. If supplies run out, unfinished treatment can resume when more Deconsol becomes available, even below the threshold for a fresh Geiger alert.
 - NPCs announce the start of spraying and successful treatment. Confirmed completion clears that character's radiation alert. Spraying also clears the radiation emitted by a treated corpse.
 
@@ -86,17 +82,15 @@ When work finishes or is interrupted, workers drop borrowed tools and spare supp
 - NPCs leave a loose rod alone while any living, conscious player is in its compartment. Entering or waking up there cancels cleanup before pickup. Once an NPC has the rod, the NPC can finish delivery even if a player enters. Warnings and evacuation continue throughout.
 - Idle NPCs generally avoid choosing the reactor room as a place to wander or wait. They can still pass through, enter on assignment, or remain there when a scenario requires it. This keeps the room clearer for reactor maintenance.
 
-## Assignment queues
+## Assignments and priorities
 
-A worker can have several assignments and work on one at a time. For each job the addon compares up to three informed candidates, including busy workers. It counts the remaining trip, any jobs that must come first and the new trip. It also accounts for the protection the worker expects to wear and the sources they expect to remove. A longer queue must fit both a travel cost limit and an exposure limit.
+The addon decides **who can do a job**. The game's objective manager decides **what each NPC does now**. For each job, the addon compares up to three informed candidates, including busy NPCs, and picks the lowest feasible route cost. A worker can have several assignments, including several rods or patients, without a fixed execution order.
 
-A higher priority job can interrupt lower priority work. If interrupted while carrying a rod, the worker puts it down where another worker can recover it. The planner reconsiders the displaced jobs, including the original worker among the candidates. Jobs of equal priority keep their order.
+Each forecast covers one job, including all its supply, protection, travel and delivery steps. The job must meet its own exposure limit. Other assignments do not contribute a combined cost or exposure limit, and the forecast does not assume that another source will be gone or another trip will supply a suit.
 
-Retreat and counter collection stay with the original NPC at the end of the queue. They do not consume the shared limits. The worker checks whether each response is still needed and feasible before acting. A temporary interruption preserves the request.
+Each kind of work competes once in the native manager. Its highest-priority eligible target represents it. Priority depends on the hazard and has a ceiling for each kind of response. Minor contamination yields to hull leak repair. Retreat and counter collection compete directly too: neither has to wait for all assignments to finish.
 
-Once a response is ready, the NPC can break off wandering, item cleanup, autonomous repairs and other routine work. A ready follow-up starts before the next AI action, without a detour into ordinary work. Orders, emergency reactions and scripted duties retain their existing rules. When the response ends, routine work can resume. An NPC can still wait for a safe route or for a required cancellation step.
-
-Workers reserve equipment when assigned and check the available options again at the start of each job. They keep borrowed gear needed by a later assignment. Returning unused gear is part of finishing or interrupting work.
+Losing a priority comparison pauses the attempt without cancelling a valid assignment or its reservations. The NPC checks feasibility again before resuming. Missing supplies, changed knowledge, loss of eligibility or a resolved hazard can change the assignment. An interrupted carrier leaves an exposed rod available for cleanup.
 
 ## Cleanup and firefighting
 
@@ -116,7 +110,7 @@ NPCs compare available destinations, including a shielded crate, a deconstructor
 
 Crate disposal succeeds after the lid closes and the crate shields the rod. Deconstructor disposal succeeds when the machine processes the rod. If the deconstructor stops while the rod is inside, the alert stays active. Reactor storage succeeds after transfer into a reactor that can contain the rod's radiation. Airlock disposal succeeds once the rod is outside, and the worker closes any hatch they opened. If a chosen destination becomes unusable, a responder can try another one when available.
 
-When a compartment with a rod catches fire, firefighting takes precedence over cleanup. The addon requires both a visible or reported fire and a known radiation hazard from a rod in that compartment. A fire report alone leaves the vanilla response in charge. Engineers have preference when forming the candidate pool. Up to two protected responders can take the same fire. One can start alone and continue if the other leaves. Cleanup can wait in the queue until the fire is out. Dead, incapacitated, arrested, or immobilized NPCs give up cleanup and firefighting assignments so another eligible NPC can take over. Unprotected NPCs hold back from automatically joining while the assigned firefighter is putting on a suit or a protected NPC is actively fighting the fire. Vanilla firefighting resumes when no protected responder can take over. Explicit firefighting orders remain in effect.
+When a compartment with a rod catches fire, firefighting takes precedence over cleanup. The addon requires both a visible or reported fire and a known radiation hazard from a rod in that compartment. A fire report alone leaves the vanilla response in charge. Engineers have preference when forming the candidate pool. Up to two protected responders can take the same fire. One can start alone and continue if the other leaves. An existing cleanup assignment is suspended while the source compartment burns. Dead, incapacitated, arrested, or immobilized NPCs give up cleanup and firefighting assignments so another eligible NPC can take over. While protected responders are assigned, the addon defers duplicate automatic fire reports only for that compartment. Other fires and explicit firefighting orders remain under vanilla control. Automatic firefighting resumes when no protected responder is assigned.
 
 ## Deferred ideas
 

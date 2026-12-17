@@ -545,7 +545,7 @@ internal sealed partial class OutpostScenarios
         var manager = ((HumanAIController)crew.AIController).ObjectiveManager;
         rod.AddTag(Active);
         RunPluginUpdate();
-        var baseline = manager.Objectives.OfType<AIObjectiveGoTo>()
+        var baseline = manager.Objectives.SelectMany(o => o.SubObjectives).OfType<AIObjectiveGoTo>()
             .SingleOrDefault(goal => IsAvoidingThreat(goal, mode))?.Target as Hull;
         Check(baseline != null, "The crew member did not have a refuge with only a rod present.");
 
@@ -569,10 +569,11 @@ internal sealed partial class OutpostScenarios
 
         rod.AddTag(Active);
         RunPluginUpdate();
-        var tasks = manager.Objectives.OfType<AIObjectiveGoTo>()
-            .Where(goal => IsAvoidingThreat(goal, mode) || IsAvoidingThreat(goal, "Geiger")).ToArray();
-        Check(tasks.Length == 1 && IsAvoidingThreat(tasks[0], mode) && tasks[0].Target is Hull target &&
-            target != baseline && target != start,
+        var tasks = manager.Objectives.Where(o => o.Identifier == "enhancedreactorai.rodavoidance".ToIdentifier() ||
+            o.Identifier == "enhancedreactorai.geigeravoidance".ToIdentifier()).ToArray();
+        Check(tasks.Length == 1 && tasks[0].Identifier == "enhancedreactorai.rodavoidance".ToIdentifier() &&
+            Property(tasks[0], "Refuge") is Hull target &&
+            target != baseline && target != start && tasks[0].Priority > 0,
             "The NPC did not pick a single refuge that avoids both the rod and the known Geiger source.");
     }
 

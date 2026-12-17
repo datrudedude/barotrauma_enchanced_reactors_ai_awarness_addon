@@ -83,6 +83,7 @@ internal sealed partial class OutpostScenarios
             }
             var attempts = new Dictionary<int, int>();
             var workers = new Dictionary<int, int>();
+            var taskTargets = new Dictionary<int, (string Kind, int Target)>();
             var fireAttempts = new Dictionary<int, HashSet<int>>();
             int id = 0;
             var codes = new HashSet<string>();
@@ -100,6 +101,32 @@ internal sealed partial class OutpostScenarios
                 var e = doc.RootElement;
                 string code = e.GetProperty("code").GetString()!;
                 codes.Add(code);
+                if (code == "task.created")
+                {
+                    taskTargets[e.GetProperty("taskId").GetInt32()] = (
+                        e.GetProperty("data").GetProperty("kind").GetString()!, e.GetProperty("targetId").GetInt32());
+                }
+                if (code is "assignment.change" or "assignment.candidate")
+                {
+                    var decision = e.GetProperty("data");
+                    if (e.GetProperty("taskId") is { ValueKind: JsonValueKind.Number } link &&
+                        taskTargets.TryGetValue(link.GetInt32(), out var expected))
+                    {
+                        Check(expected == (decision.GetProperty("kind").GetString(), e.GetProperty("targetId").GetInt32()),
+                            "An assignment was linked to another active task.");
+                    }
+                    if (code == "assignment.candidate")
+                    {
+                        Check(e.GetProperty("confidence").GetString() == "Calculated", "A bid was recorded as an observation.");
+                    }
+                    else if (decision.GetProperty("reason").GetString() == "assigned")
+                    {
+                        Check(decision.GetProperty("assignment").GetInt64() > 0 &&
+                            double.IsFinite(decision.GetProperty("cost").GetDouble()) &&
+                            double.IsFinite(decision.GetProperty("exposure").GetDouble()),
+                            "Missing assignment identity or forecast.");
+                    }
+                }
                 if (code is "reactor.leak" or "cleanup.reactorRejected")
                 {
                     var data = e.GetProperty("data");
@@ -307,7 +334,7 @@ internal sealed partial class OutpostScenarios
             if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") == "personal exposure")
             {
                 Check(codes.Contains("exposure.symptoms") && codes.Contains("exposure.contamination") &&
-                    codes.Contains("queue.change") && linkedTreatment, "Missing link from symptoms to a treatment attempt.");
+                    codes.Contains("assignment.change") && linkedTreatment, "Missing link from symptoms to a treatment attempt.");
                 if (!level.Equals("Basic", StringComparison.OrdinalIgnoreCase))
                 {
                     Check(codes.Contains("exposure.window") && codes.Contains("exposure.match") &&
@@ -317,14 +344,14 @@ internal sealed partial class OutpostScenarios
             }
             if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") == "task planning")
             {
-                Check(fireAttempts.Count == 2 && fireAttempts.Values.Any(group => group.Count == 2),
+                Check(fireAttempts.Count == 3 && fireAttempts.Values.Any(group => group.Count == 2),
                     "Independent fires shared a task ID or teammates received separate task IDs.");
-                Check(codes.Contains("queue.change") && codes.Contains("queue.personal"), "Queue events missing.");
+                Check(codes.Contains("assignment.change") && codes.Contains("objective.personal"), "Assignment events missing.");
                 Check(codes.Contains("objective.selection"), "Missing objective selection.");
                 if (!level.Equals("Basic", StringComparison.OrdinalIgnoreCase))
                 {
-                    Check(codes.Contains("objective.travel"), "Missing travel handoff evidence.");
-                    Check(codes.Contains("queue.candidate") && codes.Contains("equipment.retained") &&
+                    Check(codes.Contains("objective.priority"), "Missing priority evidence.");
+                    Check(codes.Contains("assignment.candidate") && codes.Contains("equipment.retained") &&
                         codes.Contains("fire.knowledge"), "Missing detailed planning evidence.");
                 }
             }

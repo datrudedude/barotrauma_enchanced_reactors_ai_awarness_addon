@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Barotrauma;
-using Barotrauma.Items.Components;
 using Microsoft.Xna.Framework;
 
 namespace EnhancedReactorAI;
@@ -49,9 +48,7 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
             }
         }
 
-        var protectedRooms = responders.Where(npc => npc.CurrentHull is { } room &&
-                burningRooms.Contains(room) && IsProtectedFirefighter(npc, room))
-            .Select(npc => npc.CurrentHull!).ToHashSet();
+        var protectedRooms = tasks.AssignedFires.Where(burningRooms.Contains).ToHashSet();
         foreach (Hull room in burningRooms)
         {
             if (ResponseTrace.Enabled || Diagnostics.Detailed)
@@ -110,7 +107,7 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
 
     private TaskPlan? PlanFire(Character npc, Hull room, FireScope scope, PlanningState state)
     {
-        bool equipped = OutpostEquipment.HasSuit(npc) || state.Suit != null;
+        bool equipped = OutpostEquipment.HasSuit(npc);
         Item? suit = equipped ? null : FindSuit(npc, room, Item.ItemList.Where(OutpostEquipment.IsUsableSuit).ToArray());
         if (Diagnostics.Detailed)
         {
@@ -133,15 +130,15 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
         }
         if (Remaining(state) is not { } route) { return null; }
         var extinguisher = npc.Inventory.FindItemByTag(Tags.FireExtinguisher);
-        return new(route, new Entity?[] { suit ?? state.Suit, extinguisher },
-            () => Start(npc, room, scope, suit, extinguisher), projection => projection.Resolved.Add(room),
+        return new(route, new Entity?[] { suit, extinguisher },
+            () => Start(npc, room, scope, suit, extinguisher),
             () => Remaining(null));
     }
 
     private bool Start(Character npc, Hull room, FireScope scope, Item? suit, Item? extinguisher)
     {
         var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
-        var objective = new PreferredFirefighting(npc, room, manager, suit, protection, threats, tasks);
+        var objective = new PreferredFirefighting(npc, room, manager, suit, protection, threats);
         var key = (room, npc);
         if (!tasks.TryStart(npc, ResponseTaskKind.Firefighting, objective, () => Stop(key, handoff: true),
             () => CanRespond(npc, room) && room.FireSources.Count != 0)) { return false; }
@@ -209,7 +206,6 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
         tasks.Release(objective);
         if (assignment.Responder.Removed) { return; }
         if (!objective.Abandon && !objective.IsCompleted) { objective.Abandon = true; }
-        ((HumanAIController)assignment.Responder.AIController).ObjectiveManager.Objectives.Remove(objective);
     }
 
     private void UpdateOtherResponders(FireScope scope, HashSet<Hull> protectedRooms, Character[] responders)
@@ -219,12 +215,13 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
         {
             foreach (Character npc in responders)
             {
-                if (OutpostEquipment.HasSuit(npc) || ResponseTasks.HasPlayerOrder(npc) ||
+                if (ResponseTasks.HasPlayerOrder(npc) ||
                     npc.AIController is not HumanAIController ai) { continue; }
                 var manager = ai.ObjectiveManager;
                 var objective = manager.GetObjective<AIObjectiveExtinguishFires>();
                 if (objective == null || manager.IsOrder(objective)) { continue; }
 
+                bool changed = false;
                 foreach (Hull room in protectedRooms.Where(room => AIObjectiveExtinguishFires.IsValidTarget(room, npc)))
                 {
                     var target = (objective, room);
@@ -240,9 +237,10 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
                     if (reported || targeted)
                     {
                         deferred[target] = scope;
-                        manager.SortObjectives();
+                        changed = true;
                     }
                 }
+                if (changed) { manager.SortObjectives(); }
             }
         }
 
@@ -254,24 +252,6 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
         }
     }
 
-    private static bool IsProtectedFirefighter(Character npc, Hull room)
-    {
-        if (!CanRespond(npc, room) || !OutpostEquipment.HasSuit(npc) || npc.AIController is not HumanAIController ai ||
-            npc.Inventory.FindItemByTag(Tags.FireExtinguisher) is not { Condition: > 0 } item ||
-            !npc.HasEquippedItem(item) || item.GetComponent<RepairTool>() is not { } extinguisher)
-        {
-            return false;
-        }
-        var objective = ai.ObjectiveManager.CurrentObjective;
-        var firefighting = objective is AIObjectiveExtinguishFires loop &&
-            loop.Objectives.TryGetValue(room, out var task) && loop.CurrentSubObjective == task
-            ? task
-            : objective is PreferredFirefighting preferred && preferred.Room == room ? preferred : null;
-        return firefighting is { Abandon: false, IsCompleted: false } &&
-            room.FireSources.Any(fire => !fire.Removed && Math.Abs(npc.WorldPosition.X - fire.WorldPosition.X) < extinguisher.Range) &&
-            npc.CanSeeTarget(room);
-    }
-
     private static bool CanRespond(Character npc, Hull room) =>
         ResponseEligibility.CanWork(npc) && npc.CurrentHull?.Submarine == room.Submarine &&
         npc.HasBothHands &&
@@ -281,7 +261,7 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
     private sealed record Assignment(FireScope Scope, Character Responder, PreferredFirefighting Objective);
 
     private sealed class PreferredFirefighting(Character responder, Hull room, AIObjectiveManager manager, Item? suit,
-        ProtectionGear protection, RadiationThreats threats, ResponseTasks tasks)
+        ProtectionGear protection, RadiationThreats threats)
         : AIObjectiveExtinguishFire(responder, room, manager)
     {
         private readonly double preparationDeadline = Timing.TotalTimeUnpaused + SuitSearchSeconds;
@@ -291,9 +271,9 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
         internal Hull Room { get; } = room;
         internal Item? Suit { get; } = suit;
         internal bool CanPrepare => Suit is { Removed: false } && Timing.TotalTimeUnpaused < preparationDeadline &&
-            OutpostEquipment.IsUsableSuit(Suit) && OutpostEquipment.CanAccess(Suit, character, tasks);
+            OutpostEquipment.IsUsableSuit(Suit) && OutpostEquipment.IsAvailableTo(Suit, character);
         internal bool IsPreparing => !Abandon && !IsCompleted && CanPrepare &&
-            !OutpostEquipment.HasSuit(character) && objectiveManager.CurrentObjective == this;
+            !OutpostEquipment.HasSuit(character) && ResponseObjectives.Executor(objectiveManager) == this;
         public override Identifier Identifier { get; set; } = "enhancedreactorai.preferredfirefighter".ToIdentifier();
 
         internal bool IsStalled()
@@ -305,17 +285,12 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
                 lastTravel = travel;
             }
             if (travel is not { IsCompleted: false }) { return false; }
-            bool active = objectiveManager.CurrentObjective == this;
+            bool active = ResponseObjectives.Executor(objectiveManager) == this;
             return progress.IsStalled(character, travel.Target, active, Timing.TotalTimeUnpaused) || active && travel.Abandon;
         }
 
-        protected override float GetPriority()
-        {
-            if (!CanRespond(character, Room) || ResponseTasks.HasPlayerOrder(character)) { return Priority = 0f; }
-            float priority = base.GetPriority();
-            if (priority <= 0 || Abandon) { return priority; }
-            return Priority = Math.Max(priority, AIObjectiveManager.EmergencyObjectivePriority - 1);
-        }
+        protected override float GetPriority() => objectiveManager.CurrentObjective is ResponseRoot root
+            ? root.Priority : 0;
 
         protected override void Act(float deltaTime)
         {
@@ -326,13 +301,12 @@ internal sealed class FirefighterPreference(ProtectionGear protection, Radiation
                 base.Act(deltaTime);
                 return;
             }
-            tasks.ReviewPickups(character);
             if (!CanPrepare || Suit == null)
             {
                 Abandon = true;
                 return;
             }
-            if (OutpostEquipment.CanReachItem(character, Suit, tasks: tasks))
+            if (OutpostEquipment.CanReachItem(character, Suit))
             {
                 bool equipped = protection.Equip(character, Suit, threats.Rods.Values.Where(rod => rod.Room == Room).Select(rod => rod.Rod));
                 DebugTelemetry.Received(character, Suit, "fire suit", equipped);

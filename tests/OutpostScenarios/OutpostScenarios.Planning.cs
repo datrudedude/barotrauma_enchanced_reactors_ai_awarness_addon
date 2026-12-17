@@ -10,6 +10,11 @@ internal sealed partial class OutpostScenarios
 
     // Use the packaged server assembly, as for the route model tests. Supply deterministic
     // forecasts so that worker placement and native pathfinding cannot mask scheduling bugs.
+    private sealed class MinorLeak(Character worker, AIObjectiveManager manager) : AIObjectiveFixLeaks(worker, manager)
+    {
+        protected override float GetPriority() => 5;
+    }
+
     private void AssignmentModel()
     {
         var workers = Enumerable.Range(0, 4).Select(i => SpawnCharacter("assistant", i * 30)).ToArray();
@@ -20,7 +25,7 @@ internal sealed partial class OutpostScenarios
         // Spawning a fixture item advances the server. Only explicit ticks should run these bids.
         var events = Activator.CreateInstance(TypeOf("ThreatEvents"), nonPublic: true)!;
         var coordinator = Activator.CreateInstance(TypeOf("ResponseTasks"), InternalMethod, null, new[] { events }, null)!;
-        var kind = Enum.ToObject(TypeOf("ResponseTaskKind"), 900);
+        var kind = Enum.Parse(TypeOf("ResponseTaskKind"), "Treatment");
         var routeType = TypeOf("RadiationPlan");
         var empty = Array.CreateInstance(TypeOf("RadiationRoute"), 0);
         var planType = TypeOf("TaskPlan");
@@ -28,7 +33,6 @@ internal sealed partial class OutpostScenarios
         var arguments = providerType.GetConstructors().Single().GetParameters();
         object? Call(string name, params object?[] args) =>
             coordinator.GetType().GetMethod(name, InternalMethod)!.Invoke(coordinator, args);
-        var owners = new Dictionary<Character, object>();
         var starts = new List<(Character, Entity)>();
         var ends = new List<Entity>();
         var obsolete = new HashSet<Entity>();
@@ -44,12 +48,12 @@ internal sealed partial class OutpostScenarios
         }
 
         Entity Offer(double priority, Character[] pool, Func<Character, double?> cost, double exposure = 0,
-            int desired = 1, Func<Character, Entity?>? gear = null, double cancel = 0)
+            int desired = 1, Func<Character, Entity?>? gear = null)
         {
             var target = SpawnItem(TongsId, 0);
             priorities[target] = priority;
             object Plan(double value, Func<bool> activate, Entity? resource) => Activator.CreateInstance(planType,
-                Activator.CreateInstance(routeType, empty, value, exposure), new[] { resource }, activate, null, null)!;
+                Activator.CreateInstance(routeType, empty, value, exposure), new[] { resource }, activate, null)!;
             var key = Activator.CreateInstance(TypeOf("TaskKey"), kind, target);
             var provider = Activator.CreateInstance(providerType, key, (Func<double>)(() => priorities[target]),
                 (Func<bool>)(() => !obsolete.Contains(target)), (Func<IEnumerable<Character>>)(() => pool),
@@ -61,11 +65,14 @@ internal sealed partial class OutpostScenarios
                     {
                         var owner = new object();
                         if (!(bool)Call("TryStart", worker, kind, owner, (Action)(() => ends.Add(target)), null)!) { return false; }
-                        owners[worker] = owner;
                         starts.Add((worker, target));
                         return true;
                     }, gear?.Invoke(worker));
-                }), 1, desired, Adapt(7, _ => Plan(cancel, () => true, null)));
+                }), 1, desired);
+            var settings = providerType.GetProperty("RouteSettings", InternalMethod)!;
+            var profile = Activator.CreateInstance(TypeOf("RouteProfile"), 0.5d, 30d, false);
+            settings.SetValue(provider, Expression.Lambda(settings.PropertyType, Expression.Constant(profile),
+                Expression.Parameter(typeof(Character))).Compile());
             Call("Offer", provider);
             return target;
         }
@@ -74,97 +81,69 @@ internal sealed partial class OutpostScenarios
             coordinator.GetType().GetField("nextPlanning", InternalMethod)!.SetValue(coordinator, 0d);
             Call("Schedule");
         }
-        void Complete(Character worker, Entity target)
-        {
-            obsolete.Add(target);
-            Call("End", worker, owners[worker]);
-            Tick();
-        }
-        Entity[] Queue(Character worker)
-        {
-            var rows = (IEnumerable?)((IDictionary)Field(coordinator, "sequences")!)[worker];
-            return rows?.Cast<object>().Select(row => (Entity)Property(Property(Field(row, "Provider"), "Key"), "Target")!)
-                .ToArray() ?? Array.Empty<Entity>();
-        }
-
-        int attempts = 0;
-        bool needed = true;
-        var personal = (IDictionary)Field(coordinator, "personal")!;
-        var personalKind = Enum.Parse(TypeOf("ResponseTaskKind"), "CounterPickup");
-        void Request() => Call("Personal", a, "test", personalKind, (Func<bool>)(() => needed),
-            (Func<bool>)(() => { attempts++; return false; }), null, 0d);
-        Request();
-        Request();
-        Check(personal.Count == 1, "Duplicate personal response.");
-        var first = Offer(100, new[] { a }, _ => 10, 20, cancel: 6);
-        var second = Offer(60, new[] { a, b }, n => n == a ? 2 : 15, 10);
-        var third = Offer(60, new[] { a }, _ => 3);
+        object[] Assigned(Character worker) => ((IDictionary)Field(coordinator, "assignments")!).Values
+            .Cast<object>().Where(row => Field(row, "Worker") == worker).ToArray();
+        Entity Target(object row) => (Entity)Property(Property(Field(row, "Provider"), "Key"), "Target")!;
+        var manager = ((HumanAIController)a.AIController).ObjectiveManager;
+        var routine = new AIObjectiveGoTo(a, a, manager, repeat: true) { OverridePriority = 55 };
+        manager.AddObjective(routine);
+        manager.SortObjectives();
+        var gear = SpawnItem(TongsId, 0);
+        var first = Offer(1, new[] { a }, _ => 100, 25, gear: _ => gear);
+        var second = Offer(2, new[] { a, b }, n => n == a ? 95 : 110, 25);
+        var unsafeJob = Offer(1, new[] { a }, _ => 1, exposure: 31);
+        var conflict = Offer(1, new[] { b }, _ => 1, gear: _ => gear);
         Tick();
-        Check(Queue(a).SequenceEqual(new[] { first, second, third }) && starts.Count == 1,
-            "A cheaper remaining sequence did not win or more than one job started.");
-        var reserved = SpawnItem(TongsId, 0);
-        Entity selectedGear = reserved;
-        var middle = Offer(80, new[] { a }, _ => 5, 20, gear: _ => selectedGear);
+        Check(Assigned(a).Length == 2 && Assigned(b).Length == 0 && starts.Count == 0,
+            "Independent bids, reservation or waiting selection failed.");
+        var root = manager.Objectives.Single(o => o.GetType().Name == "ResponseRoot");
+        var initial = Assigned(a).Single(row => Target(row) == first);
+        for (int i = 0; i < 20; i++) { root.CalculatePriority(); Tick(); }
+        Check(Assigned(a).Contains(initial) && manager.CurrentObjective == routine && starts.Count == 0 &&
+            gear.ParentInventory == null && (bool)Call("IsReservedForOther", gear, b)!,
+            "Waiting or priority evaluation changed ownership.");
+        Check(planned.Any(p => p.Target == unsafeJob) && Assigned(a).All(row => Target(row) != unsafeJob),
+            "The individual exposure limit was not applied.");
+        manager.Objectives.Remove(root);
         Tick();
-        Check(Queue(a).SequenceEqual(new[] { first, middle, third }) && Queue(b).Single() == second,
-            "The displaced jobs were not reconsidered with the aggregate exposure limit.");
-        var tooLong = Offer(30, new[] { a }, _ => 150);
+        root = manager.Objectives.Single(o => o.GetType().Name == "ResponseRoot");
+        Check(Assigned(a).Contains(initial) && ((Array)Property(root, "Targets")!).Length == 2,
+            "Native root recreation lost pending assignments.");
+        priorities[second] = 100;
         Tick();
-        Check(!Queue(a).Contains(tooLong), "A lower priority job exceeded the total cost limit.");
-        var almost = Offer(115, new[] { a, c }, n => n == a ? 4 : 9);
+        Check(root.Priority == 48 && manager.CurrentObjective == routine, "Treatment exceeded its cap.");
+        routine.OverridePriority = 1;
+        manager.SortObjectives();
         Tick();
-        Check(Queue(c).Single() == almost && ends.Count == 0, "A losing cancellation mutated the running job.");
-        var urgent = Offer(120, new[] { a, c }, n => n == a ? 4 : 12);
+        Check(starts.Single() == (a, second), "Manager did not activate the highest target.");
+        priorities[second] = 0;
         Tick();
-        Check(Queue(a).First() == urgent && ends.SequenceEqual(new[] { first }),
-            "Cancellation and replacement were not committed together.");
-        Check(personal.Count == 1 && attempts == 0, "Personal response interrupted work or was displaced.");
-        priorities[urgent] = 1;
+        Check(starts.Last() == (a, first) && ends.Single() == second && Assigned(a).Length == 2,
+            "Target change lost an assignment or failed to stop the previous attempt.");
+        var leak = new MinorLeak(a, manager);
+        manager.AddObjective(leak);
+        leak.CalculatePriority();
+        manager.SortObjectives();
         Tick();
-        Check(Queue(a).First() == first, "A change of priority did not restore the displaced job.");
-        Check((bool)Call("Retained", a, reserved)! && (bool)Call("IsReservedForOther", reserved, b)!,
-            "The queued assignment did not protect its equipment.");
-        selectedGear = SpawnItem(TongsId, 0);
-        Complete(a, first);
-        Check((bool)Call("Retained", a, selectedGear)! && !(bool)Call("Retained", a, reserved)!,
-            "Activation did not recheck newly available equipment.");
-        Check(starts.Last(pair => pair.Item1 == a).Item2 == middle, "The queued head did not activate.");
-
-        var excluded = Offer(500, workers, n => n == workers[3] ? 1 : null);
+        Check(manager.CurrentObjective == leak && root.Priority == 0 && Assigned(a).Contains(initial),
+            "Minor contamination displaced hull repair or lost its reservation.");
+        manager.Objectives.Remove(leak);
+        routine.OverridePriority = 55;
+        manager.SortObjectives();
         Tick();
-        Check(planned.Count(pair => pair.Target == excluded) == 3 && !Queue(workers[3]).Any(),
-            "The planner exceeded its informed candidate pool.");
-        var shared = SpawnItem(SuitId, 10);
-        var extra = SpawnItem(SuitId, 20);
-        var group = Offer(600, workers, n => Array.IndexOf(workers, n) + 1, desired: 2,
-            gear: n => n == c ? extra : shared);
+        Check(Assigned(a).Contains(initial) && ends.Last() == first, "Deselection revoked the job.");
+        obsolete.Add(first);
+        obsolete.Add(conflict);
         Tick();
-        Check(Queue(a).First() == group && Queue(c).First() == group && !Queue(b).Contains(group),
-            "Two responders claimed the same suit or the third candidate was overlooked.");
-        var interrupt = Offer(700, new[] { a }, _ => 1);
+        Check(Assigned(a).Select(Target).Single() == second && !(bool)Call("IsReservedForOther", gear, b)!,
+            "Revocation did not release just the obsolete reservation.");
+        var excluded = Offer(1, workers, _ => null);
+        var group = Offer(3, new[] { a, b, c }, n => n == b ? 7 : 2, desired: 2);
         Tick();
-        Check(Queue(a).First() == interrupt && Queue(c).First() == group && starts.Count(p => p == (c, group)) == 1,
-            "Losing one responder interrupted the other.");
-        foreach (var key in priorities.Keys) { obsolete.Add(key); }
-        foreach (var (worker, owner) in owners) { Call("End", worker, owner); }
-        Tick();
-        Check(attempts == 1 && personal.Count == 1, "A temporarily infeasible response was lost.");
-        needed = false;
-        Tick();
-        Check(attempts == 1 && personal.Count == 0, "Obsolete response started or remained queued.");
-
-        var running = Offer(30, new[] { a }, _ => 1);
-        bool reachable = true;
-        var rejected = Offer(20, new[] { a }, _ => reachable ? 1 : null);
-        var ready = Offer(10, new[] { a }, _ => 1);
-        Tick();
-        Check(Queue(a).SequenceEqual(new[] { running, rejected, ready }), "Missing fallback sequence.");
-        reachable = false;
-        obsolete.Add(running);
-        Call("End", a, owners[a]);
-        Call("Schedule");
-        Check(starts.Last() == (a, ready) && Queue(a).Single() == ready,
-            "A failed activation left a ready successor waiting for another pass.");
+        Check(planned.Count(p => p.Target == excluded) == 3 && !Assigned(workers[3]).Any(), "Candidate cap changed.");
+        Check(Assigned(a).Any(row => Target(row) == group) && Assigned(c).Any(row => Target(row) == group) &&
+            !Assigned(b).Any(row => Target(row) == group), "Team selection failed.");
+        Call("Reset");
     }
 
     private void RoutineWorkRetreat(bool repair)
@@ -212,7 +191,11 @@ internal sealed partial class OutpostScenarios
             var item = SpawnItem(SpentRodId, 0, hull);
             Check(carrier.Inventory.TryPutItem(item, carrier, Hands), "Rod pickup failed.");
             item.AddTag(Active);
-            Until(() => RodAvoidance(worker) != null, 2, "No rod goal.");
+            Until(() => manager.Objectives.Any(o => o.Identifier == "enhancedreactorai.rodavoidance".ToIdentifier()), 2, "No rod goal.");
+            Check(manager.CurrentObjective == routine && RodAvoidance(worker) == null, "Forced out higher priority travel.");
+            routine.OverridePriority = 10;
+            manager.SortObjectives();
+            Until(() => RodAvoidance(worker) != null, 2, "Retreat did not resume.");
         }
         else
         {
@@ -221,8 +204,8 @@ internal sealed partial class OutpostScenarios
             Contaminate(source, 40);
             Until(() => Knows(worker, source), 3, "No warning.");
         }
-        Check(IsAvoidingThreat(manager.CurrentObjective, mode) && ai.PathSteering.CurrentPath != path,
-            "Retreat did not take control of background travel on activation.");
+        Until(() => IsAvoidingThreat(manager.CurrentObjective, mode) && ai.PathSteering.CurrentPath != path, 2,
+            "Retreat did not take control of background travel after selection.");
         manager.SortObjectives();
         Check(IsAvoidingThreat(manager.CurrentObjective, mode) && !routine.Abandon && manager.Objectives.Contains(routine),
             "Background work reclaimed movement or was permanently discarded.");
@@ -247,9 +230,12 @@ internal sealed partial class OutpostScenarios
         first.AddTag(Active);
         next.AddTag(Active);
         var tasks = Field(ModUpdate.Target, "tasks")!;
-        var sequences = (IDictionary)Field(tasks, "sequences")!;
-        Until(() => ((IList?)sequences[worker])?.Count == 2, 2, "The second rod did not enter the queue.");
-        var entries = ((IList)sequences[worker]!).Cast<object>().ToArray();
+        var registry = (IDictionary)Field(tasks, "assignments")!;
+        object[] Entries() => registry.Values.Cast<object>().Where(a => Field(a, "Worker") == worker).ToArray();
+        Until(() => Entries().Length == 2, 2, "Missing independent rod assignments.");
+        var entries = Entries();
+        Check(entries.All(a => Property(a, "Cost") is double && Property(a, "Exposure") is double),
+            "Missing assignment estimates.");
         Check(entries.Count(a => (bool)Field(a, "Running")!) == 1 &&
             entries.Select(a => Property(Property(Field(a, "Provider"), "Key"), "Target")).Distinct().Count() == 2,
             "Two active objectives or a duplicate rod assignment.");
@@ -257,8 +243,8 @@ internal sealed partial class OutpostScenarios
         Until(() => first.ParentInventory?.Owner == crate && next.ParentInventory?.Owner == crate,
             35, "The same worker did not finish both deliveries.", () =>
             {
-                Check(manager.CurrentObjective != null && manager.CurrentObjective == CleanupObjective(worker),
-                    "A background objective ran between queued deliveries.");
+                Check(manager.Objectives.Count(o => o.Identifier == "enhancedreactorai.rodcleanup".ToIdentifier()) <= 1 &&
+                    Entries().Count(a => (bool)Field(a, "Running")!) <= 1, "Duplicate root or concurrent attempts.");
             });
     }
 
@@ -312,7 +298,7 @@ internal sealed partial class OutpostScenarios
         finally { fire.Remove(); }
     }
 
-    private void InterruptCarrierWithFire()
+    private void InterruptCarrierWithFire(bool repair)
     {
         var hull = GetSubmarineRoom();
         var worker = SpawnCharacter("engineer", -40, compartment: hull);
@@ -328,18 +314,41 @@ internal sealed partial class OutpostScenarios
         tongs.UnequipAutomatically = false;
         Check(worker.Inventory.TryPutItem(tongs, worker, Hands), "Could not equip the carrier.");
         var crate = SpawnItem(CrateId, 95, hull);
+        var manager = ((HumanAIController)worker.AIController).ObjectiveManager;
+        AIObjectiveRepairItem? routine = null;
+        if (repair)
+        {
+            var box = SpawnItem("junctionbox".ToIdentifier(), 100, hull);
+            box.Condition = 15;
+            routine = new AIObjectiveRepairItem(worker, box, manager);
+            manager.AddObjective(routine);
+            manager.SortObjectives();
+            Check(manager.CurrentObjective == routine, "The engineer did not begin routine repair.");
+        }
         var rod = SpawnItem(SpentRodId, -45, hull);
         Until(() => rod.GetRootInventoryOwner() == worker, 8, "The worker never carried the rod.");
+        var assignments = (IDictionary)Field(Field(ModUpdate.Target, "tasks"), "assignments")!;
+        object? RodAssignment() => assignments.Values.Cast<object>().SingleOrDefault(a =>
+            Field(a, "Worker") == worker && Property(Property(a, "Key"), "Target") == rod);
+        var original = RodAssignment();
+        Check(original != null, "No assignment for the carried rod.");
         var fire = new FireSource(RoomCenter(hull), hull) { DamagesCharacters = false, DamagesItems = false };
         try
         {
             RunPluginUpdate();
             Until(() => HasPreferredFirefighterObjective(worker), 2, "The carrier did not switch to fire response.");
+            Check(RodAssignment() == original && !(bool)Field(original, "Running")!,
+                "Fire erased the cleanup assignment instead of suspending it.");
             Check(rod.ParentInventory == null && CleanupObjective(worker) == null && worker.HasEquippedItem(suit),
                 "Fire preemption lost the suit, kept the source or left two active jobs.");
         }
         finally { fire.Remove(); }
         Until(() => rod.ParentInventory?.Owner == crate, 25, "Cleanup did not resume after the fire.");
+        if (routine != null)
+        {
+            Until(() => manager.CurrentObjective == routine && !routine.Abandon, 6,
+                "The manager did not return to the original repair after containment.");
+        }
     }
 
     private void FireTeam()
@@ -363,10 +372,10 @@ internal sealed partial class OutpostScenarios
         {
             Until(() => responders.All(HasPreferredFirefighterObjective), 2, "Two equipped responders did not start together.");
             var manager = ((HumanAIController)responders[1].AIController).ObjectiveManager;
-            var original = manager.Objectives.OfType<AIObjectiveExtinguishFire>().Single();
+            var original = manager.CurrentObjective.CurrentSubObjective as AIObjectiveExtinguishFire;
             responders[0].Kill(CauseOfDeathType.Drowning, null, log: false);
             Until(() => !HasPreferredFirefighterObjective(responders[0]), 2, "Dead worker kept a fire assignment.");
-            Check(manager.Objectives.Contains(original) && !original.Abandon, "Surviving firefighter restarted.");
+            Check(manager.CurrentObjective.CurrentSubObjective == original && !original.Abandon, "Surviving firefighter restarted.");
         }
         finally { fire.Remove(); }
     }

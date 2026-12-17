@@ -394,12 +394,12 @@ internal sealed partial class OutpostScenarios
         {
             var decon = Field(ModUpdate.Target, "decontamination")!;
             var getPlan = decon.GetType().GetMethod("FindPlan", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            var canAssign = decon.GetType().GetMethod("CanAssign", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var blocker = decon.GetType().GetMethod("AssignmentBlocker", BindingFlags.Instance | BindingFlags.NonPublic)!;
             var canUseShower = decon.GetType().GetMethod("CanUseShower", BindingFlags.Static | BindingFlags.NonPublic)!;
             Check(false, $"The passenger did not reserve the tank while its route was safe. " +
-                $"Can assign={canAssign.Invoke(decon, new object[] { passenger })}, " +
+                $"Blocker={blocker.Invoke(decon, new object[] { passenger })}, " +
                 $"shower={canUseShower.Invoke(null, new object[] { passenger, shower })}, " +
-                $"plan={getPlan.Invoke(decon, new object?[] { passenger, passenger, true, null })}, " +
+                $"plan={getPlan.Invoke(decon, new object?[] { passenger, passenger, true, null, null })}, " +
                 $"objective={ai.ObjectiveManager.CurrentObjective?.GetType().Name}, " +
                 $"unreachable={ai.UnreachableHulls.Contains(tankRoom)}, tracks={DescribeRadiationTracks()}, " +
                 $"rooms={string.Join(", ", FindPath(tankRoom).Nodes.Select(node => node.CurrentHull).Distinct().Select(hull =>

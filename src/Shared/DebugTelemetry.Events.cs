@@ -185,7 +185,8 @@ internal sealed partial class DebugTelemetry
     }
 
     internal void Record(string code, Character? npc, Entity? target, object data, bool repeat = false,
-        string confidence = "Observed", int? taskId = null, int? threatId = null, int? planId = null)
+        string confidence = "Observed", int? taskId = null, int? threatId = null, int? planId = null,
+        ResponseTaskKind? response = null)
     {
         string? key = repeat ? $"{code}/{npc?.ID}/{target?.ID}/{Json(data)}" : null;
         if (key != null && key == previous) { repeats++; lastRepeat = Now - start; return; }
@@ -193,8 +194,17 @@ internal sealed partial class DebugTelemetry
         previous = key;
         counts[code] = counts.GetValueOrDefault(code) + 1;
         var attempt = npc == null ? default : active.GetValueOrDefault(npc);
-        if (taskId == null && target != null && pending.TryGetValue(target, out int task)) { taskId = task; }
-        if (taskId == null && attempt.Task != 0) { taskId = attempt.Task; }
+        // A waiting bid may concern neither the active job nor the most recent
+        // response to this target (e.g. a refuge and a fire in the same hull).
+        if (response is { } kind)
+        {
+            if (target != null && jobs.TryGetValue((kind, target), out int job)) { taskId = job; }
+        }
+        else
+        {
+            if (taskId == null && target != null && pending.TryGetValue(target, out int task)) { taskId = task; }
+            if (taskId == null && attempt.Task != 0) { taskId = attempt.Task; }
+        }
         Writer.Append(Json(new { schemaVersion = 1, sessionId = SessionId, roundId, eventId = ++sequence,
             time = Now - start, code, confidence, npcId = npc?.ID, targetId = target?.ID, taskId,
             attemptId = attempt.Attempt == 0 || attempt.Task != taskId ? (int?)null : attempt.Attempt,

@@ -47,6 +47,23 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
                 source is Hull room && t.Place?.Room == room && t.Key.Kind == RadiationThreatKind.ExposedRod))
             .Select(t => (double)(1 << ((int)t.Level - 1))).DefaultIfEmpty().Max();
 
+    internal double AvoidancePriority(Character npc, Hull? sourceRoom, bool rod)
+    {
+        var threats = knowledge.PlanningKnowledge(npc, sourceRoom?.Submarine);
+        double danger = 0;
+        foreach (var threat in threats)
+        {
+            if (threat.Place is not { } place || place.Room != sourceRoom || threat.Key.Entity == npc ||
+                rod && threat.Key.Kind != RadiationThreatKind.ExposedRod) { continue; }
+            float distance = Vector2.Distance(npc.WorldPosition, place.WorldPosition);
+            double proximity = 1 - Math.Min(1, distance / Math.Max(1, threat.Range));
+            danger = Math.Max(danger, (int)threat.Level + proximity);
+        }
+        // Do not recalculate native priorities for every pixel of movement.
+        danger = Math.Round(danger * 4) / 4;
+        return rod ? Math.Min(58, 42 + 4 * danger) : Math.Min(14, 10.25 + danger);
+    }
+
     internal double Rank(Character npc, Entity source, Hull? room, Item? tongs = null)
     {
         var field = new ThreatField(knowledge.PlanningKnowledge(npc, room?.Submarine), source);
@@ -68,7 +85,7 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
         PlanningState? state = null)
     {
         if (npc.AIController is not HumanAIController ai) { return null; }
-        var field = new ThreatField(knowledge.PlanningKnowledge(npc, scope).Where(t => t.Key.Entity == null || state?.Resolved.Contains(t.Key.Entity) != true), source, profile);
+        var field = new ThreatField(knowledge.PlanningKnowledge(npc, scope), source, profile);
         int limit = VariantLimit - (state?.Variants ?? 0);
         if (limit <= 0) { return null; }
         var choices = variants.Take(limit).ToArray();
@@ -170,16 +187,15 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
 
         RadiationPlan? Evaluate(Variant<T> variant, Search search, int alternateStep)
         {
-            var from = state?.Arrival is { } position
-                ? new Position(position, state.Room?.Submarine, state.Room) : PositionOf(npc);
+            var from = PositionOf(npc);
             var routes = new List<RadiationRoute>();
-            Item? suit = state?.Suit;
+            Item? suit = null;
             bool held = carrying;
             for (int index = 0; index < variant.Steps.Length; index++)
             {
                 var step = variant.Steps[index];
                 var mode = alternateStep < 0 || index == alternateStep ? search : Search.Base;
-                var to = step.Target == npc || step.Pickup && state?.Held.Contains(step.Resource) == true ? from : PositionOf(step.Target);
+                var to = step.Target == npc ? from : PositionOf(step.Target);
                 Vector2? onward = null;
                 if (step.Pickup && from.Room == to.Room)
                 {

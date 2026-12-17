@@ -20,14 +20,7 @@ internal sealed class CleanupObjective(EngineerCleanup job, Submarine submarine,
     public override bool KeepDivingGearOn => !IsOutpost || Job.UsesOcean;
     protected override bool AllowInAnySub => true;
 
-    protected override float GetPriority() =>
-        Priority = IsAllowed && !Abandon && !ResponseTasks.HasPlayerOrder(character) &&
-            !FirefighterPreference.HasFireWork(objectiveManager)
-            ? IsOutpost
-                ? AIObjectiveManager.MaxObjectivePriority
-                : (AIObjectiveManager.HighestOrderPriority + AIObjectiveManager.EmergencyObjectivePriority) / 2
-            : 0;
-
+    protected override float GetPriority() => Priority = objectiveManager.CurrentObjective?.Priority ?? 0;
     protected override bool CheckObjectiveState() => false;
 
     internal bool ShouldYieldToPlayer() => !IsOutpost && !Job.IsConfirming && Job.Rod.ParentInventory == null &&
@@ -35,7 +28,6 @@ internal sealed class CleanupObjective(EngineerCleanup job, Submarine submarine,
 
     protected override void Act(float deltaTime)
     {
-        // The coordinator compares the carrier's cancellation with the other fire bids first.
         if (!Job.IsConfirming && ExposedRod.GetRoom(Job.Rod)?.FireSources.Count > 0) { return; }
         string? interruption = Abandon ? "objective abandoned" :
             ResponseTasks.HasPlayerOrder(character) ? "player order" :
@@ -103,13 +95,6 @@ internal sealed class CleanupObjective(EngineerCleanup job, Submarine submarine,
         ai.SteeringManager.Reset();
     }
 
-    public override void OnDeselected()
-    {
-        DebugReason = "objective deselected";
-        Cancel();
-        base.OnDeselected();
-    }
-
     internal void Cancel()
     {
         if (released) { return; }
@@ -117,6 +102,5 @@ internal sealed class CleanupObjective(EngineerCleanup job, Submarine submarine,
         if (!character.Removed) { Abandon = true; }
         movement = null;
         assignments.Release(this);
-        objectiveManager.Objectives.Remove(this);
     }
 }

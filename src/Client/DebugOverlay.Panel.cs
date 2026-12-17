@@ -59,8 +59,9 @@ internal sealed partial class DebugOverlay
         {
             Add($"{Name(bot.Npc)}   {bot.Npc.Info?.Job?.Prefab.Identifier}", Amber);
             Add("AI  " + string.Join(" > ", bot.Objectives), Color.White);
+            Add("Roots  " + string.Join(", ", bot.Roots), Dim);
             Add($"Order  {bot.Order}    Risk factor  {bot.Risk:F2}", Dim);
-            foreach (var entry in tasks.QueueDetails(bot.Npc)) { Add(entry, Dim); }
+            foreach (var entry in tasks.AssignmentDetails(bot.Npc)) { Add(entry, Dim); }
             foreach (var (target, pending) in log.Decisions)
             {
                 if (!pending.Workers.Contains(bot.Npc) && pending.Candidates.TryGetValue(bot.Npc, out var option))

@@ -9,7 +9,7 @@ namespace EnhancedReactorAI;
 
 internal sealed class DebugSnapshot
 {
-    internal sealed record Bot(Character Npc, HumanAIController AI, string[] Objectives, string Order,
+    internal sealed record Bot(Character Npc, HumanAIController AI, string[] Objectives, string[] Roots, string Order,
         DebugJob? Job, RadiationThreat[] Known, double Risk, string Equipment);
 
     internal sealed record Marker(ThreatKey Key, RadiationThreat? Detection, float Radius,
@@ -48,7 +48,9 @@ internal sealed class DebugSnapshot
             var order = manager.CurrentOrder is { } current ? ShortName(current) : "none";
             var equipment = string.Join(", ", npc.Inventory.AllItems.Where(item => npc.HasEquippedItem(item))
                 .Select(item => item.Prefab.Identifier.Value));
-            bots.Add(new(npc, ai, chain.ToArray(), order, Jobs.FirstOrDefault(j => j.Npc == npc),
+            var roots = manager.Objectives.Where(o => o is ResponseRoot || o.Priority > 0)
+                .Select(o => $"{ShortName(o)} {o.Priority:F1}").ToArray();
+            bots.Add(new(npc, ai, chain.ToArray(), roots, order, Jobs.FirstOrDefault(j => j.Npc == npc),
                 radiation.PlanningKnowledge(npc, null), RadiationRoutePlanner.DebugRisk(npc), equipment));
         }
         Bots = bots.ToArray();
@@ -82,6 +84,7 @@ internal sealed class DebugSnapshot
         Markers = markers.ToArray();
     }
 
-    private static string ShortName(AIObjective objective) => objective.GetType().Name.Replace("AIObjective", "");
+    private static string ShortName(AIObjective objective) => objective is ResponseRoot root
+        ? $"{root.Kind} ({root.Targets.Length})" : objective.GetType().Name.Replace("AIObjective", "");
 }
 #endif

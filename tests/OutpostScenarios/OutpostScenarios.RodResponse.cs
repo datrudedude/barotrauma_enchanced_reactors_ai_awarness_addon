@@ -383,7 +383,7 @@ internal sealed partial class OutpostScenarios
     }
 
     private static bool HasPreferredFirefighterObjective(Character npc) => npc.AIController is HumanAIController ai &&
-        ai.ObjectiveManager.Objectives.Any(goal => !goal.Abandon && !goal.IsCompleted &&
+        ai.ObjectiveManager.Objectives.SelectMany(o => o.SubObjectives).Any(goal => !goal.Abandon && !goal.IsCompleted &&
             goal.Identifier == "enhancedreactorai.preferredfirefighter".ToIdentifier());
 
     private static Hull NearbyRoom(Hull source) =>

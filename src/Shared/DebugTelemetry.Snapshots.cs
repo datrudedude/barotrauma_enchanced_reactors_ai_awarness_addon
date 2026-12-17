@@ -42,6 +42,9 @@ internal sealed partial class DebugTelemetry
             radiationSickness = c.CharacterHealth?.GetAfflictionStrengthByIdentifier("radiationsickness".ToIdentifier()),
             contamination = RadiationSources.Contamination(c),
             objective = goal?.GetType().Name, priority = goal?.Priority, subObjective = goal?.CurrentSubObjective?.GetType().Name,
+            assignments = tasks.AssignmentDetails(c).ToArray(),
+            roots = manager?.Objectives.Select(o => new { type = o.Identifier.Value, o.Priority,
+                selected = o == goal, targets = (o as ResponseRoot)?.Targets.Select(a => a.Key.Target.ID).ToArray() }).ToArray(),
             order = manager?.CurrentOrder?.GetType().Name, forced = manager?.ForcedOrder?.GetType().Name,
             manager?.WaitTimer, ai?.SortTimer,
             path?.CurrentIndex, path?.Unreachable, nodes = path?.Nodes.Select(p => p.ID).ToArray(),
@@ -60,6 +63,7 @@ internal sealed partial class DebugTelemetry
     {
         var jobs = tasks.DebugJobs.ToArray();
         var actors = jobs.SelectMany(j => new[] { j.Npc, j.Target as Character }).OfType<Character>()
+            .Concat(tasks.AssignedWorkers)
             .Concat(follow.Keys)
             .Concat(full ? Decisions.Keys.OfType<Character>() : Enumerable.Empty<Character>())
             .Concat(full ? Decisions.Values.SelectMany(d => d.Candidates.Keys) : Enumerable.Empty<Character>())
@@ -73,7 +77,7 @@ internal sealed partial class DebugTelemetry
             tasks = jobs.Select(j => new { npc = j.Npc.ID, kind = j.Kind.ToString(), j.Step, target = j.Target?.ID,
                 taskId = active.GetValueOrDefault(j.Npc).Task, attemptId = active.GetValueOrDefault(j.Npc).Attempt,
                 transition = Diagnostics.Level == LogLevel.Diagnostic ? j.Timer?.Snapshot() : null,
-                assignmentRemaining = j.Remaining, queue = tasks.QueueDetails(j.Npc).ToArray(),
+                assignmentRemaining = j.Remaining,
                 plannedPickups = Diagnostics.Level == LogLevel.Diagnostic
                     ? j.Plan?.Routes.Where(r => r.Travel.Pickup).Select(r => new
                     {

@@ -85,8 +85,8 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
             available ??= Item.ItemList.Where(GeigerCounter.IsCharged).ToArray();
             var target = FindCounter(npc, available);
             if (target == null) { continue; }
-            tasks.Personal(npc, "counter", ResponseTaskKind.CounterPickup, () => Eligible(npc),
-                () => StartPickup(npc), target);
+            tasks.Personal(npc, "counter", ResponseTaskKind.CounterPickup, () => Eligible(npc) && !target.Removed && CanCollect(npc, target),
+                () => StartPickup(npc, target), () => 3, target);
         }
         if (now >= nextSearch)
         {
@@ -118,18 +118,16 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
 
     private Item? FindCounter(Character npc, IEnumerable<Item> available) =>
         available.Where(item => !tasks.IsReservedForOther(item, npc) && CanCollect(npc, item))
-                .OrderBy(item => OutpostEquipment.SupplyTier(item, npc))
-                .ThenBy(item => Vector2.DistanceSquared(npc.WorldPosition, RadiationRoutePlanner.AccessPoint(item).WorldPosition))
+                .OrderBy(item => Vector2.DistanceSquared(npc.WorldPosition, RadiationRoutePlanner.AccessPoint(item).WorldPosition))
                 .FirstOrDefault(item => OutpostEquipment.HasPickupRoute(npc, item));
 
-    private bool StartPickup(Character npc)
+    private bool StartPickup(Character npc, Item target)
     {
         double now = Timing.TotalTimeUnpaused;
         if (!CanSearch(npc) || now < retryPickupAt.GetValueOrDefault(npc) ||
             !ItemPrefab.Prefabs.TryGet(GeigerCounter.Id, out var prefab) ||
             GeigerCounter.FreeSlot(npc.Inventory, prefab) < 0) { return false; }
-        var target = FindCounter(npc, Item.ItemList.Where(GeigerCounter.IsCharged));
-        if (target == null) { retryPickupAt[npc] = now + RetryDelay; return false; }
+        if (!CanCollect(npc, target)) { retryPickupAt[npc] = now + RetryDelay; return false; }
         var goal = PickupGoal(npc, target);
         var pickup = new Pickup(target, goal, now + PickupDeadline);
         if (!tasks.Reserve(npc, pickup, target)) { return false; }
@@ -151,7 +149,7 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
             CounterInInventory(npc) != null || cleanup.IsResponding(npc) || ThreatAvoidance.HasEmergencyWork(npc)) { return false; }
         var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
         if (ResponseTasks.IsFeasible(manager.CurrentOrder)) { return false; }
-        return manager.CurrentObjective is not { Abandon: false, IsCompleted: false } current ||
+        return manager.CurrentObjective is ResponseRoot { Kind: ResponseTaskKind.CounterPickup } || manager.CurrentObjective is not { Abandon: false, IsCompleted: false } current ||
             ResponseObjectives.Background(npc, manager, current) ||
             pickups.GetValueOrDefault(npc)?.Goal == current;
     }
@@ -206,7 +204,7 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
         if (reached)
         {
             radiation.InspectInventory(npc, item.ParentInventory);
-            bool transferred = npc.Inventory.TryPutItem(item, slot, allowSwapping: false, allowCombine: false, user: npc);
+            bool transferred = OutpostEquipment.Acquire(npc, item, equip: false);
             DebugTelemetry.Received(npc, item, "counter", transferred);
             if (item.ParentInventory != npc.Inventory) { Stop("transfer failed", retry: true); return; }
             tasks.FinishPersonal(npc, "counter");
@@ -222,9 +220,7 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
             return;
         }
         if (!changed && now < pickup.NextApproach) { return; }
-        var manager = ai.ObjectiveManager;
         goal.Abandon = true;
-        manager.Objectives.Remove(goal);
         pickup.Goal = PickupGoal(npc, item, closer: !changed);
         pickup.NextApproach = now + 0.25;
         ResponseObjectives.Activate(npc, pickup.Goal);
@@ -247,7 +243,6 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
         if (!npc.Removed)
         {
             pickup.Goal.Abandon = true;
-            ((HumanAIController)npc.AIController).ObjectiveManager.Objectives.Remove(pickup.Goal);
         }
     }
 
@@ -255,7 +250,7 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
     {
         if (!npc.IsBot || !ResponseEligibility.CanWork(npc) || npc.BothHandsDisabled ||
             npc.AIController is not HumanAIController ai || ResponseTasks.IsFeasible(ai.ObjectiveManager.CurrentOrder) ||
-            ai.ObjectiveManager.CurrentObjective is { Abandon: false, IsCompleted: false } current &&
+            ResponseObjectives.Executor(ai.ObjectiveManager) is { Abandon: false, IsCompleted: false } current &&
                 current is not (AIObjectiveIdle { Behavior: not AIObjectiveIdle.BehaviorType.StayInHull } or ThreatAvoidanceMovement)) { return false; }
         return !cleanup.IsResponding(npc) && !ThreatAvoidance.HasEmergencyWork(npc);
     }
@@ -386,7 +381,7 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
         new PickupTravel(RadiationRoutePlanner.AccessPoint(item), npc, ((HumanAIController)npc.AIController).ObjectiveManager, closer)
         {
             PriorityGetter = () => ResponseTasks.HasPlayerOrder(npc) ? 0f :
-                ResponseObjectives.Priority(npc, ((HumanAIController)npc.AIController).ObjectiveManager, 3f)
+                3f
         };
 
     private sealed class Pickup(Item item, AIObjectiveGoTo goal, double expires)

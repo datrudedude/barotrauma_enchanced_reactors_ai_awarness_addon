@@ -777,7 +777,7 @@ internal sealed partial class IndirectRadiationResponse
         }
 
         var manager = ai.ObjectiveManager;
-        var objective = manager.CurrentObjective;
+        var objective = ResponseObjectives.Executor(manager);
         var task = avoidance.Get(npc, AvoidanceMode.Geiger);
         var wait = avoidance.Get(npc, AvoidanceMode.ContaminatedWait);
         var idleDetour = avoidance.Get(npc, AvoidanceMode.GeigerIdle);
@@ -867,15 +867,17 @@ internal sealed partial class IndirectRadiationResponse
         }
         if (unsafeRoom == null) { return; }
 
-        ai.SteeringManager.Reset();
-        ai.PathSteering.ResetPath();
-        idle?.Reset();
         var anchor = avoidance.FindGroundDestination(npc, room, blocked, allowCurrentRoom: false);
         bool hold = anchor == null;
         var refuge = anchor?.CurrentHull ?? room;
         if (!ThreatAvoidance.IsSafeFor(npc, refuge) || blocked(refuge)) { return; }
         avoidance.Move(npc, refuge, unsafeRoom, AvoidanceMode.GeigerIdle, hold ? now + 2 : double.PositiveInfinity,
-            anchor, point => point.CurrentHull is { } hull && !blocked(hull), hold);
+            anchor, point => point.CurrentHull is { } hull && !blocked(hull), hold, onStarted: () =>
+            {
+                ai.SteeringManager.Reset();
+                ai.PathSteering.ResetPath();
+                idle?.Reset();
+            });
     }
 
     private static Hull? UnsafePathRoom(HumanAIController ai, Func<Hull, bool> blocked) =>

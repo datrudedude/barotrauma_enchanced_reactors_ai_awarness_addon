@@ -50,7 +50,17 @@ internal sealed class ThreatAvoidance(ResponseTasks assignments)
         }
         var kind = mode is AvoidanceMode.OutpostRod or AvoidanceMode.SubmarineRod
             ? ResponseTaskKind.RodAvoidance : ResponseTaskKind.GeigerAvoidance;
-        assignments.Personal(npc, "refuge", kind, Relevant, Start, priority: 1);
+        assignments.Personal(npc, "refuge", kind, Relevant, Start, Priority, refuge: refuge);
+
+        double Priority()
+        {
+            if (mode == AvoidanceMode.ContaminatedWait) { return 1.5; }
+            if (mode == AvoidanceMode.GeigerIdle) { return 2; }
+            // Holding a refuge away from the source is not an emergency.
+            if (npc.CurrentHull == refuge && refuge != sourceRoom &&
+                (hold || !npc.IsClimbing && Get(npc, mode)?.Goal.ExitingLadder != true)) { return 2; }
+            return Planner.AvoidancePriority(npc, sourceRoom, kind == ResponseTaskKind.RodAvoidance);
+        }
 
         bool Relevant() => tasks.ContainsKey(npc) || npc.CurrentHull != null &&
             (mode == AvoidanceMode.ContaminatedWait ? NeedsTreatment?.Invoke(npc) == true :
@@ -99,7 +109,7 @@ internal sealed class ThreatAvoidance(ResponseTasks assignments)
     internal void Stop(Character npc, AvoidanceMode mode, bool pause = false)
     {
         if (Get(npc, mode) is not { } task) { return; }
-        if (!pause || task.Goal.IsCompleted) { assignments.FinishPersonal(npc, "refuge"); }
+        if (!pause || task.Goal.IsCompleted || mode == AvoidanceMode.GeigerIdle) { assignments.FinishPersonal(npc, "refuge"); }
         tasks.Remove(npc);
         assignments.Reason(npc, task.Goal.IsCompleted ? "arrived" : task.Goal.Abandon ? "movement abandoned" :
             "danger or refuge changed");
@@ -107,11 +117,6 @@ internal sealed class ThreatAvoidance(ResponseTasks assignments)
         // GoTo.OnAbandon can face the destination and needs the NPC's live collider.
         if (npc.Removed) { return; }
         if (!task.Goal.Abandon && !task.Goal.IsCompleted) { task.Goal.Abandon = true; }
-        if (npc.AIController is HumanAIController ai)
-        {
-            ai.ObjectiveManager.Objectives.Remove(task.Goal);
-            ai.ObjectiveManager.SortObjectives();
-        }
     }
 
     internal void Reset(AvoidanceMode? mode = null)
@@ -147,7 +152,7 @@ internal sealed class ThreatAvoidance(ResponseTasks assignments)
             if (task.Goal.ExitingLadder || task.Mode == AvoidanceMode.ContaminatedWait || task.Hold ||
                 task.HasArrived(npc)) { continue; }
             if (!task.Goal.Abandon && !task.Progress.IsStalled(npc, (ISpatialEntity?)task.Anchor ?? task.Refuge,
-                ai.ObjectiveManager.CurrentObjective == task.Goal, now)) { continue; }
+                ResponseObjectives.Executor(ai.ObjectiveManager) == task.Goal, now)) { continue; }
             retries[(npc, task.Refuge)] = now + 12;
             Stop(npc, task.Mode, pause: true);
         }
@@ -262,26 +267,7 @@ internal sealed partial class ThreatAvoidanceMovement : AIObjectiveGoTo
         IsWaitOrder = hold;
         if (allowNode != null) { ExtraNodeFilter = node => allowNode(node.Waypoint); }
         if (anchor != null) { endNodeFilter = node => node.Waypoint == anchor; }
-        switch (mode)
-        {
-            case AvoidanceMode.ContaminatedWait:
-                IsWaitOrder = true;
-                PriorityGetter = () => ResponseObjectives.Priority(npc, manager, 1.5f);
-                break;
-            case AvoidanceMode.OutpostRod:
-                ForceHighestPriority = true;
-                break;
-            case AvoidanceMode.SubmarineRod:
-                PriorityGetter = () => FirefighterPreference.HasFireWork(manager) ? 0f : ResponseObjectives.Priority(npc, manager, 2f);
-                break;
-            case AvoidanceMode.Geiger:
-            case AvoidanceMode.GeigerIdle:
-                IsWaitOrder = hold;
-                PriorityGetter = () => ResponseObjectives.Priority(npc, manager, 1.5f);
-                break;
-        }
+        if (mode == AvoidanceMode.ContaminatedWait) { IsWaitOrder = true; }
+        PriorityGetter = () => manager.CurrentObjective is ResponseRoot root ? root.Priority : OverridePriority ?? 0;
     }
-
-    protected override float GetPriority() =>
-        ResponseTasks.HasPlayerOrder(character) ? Priority = 0 : base.GetPriority();
 }

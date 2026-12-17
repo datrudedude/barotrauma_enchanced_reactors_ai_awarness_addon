@@ -1,0 +1,19 @@
+{
+	"nodes":[
+		{"id":"020c131c8defaebe","x":-150,"y":-60,"width":241,"height":80,"type":"text","text":"Личная осведомленность NPC об угрозах"},
+		{"id":"f8b73aa3c7285db6","x":-113,"y":80,"width":167,"height":120,"type":"text","text":"Оценка угрозы\n- СУ\n- ПСУ"},
+		{"id":"f5cb04d2f1e7ac78","x":-160,"y":-180,"width":260,"height":60,"type":"text","text":"Система обнаружения угроз"},
+		{"id":"f31d9144f9d7c132","x":-143,"y":280,"width":228,"height":120,"type":"text","text":"Планировщик аддона\nПланирование задач с устранением радиации и последствий"},
+		{"id":"5d8da60b2a3bbd2b","x":-152,"y":520,"width":246,"height":60,"type":"text","text":"Ванильный планировщик AIObjectiveManager"},
+		{"id":"7df1988640eb3b40","x":-132,"y":720,"width":206,"height":60,"type":"text","text":"Конкретная задача для NPC"},
+		{"id":"fc54e45056c89ecc","x":-128,"y":900,"width":197,"height":80,"type":"text","text":"Новая навигации с учетом радиации"}
+	],
+	"edges":[
+		{"id":"bfdb24298b16e27f","fromNode":"f5cb04d2f1e7ac78","fromSide":"bottom","toNode":"020c131c8defaebe","toSide":"top"},
+		{"id":"5205297edffa5567","fromNode":"020c131c8defaebe","fromSide":"bottom","toNode":"f8b73aa3c7285db6","toSide":"top"},
+		{"id":"05acd0ed4284b4a8","fromNode":"f8b73aa3c7285db6","fromSide":"bottom","toNode":"f31d9144f9d7c132","toSide":"top"},
+		{"id":"66c49107089fd9b6","fromNode":"5d8da60b2a3bbd2b","fromSide":"bottom","toNode":"7df1988640eb3b40","toSide":"top"},
+		{"id":"6872918b6122c779","fromNode":"7df1988640eb3b40","fromSide":"bottom","toNode":"fc54e45056c89ecc","toSide":"top"},
+		{"id":"7c6558f2e0afd7f8","fromNode":"f31d9144f9d7c132","fromSide":"bottom","toNode":"5d8da60b2a3bbd2b","toSide":"top"}
+	]
+}

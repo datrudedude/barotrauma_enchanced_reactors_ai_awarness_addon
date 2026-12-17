@@ -156,7 +156,7 @@ internal sealed class EngineerCleanup
         if (destination != choice.Destination)
         {
             DeselectCrate();
-            // Borrowed crates are released after the replacement sequence has reserved its gear.
+            // Borrowed crates are released after scheduling the next attempt.
             crateReady = false;
         }
         destination = choice.Destination;
@@ -525,8 +525,8 @@ internal sealed class EngineerCleanup
     private EquipmentResult GetEquipment(Item item, bool usable, Action<ISpatialEntity> move, InvSlotType[] slots)
     {
         if (Equipped()) { return EquipmentResult.Equipped; }
-        if (!usable || !OutpostEquipment.CanAccess(item, engineer, Protection?.Tasks)) { return EquipmentResult.Unavailable; }
-        if (!OutpostEquipment.CanReachItem(engineer, item, tasks: Protection?.Tasks))
+        if (!usable || !OutpostEquipment.IsAvailableTo(item, engineer)) { return EquipmentResult.Unavailable; }
+        if (!OutpostEquipment.CanReachItem(engineer, item))
         {
             TravelTo(move, new(RadiationRoutePlanner.AccessPoint(item), item == suit ? TravelStep.Suit : TravelStep.Tongs, item));
             return EquipmentResult.Moving;
@@ -548,7 +548,7 @@ internal sealed class EngineerCleanup
         {
             bool result = item == suit && Protection is { } gear
                 ? gear.Equip(engineer, item, new[] { Rod })
-                : engineer.Inventory.TryPutItem(item, engineer, slots);
+                : OutpostEquipment.Acquire(engineer, item);
             if (Diagnostics.Enabled) { DebugTelemetry.Received(engineer, item, item == suit ? "suit" : "tongs", result); }
             return Equipped();
         }

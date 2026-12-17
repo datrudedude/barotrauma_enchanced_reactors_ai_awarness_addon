@@ -152,7 +152,6 @@ public sealed class Plugin : IBarotraumaPlugin
             decontamination.Update();
             npcCounters.Update();
             tasks.Schedule();
-            cleanup.FinishDispatch();
             response.FinishAssignments();
             tasks.ReleaseUnusedEquipment();
         }

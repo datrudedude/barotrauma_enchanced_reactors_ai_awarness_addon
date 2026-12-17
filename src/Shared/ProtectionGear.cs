@@ -17,11 +17,12 @@ internal sealed class ProtectionGear(ResponseTasks tasks, Action<Character, Inve
     internal bool Equip(Character npc, Item suit, IEnumerable<Item> hazards)
     {
         if (npc.HasEquippedItem(suit, InvSlotType.OuterClothes)) { return true; }
-        if (!OutpostEquipment.CanAccess(suit, npc, tasks) || tasks.IsReservedForOther(suit, npc)) { return false; }
+        if (!OutpostEquipment.IsAvailableTo(suit, npc) || tasks.IsReservedForOther(suit, npc)) { return false; }
         bool personal = suit.GetRootInventoryOwner() == npc;
         var storage = suit.ParentInventory?.Owner as Item;
         inspect(npc, suit.ParentInventory);
-        if (!npc.Inventory.TryPutItem(suit, npc, new[] { InvSlotType.OuterClothes }) ||
+        if (!(personal ? npc.Inventory.TryPutItem(suit, npc, new[] { InvSlotType.OuterClothes }) :
+                OutpostEquipment.Acquire(npc, suit, wear: true)) ||
             !npc.HasEquippedItem(suit, InvSlotType.OuterClothes)) { return false; }
         if (personal) { return true; }
         loans[npc] = new Loan(suit, storage, hazards.ToArray());

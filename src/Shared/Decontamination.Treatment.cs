@@ -56,7 +56,6 @@ internal sealed partial class Decontamination
 
         internal Character Worker => character;
         internal Character Target => episode.Target;
-        internal AIObjectiveManager Manager => objectiveManager;
         internal Item Device { get; private set; } = plan.Device;
         internal Item? Tank { get; private set; } = plan.Tank;
         internal Item? Suit { get; private set; } = plan.Suit;
@@ -67,7 +66,7 @@ internal sealed partial class Decontamination
             character.CurrentHull is { } room &&
             ThreatAvoidance.IsSafeFor(character, room) && !ResponseTasks.IsFeasible(objectiveManager.CurrentOrder) &&
             !ResponseTasks.HasPlayerOrder(character) &&
-            !ThreatAvoidance.HasEmergencyWork(character) && !coordinator.cleanup.IsResponding(character);
+            !coordinator.cleanup.IsResponding(character);
         internal bool CanContinue => CanWork && coordinator.RadiationBlocker(character, Target) == null && !Device.Removed && Device.Condition > 0 &&
             OutpostEquipment.IsAvailableTo(Device, character) &&
             (Shower
@@ -105,8 +104,7 @@ internal sealed partial class Decontamination
         public override bool AllowAutomaticItemUnequipping => false;
         public override bool KeepDivingGearOn => true;
         protected override bool AllowInAnySub => true;
-        protected override float GetPriority() => Priority = !CanContinue ? 0f :
-            ResponseObjectives.Priority(character, objectiveManager, Shower ? 1.9f : 1.8f);
+        protected override float GetPriority() => Priority = objectiveManager.CurrentObjective?.Priority ?? 0;
         protected override bool CheckObjectiveState() => false;
 
         public override void OnDeselected()
@@ -117,7 +115,6 @@ internal sealed partial class Decontamination
 
         protected override void Act(float deltaTime)
         {
-            coordinator.ReviewPickups(character);
             if (!CanContinue)
             {
                 if (!coordinator.TryReplacePlan(this)) { FailureReason = "treatment conditions invalid"; Abandon = true; }
@@ -213,12 +210,12 @@ internal sealed partial class Decontamination
         {
             if (Suit is not { } suit) { return false; }
             if (!OutpostEquipment.IsUsableSuit(suit) ||
-                !OutpostEquipment.CanAccess(suit, character, coordinator.protection.Tasks))
+                !OutpostEquipment.IsAvailableTo(suit, character))
             {
                 ReleaseSuit();
                 return false;
             }
-            if (!OutpostEquipment.CanReachItem(character, suit, tasks: coordinator.protection.Tasks))
+            if (!OutpostEquipment.CanReachItem(character, suit))
             {
                 if (GoTo(AccessPoint(suit), deltaTime, optional: true)) { return true; }
             }
@@ -310,7 +307,7 @@ internal sealed partial class Decontamination
 
         private bool CarryTank(Item tank)
         {
-            bool stored = character.Inventory.TryPutItem(tank, character, new[] { InvSlotType.Any });
+            bool stored = OutpostEquipment.Acquire(character, tank, equip: false);
             DebugTelemetry.Received(character, tank, "carry tank", stored);
             if (stored && tank.ParentInventory == character.Inventory) { return true; }
             // A carried sprayer occupies both hands. Put it down while fetching a refill if the pockets are full.
@@ -353,7 +350,7 @@ internal sealed partial class Decontamination
             Arrived(Device);
             if (!character.HeldItems.Contains(Device))
             {
-                bool equipped = character.Inventory.TryPutItem(Device, character, Hands);
+                bool equipped = OutpostEquipment.Acquire(character, Device);
                 DebugTelemetry.Received(character, Device, "sprayer", equipped);
                 if (!equipped || !character.HeldItems.Contains(Device))
                 {
@@ -801,17 +798,11 @@ internal sealed partial class Decontamination
         internal void Release()
         {
             Timer.End("released");
-            // The coordinator can cancel a trip before GoTo reviews the unsafe route.
-            // Do not let idle movement inherit it or clear a successor's steering.
-            if (!IsCompleted && travel != null && !character.Removed && !character.IsDead &&
-                !character.IsPlayer && Manager.CurrentObjective == this)
-            {
-                HumanAIController.PathSteering.ResetPath();
-                SteeringManager.Reset();
-            }
             LeaveShower();
             if (character.Removed || character.IsDead || Device.Removed || Shower ||
                 Device.GetRootInventoryOwner() != character) { return; }
+            // Do not mistake our final spray input for a successor still using the tool.
+            if (!character.IsPlayer && character.HeldItems.Contains(Device)) { character.ClearInput(InputType.Aim); }
             if (borrowed || coordinator.protection.Tasks.Retained(character, Device)) { return; }
             if (!character.Inventory.TryPutItem(Device, character, new[] { InvSlotType.Any }) &&
                 character.HeldItems.Contains(Device))

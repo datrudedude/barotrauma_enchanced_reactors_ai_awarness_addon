@@ -9,74 +9,190 @@ internal sealed partial class ResponseTasks
 {
     // Identity belongs to a need, not to a particular counter, refuge or source.
     private sealed record PersonalTask(ResponseTaskKind Kind, Func<bool> Relevant, Func<bool> Start,
-        Entity? Resource, long Order, double Priority);
+        Entity? Resource, Func<double> Priority, Hull? Refuge);
     private readonly Dictionary<(Character Worker, string Need), PersonalTask> personal = new();
 
     internal void Personal(Character worker, string need, ResponseTaskKind kind, Func<bool> relevant,
-        Func<bool> start, Entity? resource = null, double priority = 0)
+        Func<bool> start, Func<double> priority, Entity? resource = null, Hull? refuge = null)
     {
         var key = (worker, need);
         var previous = personal.GetValueOrDefault(key);
-        personal[key] = new(kind, relevant, start, resource, previous?.Order ?? ++nextAssignment, priority);
-        if (previous == null)
+        personal[key] = new(kind, relevant, start, resource, priority, refuge);
+        if (previous == null || previous.Kind != kind || previous.Refuge != refuge || previous.Resource != resource)
         {
             // Reconsider competing work before a newly available personal response moves the worker.
             retry.Clear();
             reconsider = true;
-            PersonalEvent(worker, kind, "queued", resource);
+            PersonalEvent(worker, kind, "available", resource);
         }
     }
 
     internal void FinishPersonal(Character npc, string need)
     {
-        if (personal.Remove((npc, need), out var task)) { PersonalEvent(npc, task.Kind, "finished or obsolete", task.Resource); }
+        if (personal.Remove((npc, need), out var task)) { reconsider = true; PersonalEvent(npc, task.Kind, "finished or obsolete", task.Resource); }
     }
 
     private static void PersonalEvent(Character npc, ResponseTaskKind kind, string reason, Entity? resource)
     {
         if (!Diagnostics.Enabled) { return; }
-        try { DebugTelemetry.Current?.Record("queue.personal", npc, resource, new { kind = kind.ToString(), reason }); }
+        try { DebugTelemetry.Current?.Record("objective.personal", npc, resource, new { kind = kind.ToString(), reason }, response: kind); }
         catch (Exception error) { Diagnostics.Fault(error); }
     }
 
-    private void ActivatePersonal()
+    private readonly Dictionary<(Character Worker, ResponseTaskKind Kind), ResponseRoot> roots = new();
+    private readonly HashSet<Character> changedKnowledge = new();
+
+    internal void Selection(Character worker, ResponseRoot root, bool selected)
     {
-        foreach (var (key, task) in personal.OrderBy(p => p.Value.Order).ToArray())
+        reconsider = true;
+        if (Diagnostics.Enabled)
         {
-            var npc = key.Worker;
-            if (npc.Removed || npc.IsDead || !npc.IsBot || !task.Relevant())
-            {
-                FinishPersonal(npc, key.Need);
-                continue;
-            }
-            if (sequences.ContainsKey(npc) || cancelling.ContainsKey(npc) || !ResponseEligibility.CanWork(npc) ||
-                HasPlayerOrder(npc) || active.ContainsKey(npc)) { continue; }
-            committing = npc;
             try
             {
-                if (task.Start()) { PersonalEvent(npc, task.Kind, "activated", task.Resource); }
+                DebugTelemetry.Current?.Record("objective.selection", worker, root.Target?.Key.Target ?? root.Refuge, new
+                {
+                    assignment = root.Target?.Id, kind = root.Kind.ToString(), selected, root.Priority,
+                    current = ((HumanAIController)worker.AIController).ObjectiveManager.CurrentObjective?.Identifier.Value
+                }, response: root.Kind);
+            }
+            catch (Exception error) { Diagnostics.Fault(error); }
+        }
+        if (!selected && active.GetValueOrDefault(worker)?.Kind == root.Kind) { Pause(worker, "deselected"); }
+    }
+
+    private void Pause(Character worker, string reason)
+    {
+        if (running.Remove(worker, out var entry))
+        {
+            entry.Running = false;
+            entry.NeedsReview = true;
+            TraceAssignment(entry, reason);
+        }
+        Reason(worker, reason);
+        Stop(worker);
+    }
+
+    private void SyncObjectives()
+    {
+        foreach (var (key, task) in personal.ToArray())
+        {
+            if (key.Worker.Removed || key.Worker.IsDead || !key.Worker.IsBot || !task.Relevant())
+            {
+                FinishPersonal(key.Worker, key.Need);
+            }
+        }
+        var available = assignments.Values.Where(a => !a.Blocked && Count(a.Key) >= a.Provider.RequiredExecutors)
+            .GroupBy(a => (a.Worker, Kind: a.Key.Kind)).ToDictionary(g => g.Key, g => g.ToArray());
+        var requests = new Dictionary<(Character Worker, ResponseTaskKind Kind), PersonalTask>();
+        foreach (var (key, task) in personal)
+        {
+            if (ResponseEligibility.CanWork(key.Worker) && CanStart(key.Worker))
+            {
+                requests[(key.Worker, task.Kind)] = task;
+            }
+        }
+        var sort = new HashSet<Character>();
+        foreach (var key in roots.Keys.Union(available.Keys).Union(requests.Keys).ToArray())
+        {
+            var (worker, kind) = key;
+            var root = roots.GetValueOrDefault(key);
+            if (worker.Removed || worker.IsDead || worker.AIController is not HumanAIController ai)
+            {
+                roots.Remove(key);
+                continue;
+            }
+            var manager = ai.ObjectiveManager;
+            var request = requests.GetValueOrDefault(key);
+            if (!available.TryGetValue(key, out var targets) && request == null)
+            {
+                if (root != null)
+                {
+                    roots.Remove(key);
+                    manager.Objectives.Remove(root);
+                    sort.Add(worker);
+                }
+                continue;
+            }
+            if (root == null || root.Abandon || !manager.Objectives.Contains(root))
+            {
+                if (root != null)
+                {
+                    if (active.GetValueOrDefault(worker)?.Kind == kind) { Pause(worker, "native root replaced"); }
+                    manager.Objectives.Remove(root);
+                }
+                roots[key] = root = new(worker, manager, kind, this);
+                manager.AddObjective(root);
+                sort.Add(worker);
+            }
+            root.Refuge = request?.Refuge;
+            float score = root.SetTargets(targets ?? Array.Empty<TaskAssignment>(), (float)(request?.Priority() ?? 0));
+            if (root.Score != score)
+            {
+                root.Score = score;
+                sort.Add(worker);
+                if (Diagnostics.Detailed)
+                {
+                    try { DebugTelemetry.Current?.Record("objective.priority", worker, root.Target?.Key.Target ?? request?.Resource ?? root.Refuge,
+                        new { kind = kind.ToString(), score }, true, confidence: "Calculated", response: kind); }
+                    catch (Exception error) { Diagnostics.Fault(error); }
+                }
+            }
+        }
+        foreach (var worker in sort) { ((HumanAIController)worker.AIController).ObjectiveManager.SortObjectives(); }
+        StartSelected(requests);
+    }
+
+    private void StartSelected(Dictionary<(Character Worker, ResponseTaskKind Kind), PersonalTask> requests)
+    {
+        foreach (var (key, root) in roots.ToArray())
+        {
+            var (worker, kind) = key;
+            var manager = ((HumanAIController)worker.AIController).ObjectiveManager;
+            if (manager.CurrentObjective != root || root.Priority <= 0 || !CanStart(worker)) { continue; }
+            var entry = root.Target;
+            if (active.ContainsKey(worker))
+            {
+                if (entry == null || entry.Running) { continue; }
+                Pause(worker, "target changed");
+            }
+            committing = worker;
+            try
+            {
+                if (entry != null)
+                {
+                    if ((entry.NeedsReview && !Refresh(entry)) || !entry.Plan.Start())
+                    {
+                        Remove(entry, "activation failed");
+                        continue;
+                    }
+                    running.Add(worker, entry);
+                    entry.Running = true;
+                    TraceAssignment(entry, "started");
+                }
+                else if (requests.GetValueOrDefault(key) is { } task)
+                {
+                    if (task.Start()) { PersonalEvent(worker, kind, "started", task.Resource); }
+                    else { FinishPersonal(worker, kind == ResponseTaskKind.CounterPickup ? "counter" : "refuge"); }
+                }
             }
             finally { committing = null; }
         }
+        foreach (var entry in assignments.Values) { entry.NeedsReview = !entry.Running; }
     }
 
-    internal IEnumerable<string> QueueDetails(Character worker)
+    internal IEnumerable<string> AssignmentDetails(Character worker)
     {
-        if (sequences.TryGetValue(worker, out var queue))
+        foreach (var a in assignments.Values.Where(a => a.Worker == worker))
         {
-            foreach (var a in queue)
-            {
-                var key = a.Provider.Key;
-                int assigned = sequences.Values.Count(q => q.Any(other => other.Provider.Key == key));
-                yield return $"{(a.Running ? "Active" : "Queued")} {key.Kind} #{key.Target.ID} priority {a.Priority:F1} " +
-                    $"crew {assigned}/{a.Provider.DesiredExecutors} min {a.Provider.RequiredExecutors} " +
-                    $"cost {a.Plan.Route.Cost:F1} exposure {a.Plan.Route.Exposure:F1} " +
-                    $"gear {string.Join(",", a.Plan.Resources.OfType<Entity>().Select(r => r.ID))}";
-            }
+            yield return $"{(a.Running ? "Running" : a.Blocked ? "Blocked" : "Assigned")} #{a.Id} {a.Key.Kind} #{a.Key.Target.ID} priority {a.Priority:F1} " +
+                $"crew {Count(a.Key)}/{a.Provider.DesiredExecutors} min {a.Provider.RequiredExecutors} " +
+                $"cost {a.Cost:F1} exposure {a.Exposure:F1}/{a.Profile?.Limit:F1} " +
+                $"gear {string.Join(",", a.Plan.Resources.OfType<Entity>().Select(r => r.ID))}";
         }
-        foreach (var pair in personal.Where(p => p.Key.Worker == worker).OrderBy(p => p.Value.Order))
+        foreach (var pair in personal.Where(p => p.Key.Worker == worker))
         {
-            yield return $"Personal {pair.Value.Kind} priority {pair.Value.Priority:F1} (excluded from totals)";
+            var kind = pair.Value.Kind;
+            yield return $"Personal {kind} priority {roots.GetValueOrDefault((worker, kind))?.Score ?? 0:F1}";
         }
     }
 }
