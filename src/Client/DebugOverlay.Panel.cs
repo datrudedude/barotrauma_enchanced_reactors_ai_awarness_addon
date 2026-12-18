@@ -74,16 +74,6 @@ internal sealed partial class DebugOverlay
                 Add($"{job.Kind} / {job.Step}", Cyan);
                 Add($"Target  {Name(job.Target)}", Color.White);
                 foreach (var resource in job.Resources) { Add($"Reserved  {Name(resource)}", Dim); }
-                if (job.Plan is { } plan)
-                {
-                    double limit = job.Kind == ResponseTaskKind.RodCleanup ? RouteProfile.Cleanup.Limit :
-                        job.Target == bot.Npc ? RouteProfile.Shower.Limit : RouteProfile.Spray.Limit;
-                    Add($"Cost {plan.Cost:F1}    Exposure {plan.Exposure:F1}/{limit}", Green);
-                    foreach (var route in plan.Routes)
-                    {
-                        Add($"  {Name(route.Travel.Target as Entity)}  +{route.Exposure:F1}", Green);
-                    }
-                }
             }
             Add("Gear  " + bot.Equipment, Dim);
             Add($"KNOWN THREATS    {bot.Known.Length}", Cyan);
@@ -113,7 +103,7 @@ internal sealed partial class DebugOverlay
                 var tint = decision.Workers.Contains(npc) ? Green : candidate.Outcome.StartsWith("rejected") ? Color.Salmon : Dim;
                 Add(Name(npc) + (candidate.Rank is { } rank ? $"   rank {rank:F3}" : ""), tint, npc);
                 Add("  " + candidate.Outcome, tint, npc);
-                if (candidate.Route.Length > 0) { Add("  " + candidate.Route, Dim, npc); }
+                if (candidate.Assessment.Length > 0) { Add("  " + candidate.Assessment, Dim, npc); }
                 if (layers.Contains("paths") && candidate.Blocked is { Removed: false } blocked)
                 {
                     Cross(batch, Project(blocked.WorldPosition));

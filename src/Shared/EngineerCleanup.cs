@@ -9,7 +9,6 @@ namespace EnhancedReactorAI;
 
 internal sealed class EngineerCleanup
 {
-    private const double AirlockSeconds = 5;
     private const double CrateOpenSeconds = 3;
     private const double CrateCloseSeconds = 2;
     private const double DeconstructorSeconds = 20;
@@ -18,21 +17,10 @@ internal sealed class EngineerCleanup
     private readonly Submarine submarine;
     private Item? destination;
     private OutpostOceanDisposal? ocean;
-    private Item? suit;
     private Item? tongs;
     private Deconstructor? deconstructor;
     private ItemContainer? crate;
     private Controller? crateController;
-    private readonly double assignedAt;
-    private double deadline;
-    private double spentBudget;
-    private bool budgetChanged;
-    internal TravelTimer Timer { get; }
-    private double MinimumSeconds => submarine.Info.IsOutpost ? 75 : 40;
-    internal double SecondsRemaining => deadline - Timing.TotalTimeUnpaused;
-    private bool suppliesReady;
-    private readonly HashSet<Item> skippedGear = new();
-    internal bool Skipped(Item item) => skippedGear.Contains(item);
     private bool crateReady;
     private bool tongsRejected;
     private bool pickedUpWithTongs;
@@ -42,14 +30,11 @@ internal sealed class EngineerCleanup
     private double? crateCloseUntil;
     private double? processingUntil;
 
-    internal EngineerCleanup(Character engineer, Item rod, Submarine submarine, Choice choice, double now)
+    internal EngineerCleanup(Character engineer, Item rod, Submarine submarine, Choice choice)
     {
         this.engineer = engineer;
         Rod = rod;
         this.submarine = submarine;
-        assignedAt = now;
-        deadline = now + MinimumSeconds;
-        Timer = new TravelTimer(engineer);
         ChangeChoice(choice);
     }
 
@@ -63,68 +48,16 @@ internal sealed class EngineerCleanup
     internal bool IsClosingCrate => crateCloseUntil.HasValue;
     internal bool IsConfirming => IsClosingCrate || processingUntil.HasValue;
     internal Item? Destination => destination;
-    internal Item? Suit => suit;
     internal Item? Tongs => tongs;
     internal Hull? Airlock => ocean?.Airlock;
     internal ProtectionGear? Protection { get; set; }
     internal Action<Character, Inventory?>? Inspect { get; set; }
     internal bool UsesOcean => ocean != null;
-    internal Choice CurrentChoice => new(destination, ocean, suit, tongs);
+    internal Choice CurrentChoice => new(destination, ocean);
     internal bool IsCarrying => Rod.GetRootInventoryOwner() == engineer;
     internal bool CanChangeChoice => !IsConfirming && crateOpenUntil == null;
     internal bool CanUseChoice => (destination == null || CanReceive(destination, Rod, engineer)) &&
         (ocean == null || ocean.CanUse(engineer));
-    private RadiationPlan? route;
-    internal RadiationPlan? Route
-    {
-        get => route;
-        set
-        {
-            route = value;
-            if (value == null || !budgetChanged) { return; }
-            if (Timer.Resource != null && !value.Routes.Any(r => Timer.Matches(r.Travel))) { EndTravel("replaced"); }
-            double minimum = MinimumSeconds;
-            double movement = spentBudget + value.Routes.Sum(r => Timer.Matches(r.Travel) ? Timer.Limit :
-                r.Seconds > 0 ? TravelTimer.Allowance(r.Seconds) : 0);
-            double actions = ocean != null ? AirlockSeconds : crate != null ? CrateOpenSeconds + CrateCloseSeconds : 0;
-            deadline = assignedAt + Math.Max(minimum, movement + actions);
-            budgetChanged = false;
-            if (Diagnostics.Detailed)
-            {
-                try
-                {
-                    DebugTelemetry.Current?.Record("cleanup.budget", engineer, Rod, new
-                    {
-                        minimum, movement, spentBudget, actions, total = deadline - assignedAt, remaining = SecondsRemaining
-                    }, true, "Calculated");
-                }
-                catch (Exception error) { Diagnostics.Fault(error); }
-            }
-        }
-    }
-
-    internal RadiationRoute? ActiveRoute { get; private set; }
-
-    private void TravelTo(Action<ISpatialEntity> move, RadiationTravel step)
-    {
-        if (!Timer.Matches(step)) { EndTravel("changed"); }
-        ActiveRoute = Route?.Routes.FirstOrDefault(r => r.Travel.Step == step.Step && r.Travel.Resource == step.Resource);
-        // A staged crate may need a final correction after the plan ended at the rod.
-        Timer.Start(ActiveRoute ?? new RadiationRoute(step, null, step.Target.WorldPosition, 0, 0, 0));
-        move(step.Target);
-    }
-
-    internal void EndTravel(string reason)
-    {
-        spentBudget += reason == "arrived" ? Timer.Limit : Timer.Elapsed;
-        Timer.End(reason);
-    }
-
-    private void Arrived(TravelStep step)
-    {
-        if (Timer.Step == step) { EndTravel("arrived"); }
-    }
-
     internal void MarkFailed()
     {
         if (Reactor != null) { FailedDestination = Reactor; }
@@ -140,17 +73,16 @@ internal sealed class EngineerCleanup
         else { MarkFailed(); }
     }
 
-    internal readonly record struct Choice(Item? Destination, OutpostOceanDisposal? Ocean, Item? Suit, Item? Tongs)
+    internal readonly record struct Choice(Item? Destination, OutpostOceanDisposal? Ocean)
     {
-        internal Entity?[] Resources => new Entity?[] { Destination, Ocean?.Airlock, Suit, Tongs };
+        internal Entity?[] Resources => new Entity?[] { Destination, Ocean?.Airlock };
     }
 
     internal void ChangeChoice(Choice choice)
     {
         if (ResponseTrace.Enabled)
         {
-            ResponseTrace.Write(() => $"cleanup npc={engineer.ID} rod={Rod.ID} dest={choice.Destination?.ID} " +
-                $"type={choice.Destination?.Prefab.Identifier} airlock={choice.Ocean?.Airlock.ID} grip={choice.Tongs?.ID}");
+            ResponseTrace.Write(() => $"cleanup npc={engineer.ID} rod={Rod.ID} dest={choice.Destination?.ID} airlock={choice.Ocean?.Airlock.ID}");
         }
         if (ocean != choice.Ocean) { ocean?.CloseExit(); }
         if (destination != choice.Destination)
@@ -161,74 +93,26 @@ internal sealed class EngineerCleanup
         }
         destination = choice.Destination;
         ocean = choice.Ocean;
-        suit = choice.Suit;
-        tongs = choice.Tongs;
         deconstructor = destination?.GetComponent<Deconstructor>();
         crate = destination?.Prefab.Identifier == OutpostEquipment.Crate ? destination.GetComponent<ItemContainer>() : null;
         crateController = crate == null ? null : destination?.GetComponent<Controller>();
-        suppliesReady = IsCarrying;
-        budgetChanged = true;
-        if (Diagnostics.Enabled) { DebugTelemetry.Gear(engineer, Rod, suit, tongs, "selected"); }
     }
 
-    internal bool UsesTongs(Item item) => IsCarrying && Rod.ParentInventory == item.OwnInventory &&
-        item.Prefab.Identifier == OutpostEquipment.Tongs;
-
-    internal Choice AvailableGear(Choice choice)
+    // Optional tongs are never a travel destination. Leave occupied hands alone.
+    private void TryTongs()
     {
-        if (choice.Suit is { } newSuit && !engineer.HasEquippedItem(newSuit, InvSlotType.OuterClothes) &&
-            (Skipped(newSuit) || suppliesReady || !OutpostEquipment.IsUsableSuit(newSuit) ||
-            Protection?.Tasks.CanPlan(newSuit, engineer) == false))
-        {
-            if (Diagnostics.Detailed) { DebugTelemetry.Gear(engineer, Rod, newSuit, null, "excluded suit"); }
-            choice = choice with { Suit = null };
-        }
-        if (choice.Tongs is { } grip && !(IsCarrying ? UsesTongs(grip) :
-                !Skipped(grip) && !tongsRejected && !pickedUpWithTongs && Protection?.Tasks.CanPlan(grip, engineer) != false &&
-                grip.OwnInventory?.CanBePut(Rod) == true &&
-                (engineer.HasEquippedItem(grip) || grip != tongs || !suppliesReady)))
-        {
-            if (Diagnostics.Detailed) { DebugTelemetry.Gear(engineer, Rod, null, grip, "excluded tongs"); }
-            choice = choice with { Tongs = null };
-        }
-        return choice;
-    }
-
-    internal RadiationTravel[] Remaining(Choice choice) =>
-        Travel(engineer, Rod, choice, suppliesReady && choice == CurrentChoice, crateReady && destination == choice.Destination);
-
-    internal static RadiationTravel[] Travel(Character npc, Item rod, Choice choice, bool ready = false, bool crateReady = false)
-    {
-        var steps = new List<RadiationTravel>();
-        bool carrying = rod.GetRootInventoryOwner() == npc;
-        if (!carrying && !ready)
-        {
-            if (choice.Suit is { } suit && !npc.HasEquippedItem(suit) && OutpostEquipment.IsUsableSuit(suit))
-            {
-                steps.Add(new RadiationTravel(RadiationRoutePlanner.AccessPoint(suit), TravelStep.Suit, suit, SuitAfter: suit, Pickup: true));
-            }
-            if (choice.Tongs is { Removed: false } tongs && !npc.HasEquippedItem(tongs))
-            {
-                steps.Add(new RadiationTravel(RadiationRoutePlanner.AccessPoint(tongs), TravelStep.Tongs, tongs, Pickup: true));
-            }
-        }
-        var destination = choice.Destination;
-        bool stageCrate = !carrying && !crateReady && destination?.Prefab.Identifier == OutpostEquipment.Crate &&
-            (destination.ParentInventory != null || !IsNear(destination, rod, 150));
-        if (stageCrate && destination!.GetRootInventoryOwner() != npc)
-        {
-            steps.Add(new RadiationTravel(RadiationRoutePlanner.AccessPoint(destination), TravelStep.Crate, destination, Pickup: true));
-        }
-        if (!carrying)
-        {
-            steps.Add(new RadiationTravel(RadiationRoutePlanner.AccessPoint(rod), TravelStep.Rod, rod, CarrySourceAfter: true));
-        }
-        if (choice.Ocean is { } ocean) { steps.Add(new RadiationTravel(ocean.Approach, TravelStep.Airlock, ocean.Airlock)); }
-        else if (!stageCrate && destination != null)
-        {
-            steps.Add(new RadiationTravel(RadiationRoutePlanner.AccessPoint(destination), TravelStep.Delivery, destination));
-        }
-        return steps.ToArray();
+        if (IsCarrying || tongsRejected || pickedUpWithTongs || tongs != null) { return; }
+        tongs = engineer.GetEquippedItem(OutpostEquipment.Tongs);
+        if (tongs != null || Protection == null || engineer.HeldItems.Count() >= 2) { return; }
+        var tasks = Protection.Tasks;
+        var grip = Item.ItemList.FirstOrDefault(item => item.Prefab.Identifier == OutpostEquipment.Tongs &&
+            item.OwnInventory?.CanBePut(Rod) == true && !tasks.IsReservedForOther(item, engineer) &&
+            OutpostEquipment.CanReachItem(engineer, item));
+        if (grip == null || !tasks.Reserve(engineer, this, grip)) { return; }
+        Inspect?.Invoke(engineer, grip.ParentInventory);
+        if (OutpostEquipment.Acquire(engineer, grip)) { tongs = grip; }
+        else { tasks.ReleaseItem(this, grip); tongsRejected = true; }
+        DebugTelemetry.Received(engineer, grip, "tongs", tongs != null);
     }
 
     internal bool Continue(double now, Action<ISpatialEntity> move, Action stop, Action onStart)
@@ -253,13 +137,6 @@ internal sealed class EngineerCleanup
             MarkFailed();
             return false;
         }
-        if (now >= deadline)
-        {
-            EndTravel("assignment timeout");
-            DebugTelemetry.ReasonForTimeout(engineer, Rod, now - assignedAt);
-            MarkFailed();
-            return false;
-        }
         if (ocean != null && !ocean.CanUse(engineer))
         {
             MarkFailed();
@@ -270,15 +147,7 @@ internal sealed class EngineerCleanup
             started = true;
             onStart();
         }
-        if (!suppliesReady)
-        {
-            if (suit != null && !Prepare(suit, OutpostEquipment.IsUsableSuit(suit),
-                move, stop, InvSlotType.OuterClothes)) { return true; }
-            if (tongs != null && !Prepare(tongs, tongs.OwnInventory?.CanBePut(Rod) == true,
-                move, stop, InvSlotType.LeftHand, InvSlotType.RightHand)) { return true; }
-            if (Diagnostics.Enabled) { DebugTelemetry.Gear(engineer, Rod, suit, tongs, "preparation ended"); }
-            suppliesReady = true;
-        }
+        TryTongs();
         if (ocean != null)
         {
             DebugStep = IsCarrying ? "Airlock disposal" : "Pick up rod";
@@ -286,14 +155,12 @@ internal sealed class EngineerCleanup
             {
                 if (!OutpostEquipment.CanReachItem(engineer, Rod, allowDepleted: true))
                 {
-                    TravelTo(move, new(RodTarget, TravelStep.Rod, Rod));
+                    move(RodTarget);
                     return true;
                 }
-                Arrived(TravelStep.Rod);
                 if (!TakeRod()) { return false; }
             }
-            bool continuing = ocean.Continue(engineer, Rod, target => TravelTo(move, new(target, TravelStep.Airlock, ocean.Airlock)),
-                () => { Arrived(TravelStep.Airlock); stop(); }, out bool released);
+            bool continuing = ocean.Continue(engineer, Rod, move, stop, out bool released);
             DebugStep = "Airlock disposal";
             Completed = released;
             DebugTelemetry.Transfer(engineer, Rod, null, "airlock", released);
@@ -305,7 +172,6 @@ internal sealed class EngineerCleanup
         {
             DebugStep = "Stage crate";
             if (!StageCrate(destination, move)) { return FailedDestination == null; }
-            Arrived(TravelStep.Crate);
             crateReady = true;
         }
 
@@ -313,10 +179,9 @@ internal sealed class EngineerCleanup
         if (Rod.GetRootInventoryOwner() != engineer &&
             !OutpostEquipment.CanReachItem(engineer, Rod, allowDepleted: true))
         {
-            TravelTo(move, new(RodTarget, TravelStep.Rod, Rod));
+            move(RodTarget);
             return true;
         }
-        Arrived(TravelStep.Rod);
         if (Rod.GetRootInventoryOwner() != engineer && !TakeRod())
         {
             return false;
@@ -325,11 +190,10 @@ internal sealed class EngineerCleanup
         if (crateOpenUntil is { } openUntil && now >= openUntil) { return FailCrate(); }
         if (!engineer.CanInteractWith(destination))
         {
-            TravelTo(move, new(destination, TravelStep.Delivery, destination));
+            move(destination);
             return true;
         }
         DebugStep = crate != null ? "Load crate" : "Transfer rod";
-        Arrived(TravelStep.Delivery);
         if (crate != null) { return LoadCrate(now, destination, crate, stop); }
         stop();
         if (deconstructor != null)
@@ -358,7 +222,6 @@ internal sealed class EngineerCleanup
 
     internal void Release()
     {
-        EndTravel("released");
         ocean?.CloseExit();
         if (engineer.Removed) { return; }
         DeselectCrate();
@@ -465,7 +328,6 @@ internal sealed class EngineerCleanup
                 }
                 Inspect?.Invoke(engineer, destination.ParentInventory);
                 // The tongs can use one hand while the other carries the empty/openable crate.
-                Arrived(TravelStep.Crate);
                 bool acquired = engineer.Inventory.TryPutItem(destination, engineer,
                     new[] { InvSlotType.RightHand, InvSlotType.LeftHand });
                 DebugTelemetry.Received(engineer, destination, "crate", acquired);
@@ -474,7 +336,7 @@ internal sealed class EngineerCleanup
                 if (destination.ParentInventory == null) { return true; }
                 return FailCrate();
             }
-            TravelTo(move, new(RadiationRoutePlanner.AccessPoint(destination), TravelStep.Crate, destination));
+            move(RadiationRoutePlanner.AccessPoint(destination));
             return false;
         }
         if (IsNear(engineer, Rod, 135) && engineer.CanSeeTarget(RodTarget))
@@ -482,76 +344,8 @@ internal sealed class EngineerCleanup
             destination.Drop(engineer);
             return destination.ParentInventory == null || FailCrate();
         }
-        TravelTo(move, new(RodTarget, TravelStep.Rod, Rod));
+        move(RodTarget);
         return false;
-    }
-
-    internal void SkipGear(Item item, string reason)
-    {
-        if (Timer.Resource == item) { EndTravel(reason); }
-        budgetChanged = true;
-        skippedGear.Add(item);
-        if (item == suit) { suit = null; }
-        if (item == tongs) { tongs = null; }
-        Protection?.Tasks.ReleaseItem(this, item);
-        DebugTelemetry.SkipGear(engineer, Rod, item, reason);
-    }
-
-    internal bool SkipStalledGear(string reason)
-    {
-        if (Timer.Step is not (TravelStep.Suit or TravelStep.Tongs) || Timer.Resource is not Item item) { return false; }
-        SkipGear(item, reason);
-        return true;
-    }
-
-    private enum EquipmentResult { Moving, Equipped, Unavailable, Failed }
-
-    private bool Prepare(Item item, bool usable, Action<ISpatialEntity> move, Action stop, params InvSlotType[] slots)
-    {
-        var result = GetEquipment(item, usable, move, slots);
-        if (result == EquipmentResult.Equipped) { Arrived(item == suit ? TravelStep.Suit : TravelStep.Tongs); return true; }
-        if (result == EquipmentResult.Moving)
-        {
-            DebugStep = item == suit ? "Acquire suit" : "Acquire tongs";
-            return false;
-        }
-        stop();
-        SkipGear(item, result == EquipmentResult.Failed ? "equip failed" : "equipment unavailable");
-        DebugStep = "Replan without equipment";
-        // The next review evaluates the remaining route with actual protection before pickup.
-        return false;
-    }
-
-    private EquipmentResult GetEquipment(Item item, bool usable, Action<ISpatialEntity> move, InvSlotType[] slots)
-    {
-        if (Equipped()) { return EquipmentResult.Equipped; }
-        if (!usable || !OutpostEquipment.IsAvailableTo(item, engineer)) { return EquipmentResult.Unavailable; }
-        if (!OutpostEquipment.CanReachItem(engineer, item))
-        {
-            TravelTo(move, new(RadiationRoutePlanner.AccessPoint(item), item == suit ? TravelStep.Suit : TravelStep.Tongs, item));
-            return EquipmentResult.Moving;
-        }
-        Inspect?.Invoke(engineer, item.ParentInventory);
-        if (Equip()) { return EquipmentResult.Equipped; }
-        if (item == suit && engineer.Inventory.GetItemInLimbSlot(InvSlotType.OuterClothes) is { } previousSuit)
-        {
-            previousSuit.Drop(engineer);
-            if (Equip()) { return EquipmentResult.Equipped; }
-            engineer.Inventory.TryPutItem(previousSuit, engineer, slots);
-        }
-        return EquipmentResult.Failed;
-
-        bool Equipped() => item == suit ? engineer.HasEquippedItem(item, InvSlotType.OuterClothes) :
-            engineer.HasEquippedItem(item, predicate: CharacterInventory.IsHandSlotType);
-
-        bool Equip()
-        {
-            bool result = item == suit && Protection is { } gear
-                ? gear.Equip(engineer, item, new[] { Rod })
-                : OutpostEquipment.Acquire(engineer, item);
-            if (Diagnostics.Enabled) { DebugTelemetry.Received(engineer, item, item == suit ? "suit" : "tongs", result); }
-            return Equipped();
-        }
     }
 
     private bool TakeRod()

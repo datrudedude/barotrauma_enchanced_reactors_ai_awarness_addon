@@ -16,20 +16,14 @@ internal sealed partial class Decontamination
         private bool borrowed = plan.Device.GetRootInventoryOwner() != worker;
         private Controller? controller = shower ? plan.Device.GetComponent<Controller>() : null;
         private AIObjectiveGoTo? travel;
+        private bool travelling;
+        protected override bool ConcurrentObjectives => travel != null && CurrentSubObjective == travel &&
+            travel.CurrentSubObjective == null;
         private const float SpraySpacing = 90;
         private WayPoint? landing;
         private readonly Dictionary<WayPoint, Vector2> missedLandings = new();
         private bool ladderApproach;
         private bool retryLanding;
-        private RadiationRoute? approved;
-        private RadiationPlan? approvedPlan;
-        internal RadiationPlan? DebugPlan => approvedPlan;
-        internal TravelTimer Timer { get; } = new(worker);
-
-        private void Arrived(Entity item)
-        {
-            if (Timer.Resource == item) { Timer.End("arrived"); }
-        }
         private double nextTravelReview;
         private bool usedDevice;
         private double? noProgressSince;
@@ -58,16 +52,13 @@ internal sealed partial class Decontamination
         internal Character Target => episode.Target;
         internal Item Device { get; private set; } = plan.Device;
         internal Item? Tank { get; private set; } = plan.Tank;
-        internal Item? Suit { get; private set; } = plan.Suit;
         internal bool Shower => shower;
-        internal bool RouteRejected { get; private set; }
         internal bool NoSprayPosition { get; private set; }
         internal bool CanWork => IsNpc(character) && ResponseEligibility.CanWork(character) && !Target.Removed &&
             character.CurrentHull is { } room &&
-            ThreatAvoidance.IsSafeFor(character, room) && !ResponseTasks.IsFeasible(objectiveManager.CurrentOrder) &&
-            !ResponseTasks.HasPlayerOrder(character) &&
+            ThreatAvoidance.IsSafeFor(character, room) &&
             !coordinator.cleanup.IsResponding(character);
-        internal bool CanContinue => CanWork && coordinator.RadiationBlocker(character, Target) == null && !Device.Removed && Device.Condition > 0 &&
+        internal bool CanContinue => CanWork && !Device.Removed && Device.Condition > 0 &&
             OutpostEquipment.IsAvailableTo(Device, character) &&
             (Shower
                 ? CanUseShower(character, Device) && Device.CurrentHull is { } showerRoom &&
@@ -75,7 +66,7 @@ internal sealed partial class Decontamination
                 : IsFriendly(character, Target)) &&
             Target.CurrentHull is { } targetRoom && ThreatAvoidance.IsSafeFor(character, targetRoom);
 
-        internal Plan CurrentPlan => new(Device, Tank ?? plan.Tank, Suit);
+        internal Plan CurrentPlan => new(Device, Tank ?? plan.Tank);
 
         internal void ReplacePlan(Plan replacement)
         {
@@ -88,14 +79,12 @@ internal sealed partial class Decontamination
                 noProgressSince = null;
             }
             Tank = replacement.Tank;
-            Suit = replacement.Suit;
             landing = null;
             missedLandings.Clear();
             ladderApproach = false;
             retryLanding = false;
+            if (travel != null) { subObjectives.Remove(travel); }
             travel = null;
-            approved = null;
-            approvedPlan = null;
             nextTravelReview = 0;
             HumanAIController.PathSteering.ResetPath();
         }
@@ -115,6 +104,22 @@ internal sealed partial class Decontamination
 
         protected override void Act(float deltaTime)
         {
+            travelling = false;
+            Step(deltaTime);
+            // Vanilla ticks the trip. Keep it only while the same interaction needs movement.
+            if (CurrentSubObjective is TreatmentTravel old && (!travelling || old != travel))
+            {
+                subObjectives.Remove(old);
+            }
+            if (travelling && travel != null && CurrentSubObjective != travel)
+            {
+                AbandonWhenCannotCompleteSubObjectives = false;
+                AddSubObjective(travel);
+            }
+        }
+
+        private void Step(float deltaTime)
+        {
             if (!CanContinue)
             {
                 if (!coordinator.TryReplacePlan(this)) { FailureReason = "treatment conditions invalid"; Abandon = true; }
@@ -129,17 +134,12 @@ internal sealed partial class Decontamination
                 return;
             }
             if (coordinator.radiation.AwaitingCorpseEmitter(Target)) { return; }
-            if (PrepareSuit(deltaTime))
-            {
-                coordinator.DebugStep(character, "Acquire suit");
-                return;
-            }
-            if (!LoadDevice(deltaTime))
+            if (!LoadDevice())
             {
                 coordinator.DebugStep(character, Tank != null && travel?.Target == AccessPoint(Tank) ? "Acquire tank" : "Load device");
                 return;
             }
-            if (Shower) { UseShower(deltaTime); }
+            if (Shower) { UseShower(); }
             else { Spray(deltaTime); }
         }
 
@@ -206,41 +206,10 @@ internal sealed partial class Decontamination
             }
         }
 
-        private bool PrepareSuit(float deltaTime)
-        {
-            if (Suit is not { } suit) { return false; }
-            if (!OutpostEquipment.IsUsableSuit(suit) ||
-                !OutpostEquipment.IsAvailableTo(suit, character))
-            {
-                ReleaseSuit();
-                return false;
-            }
-            if (!OutpostEquipment.CanReachItem(character, suit))
-            {
-                if (GoTo(AccessPoint(suit), deltaTime, optional: true)) { return true; }
-            }
-            else
-            {
-                Arrived(suit);
-                bool equipped = coordinator.protection.Equip(character, suit, Array.Empty<Item>());
-                DebugTelemetry.Received(character, suit, "treatment suit", equipped);
-            }
-            ReleaseSuit();
-            return false;
-        }
-
-        private void ReleaseSuit()
-        {
-            if (Timer.Step == TravelStep.Suit) { Timer.End("suit unavailable"); }
-            coordinator.Release(this, Suit);
-            Suit = null;
-        }
-
-        private bool LoadDevice(float deltaTime)
+        private bool LoadDevice()
         {
             if (LoadedTank(Device) is { } loaded)
             {
-                if (Timer.Step == TravelStep.Tank) { Timer.End("tank loaded"); }
                 return SetTank(loaded);
             }
             LeaveShower();
@@ -259,10 +228,9 @@ internal sealed partial class Decontamination
             }
             if (!OutpostEquipment.CanReachItem(character, tank))
             {
-                GoTo(AccessPoint(tank), deltaTime, tankPickup: true);
+                GoTo(AccessPoint(tank));
                 return false;
             }
-            Arrived(tank);
             coordinator.Inspect(character, tank.ParentInventory);
             if (!OutpostEquipment.CanReachItem(character, Device))
             {
@@ -271,10 +239,9 @@ internal sealed partial class Decontamination
                     Abandon = true;
                     return false;
                 }
-                GoTo(AccessPoint(Device), deltaTime);
+                GoTo(AccessPoint(Device));
                 return false;
             }
-            Arrived(Device);
             if (Device.GetComponent<ItemContainer>() is not { Locked: false } container ||
                 container.Inventory.Capacity != 1 || container.Inventory.HowManyCanBePut(tank.Prefab, 0, tank.Condition) <= 0 &&
                 container.Inventory.GetItemAt(0) == null)
@@ -299,7 +266,6 @@ internal sealed partial class Decontamination
         {
             if (Tank == item) { return true; }
             if (!coordinator.Reserve(this, item)) { Abandon = true; return false; }
-            if (Timer.Step == TravelStep.Tank) { Timer.End("tank replaced"); }
             coordinator.Release(this, Tank);
             Tank = item;
             return true;
@@ -320,16 +286,15 @@ internal sealed partial class Decontamination
             return held && character.HeldItems.Contains(tank);
         }
 
-        private void UseShower(float deltaTime)
+        private void UseShower()
         {
             if (!OutpostEquipment.CanReachItem(character, Device))
             {
                 coordinator.DebugStep(character, "Approach shower");
-                GoTo(Device, deltaTime);
+                GoTo(Device);
                 return;
             }
             SteeringManager.Reset();
-            Arrived(Device);
             coordinator.DebugStep(character, "Use shower");
             if (controller!.User != character)
             {
@@ -344,10 +309,9 @@ internal sealed partial class Decontamination
             if (!OutpostEquipment.CanReachItem(character, Device))
             {
                 coordinator.DebugStep(character, "Acquire sprayer");
-                GoTo(AccessPoint(Device), deltaTime);
+                GoTo(AccessPoint(Device));
                 return;
             }
-            Arrived(Device);
             if (!character.HeldItems.Contains(Device))
             {
                 bool equipped = OutpostEquipment.Acquire(character, Device);
@@ -394,12 +358,12 @@ internal sealed partial class Decontamination
             else { doorBlockedSince = null; }
             if (character.IsClimbing || (Target.IsClimbing && !inReach))
             {
-                MoveToLanding(aim, reach, deltaTime);
+                MoveToLanding(aim, reach);
                 return;
             }
             if (!inReach && (opening != null || landing != null || retryLanding || travel?.Target == Target && travel.IsCompleted))
             {
-                MoveToLanding(aim, reach, deltaTime);
+                MoveToLanding(aim, reach);
                 return;
             }
             landing = null;
@@ -407,11 +371,10 @@ internal sealed partial class Decontamination
             if (!inReach)
             {
                 coordinator.DebugStep(character, "Approach patient");
-                GoTo(Target, deltaTime, closeEnough: approach);
+                GoTo(Target, closeEnough: approach);
                 return;
             }
             if (travel?.Target == Target || travel?.Target is WayPoint) { travel = null; }
-            if (Timer.Step is TravelStep.Patient or TravelStep.Landing) { Timer.End("arrived"); }
             // After a climb the hands can settle at a different height. Leave room for the
             // barrel offset without backing out of range of a high target.
             double now = Timing.TotalTimeUnpaused;
@@ -599,7 +562,7 @@ internal sealed partial class Decontamination
         private static float HorizontalRangeSquared(float reach, float height) =>
             (reach - 10) * (reach - 10) - height * height;
 
-        private void MoveToLanding(Vector2 aim, float reach, float deltaTime)
+        private void MoveToLanding(Vector2 aim, float reach)
         {
             ladderApproach |= character.IsClimbing || Target.IsClimbing;
             coordinator.DebugStep(character, ladderApproach ? "Move off ladder" : "Find spray position");
@@ -613,9 +576,9 @@ internal sealed partial class Decontamination
                 {
                     missedLandings[landing] = aim;
                 }
-                var selected = landing != null && IsSuitable(landing) ? Choose(new[] { landing }) : null;
-                selected ??= Choose(WayPoint.WayPointList.Where(IsSuitable)
-                    .OrderBy(point => Vector2.DistanceSquared(character.WorldPosition, point.WorldPosition)));
+                var selected = landing != null && IsSuitable(landing) ? landing :
+                    WayPoint.WayPointList.Where(IsSuitable)
+                        .MinBy(point => Vector2.DistanceSquared(character.WorldPosition, point.WorldPosition));
                 if (selected == null)
                 {
                     // The native path's start node can change as the worker grabs the ladder.
@@ -625,15 +588,19 @@ internal sealed partial class Decontamination
                     return;
                 }
                 retryLanding = false;
-                if (landing != selected.Value.Choice || travel?.Target != landing)
+                if (landing != selected || travel?.Target != landing)
                 {
-                    landing = selected.Value.Choice;
+                    landing = selected;
                     travel = new TreatmentTravel(landing, character, objectiveManager);
                     HumanAIController.PathSteering.ResetPath();
                 }
-                Approve(selected.Value.Plan, landing, TravelStep.Landing);
             }
-            if (!Follow(travel, landing, deltaTime)) { DeferSpray(); }
+            if (!Follow(travel))
+            {
+                missedLandings[landing] = aim;
+                landing = null;
+                travel = null;
+            }
 
             bool IsSuitable(WayPoint point) => !point.Removed && point.CurrentHull is { } hull &&
                 (hull == Target.CurrentHull || Passage(hull, Target.CurrentHull) is { Open: > 0 }) &&
@@ -643,11 +610,6 @@ internal sealed partial class Decontamination
                 Vector2.DistanceSquared(point.WorldPosition, aim) <= reach * reach && ThreatAvoidance.IsSafeFor(character, hull) &&
                 Submarine.CheckVisibility(point.SimPosition,
                     Submarine.GetRelativeSimPositionFromWorldPosition(aim, point.Submarine, null)) == null;
-
-            (WayPoint Choice, RadiationPlan Plan)? Choose(IEnumerable<WayPoint> points) =>
-                coordinator.planner.Choose(character, Target, character.CurrentHull?.Submarine, RouteProfile.Spray,
-                    points.Select(point => new RadiationRoutePlanner.Variant<WayPoint>(point,
-                        new[] { new RadiationTravel(point, TravelStep.Landing, point) })), room => ThreatAvoidance.IsSafeFor(character, room));
         }
 
         private void DeferSpray()
@@ -714,13 +676,11 @@ internal sealed partial class Decontamination
             noProgressSince ??= Timing.TotalTimeUnpaused;
         }
 
-        private bool GoTo(Entity destination, float deltaTime, bool optional = false, float closeEnough = 0, bool tankPickup = false)
+        private void GoTo(Entity destination, float closeEnough = 0)
         {
-            var step = optional ? TravelStep.Suit : tankPickup ? TravelStep.Tank : destination == Target ? TravelStep.Patient :
-                Shower ? TravelStep.Shower : TravelStep.Sprayer;
-            if (travel?.Target != destination || approved?.Travel.Step != step)
+            if (travel?.Target != destination)
             {
-                nextTravelReview = 0;
+                HumanAIController.PathSteering.ResetPath();
                 travel = new TreatmentTravel(destination, character, objectiveManager, closeEnough);
             }
             else if (travel.IsCompleted && destination != Target && destination is not WayPoint)
@@ -728,64 +688,21 @@ internal sealed partial class Decontamination
                 DebugTelemetry.Approach(character, destination, "treatment equipment outside reach");
                 travel = new TreatmentTravel(destination, character, objectiveManager, closeEnough, closer: true);
             }
-            if (Timing.TotalTimeUnpaused >= nextTravelReview)
-            {
-                nextTravelReview = Timing.TotalTimeUnpaused + 0.25;
-                var plan = Tank == null ? null : coordinator.Evaluate(character, Target, Shower,
-                    new[] { new Plan(Device, Tank, Suit) });
-                if (plan == null)
-                {
-                    if (ResponseTrace.Enabled) { ResponseTrace.Write(() => $"no route npc={character.ID} to={destination.ID}"); }
-                    SteeringManager.Reset();
-                    HumanAIController.PathSteering.ResetPath();
-                    travel = null;
-                    if (!optional && coordinator.TryReplacePlan(this)) { return false; }
-                    if (!optional)
-                    {
-                        RouteRejected = true;
-                        Abandon = true;
-                    }
-                    return false;
-                }
-                Approve(plan.Value.Plan, destination, step);
-            }
-            if (Follow(travel, destination, deltaTime)) { return true; }
+            if (Follow(travel)) { return; }
             travel = null;
-            if (!optional && destination == Target && !Shower)
+            if (destination == Target && !Shower)
             {
                 retryLanding = true;
                 nextTravelReview = 0;
             }
-            else if (!optional && !coordinator.TryReplacePlan(this)) { FailureReason = "equipment travel failed"; Abandon = true; }
-            return false;
+            else if (!coordinator.TryReplacePlan(this)) { FailureReason = "PathUnreachable"; Abandon = true; }
         }
 
-        private void Approve(RadiationPlan route, Entity destination, TravelStep step)
+        private bool Follow(AIObjectiveGoTo movement)
         {
-            approvedPlan = route;
-            if (ResponseTrace.Enabled) { ResponseTrace.Write(() => $"move npc={character.ID} room={character.CurrentHull?.ID} target={destination.ID} exposure={approvedPlan.Exposure}"); }
-            approved = approvedPlan.Routes.FirstOrDefault(leg => leg.Travel.Step == step);
-            if (approved != null) { RadiationRoutePlanner.Install(HumanAIController, character, approved); }
-        }
-
-        private bool Follow(AIObjectiveGoTo movement, Entity destination, float deltaTime)
-        {
-            if (approved == null) { Timer.End("missing route"); return false; }
-            // Treatment progress is measured while applying a dose, not during a separate trip.
             noProgressSince = null;
-            Timer.Start(approved);
-            movement.TryComplete(deltaTime);
-            if (!movement.IsCompleted && !movement.Abandon && approvedPlan != null &&
-                !coordinator.planner.CheckNativePath(HumanAIController, character, Target,
-                    Shower ? RouteProfile.Shower : RouteProfile.Spray, approvedPlan, approved))
-            {
-                nextTravelReview = Timing.TotalTimeUnpaused;
-            }
-            string? failure = Timer.Expired ? "transition timeout" : movement.Abandon ? "movement abandoned" :
-                Timer.Progress.IsStalled(character, destination, active: true, Timing.TotalTimeUnpaused) ? "movement stalled" : null;
-            if (failure == null) { return true; }
-            Timer.End(failure);
-            return false;
+            travelling = !movement.IsCompleted && !movement.Abandon;
+            return !movement.Abandon || movement.IsCompleted;
         }
 
         private void LeaveShower()
@@ -797,7 +714,6 @@ internal sealed partial class Decontamination
 
         internal void Release()
         {
-            Timer.End("released");
             LeaveShower();
             if (character.Removed || character.IsDead || Device.Removed || Shower ||
                 Device.GetRootInventoryOwner() != character) { return; }

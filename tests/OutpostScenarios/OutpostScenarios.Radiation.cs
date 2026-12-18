@@ -47,42 +47,28 @@ internal sealed partial class OutpostScenarios
         HoldPosition(npc);
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var type = ModAssembly.GetType("EnhancedReactorAI.RadiationRoutePlanner", true)!;
-        var planner = Activator.CreateInstance(type, flags | BindingFlags.Public, null, new[] { RadiationResponse }, null);
+        var planner = Property(Field(ModUpdate.Target, "avoidance"), "Planner");
         var choose = type.GetMethod("ChooseRefuge", flags)!;
         object? Choose(params Hull[] candidates) => choose.Invoke(planner, new object[] { npc, room, candidates,
             (Func<Hull, bool>)(h => h.Submarine == outpost) });
-        double Cost(object? plan) => (double)Property(Property(plan, "Route"), "Cost")!;
-        double Dose(object? plan) => (double)Property(Property(plan, "Route"), "Exposure")!;
         var initialSource = SpawnCharacter("assistant", 10, player: true);
         var options = room.GetConnectedHulls(includingThis: false, ignoreClosedGaps: true)
-            .Where(h => h.Submarine == outpost).Select(h => Choose(h)).OfType<object>().OrderBy(Cost).ToArray();
+            .Where(h => h.Submarine == outpost).Select(h => Choose(h)).OfType<object>()
+            .OrderBy(p => Vector2.DistanceSquared(npc.WorldPosition, ((Hull)Property(p, "Destination")!).WorldPosition))
+            .ThenBy(p => ((Hull)Property(p, "Destination")!).ID).ToArray();
         Check(options.Length >= 2, "Need two reachable alternatives.");
         var near = (Hull)Property(options.First(), "Destination")!;
         var far = (Hull)Property(options[1], "Destination")!;
         var hold = Choose(far, near, room);
-        Check(Property(hold, "Destination") == room && Cost(hold) == 0 && Dose(hold) == 0, "No zero route.");
+        Check(Property(hold, "Destination") == room, "Left a safe room.");
         SeedPatientKnowledge(npc, initialSource, outpost, "Extreme");
         var exit = Choose(far, room, near);
-        Check(Property(exit, "Destination") == near && Cost(exit) == Cost(options.First()) && Dose(exit) == 0,
-            "Equal safety did not favor the cheapest exit, or the initial dose counted.");
+        Check(Property(exit, "Destination") == near, "Equal safety did not favor the nearest exit.");
         SeedPatientKnowledge(npc, SpawnCharacter("assistant", 0, player: true, compartment: near), outpost, "Medium");
         var safe = Choose(room, near, far);
         Check(Property(safe, "Destination") == far, "The safer room lost to the cheaper exit.");
         var fallback = Choose(room, near);
-        Check(Property(fallback, "Destination") == near && Dose(fallback) > 0, "No improvement over Extreme.");
-        var profile = ModAssembly.GetType("EnhancedReactorAI.RouteProfile", true)!;
-        var cleanup = profile.GetProperty("Cleanup", BindingFlags.Static | BindingFlags.NonPublic)!;
-        var original = cleanup.GetValue(null);
-        try
-        {
-            Check(Dose(safe) > Dose(fallback), "The longer route must cross the intermediate hazard.");
-            cleanup.SetValue(null, Activator.CreateInstance(profile, 0.5d, Dose(fallback), false));
-            Check(Property(Choose(far, near, room), "Destination") == near,
-                "An over-budget safe destination prevented retreat to a safer intermediate room.");
-            cleanup.SetValue(null, Activator.CreateInstance(profile, 0.5d, 0d, false));
-            Check(Property(Choose(near, room), "Destination") == room, "Over-limit route accepted.");
-        }
-        finally { cleanup.SetValue(null, original); }
+        Check(Property(fallback, "Destination") == near, "No improvement over Extreme.");
     }
 
     private void GeigerStartup()

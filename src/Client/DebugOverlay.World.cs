@@ -78,27 +78,6 @@ internal sealed partial class DebugOverlay
             if (path.Unreachable) { Cross(batch, previous); }
             else if (previous != start) { Diamond(batch, previous, Color.White); }
         }
-        if (!focus || bot.Job?.Plan is not { } plan) { return; }
-        previous = start;
-        int stop = 0;
-        foreach (var route in plan.Routes)
-        {
-            if (route.Travel.Target is Entity { Removed: true }) { break; }
-            if (route.Path is { } leg)
-            {
-                for (int i = Math.Max(0, leg.CurrentIndex); i < leg.Nodes.Count; i++)
-                {
-                    var point = Project(leg.Nodes[i].WorldPosition);
-                    Dashed(batch, previous, point, Green);
-                    previous = point;
-                }
-            }
-            var target = Project(route.Travel.Target.WorldPosition);
-            Dashed(batch, previous, target, Green);
-            Diamond(batch, target, Color.White);
-            Text(batch, (int)target.X + 7, (int)target.Y, $"{++stop}  exp {route.Exposure:F1}", Green);
-            previous = target;
-        }
     }
 
     private sealed record Label(object Key, Vector2 Anchor, string Title, string Info, Color Tint, int Offset);

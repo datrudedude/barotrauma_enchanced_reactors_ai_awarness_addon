@@ -31,7 +31,7 @@ internal static class OutpostEquipment
             .OrderBy(item => item.Prefab.Identifier != Suit)
             .ThenBy(item => Vector2.DistanceSquared(item.WorldPosition, npc.WorldPosition));
 
-    // Travel and its exposure budget belong to the executor. Run the native interaction
+    // Run the native interaction
     // only at contact, with a concrete target (never a tag search or a fallback item).
     internal static bool Acquire(Character npc, Item item, bool equip = true, bool wear = false)
     {
@@ -80,7 +80,7 @@ internal static class OutpostEquipment
         return reached;
     }
 
-    internal static bool HasPickupRoute(Character npc, Item item)
+    internal static bool CanApproach(Character npc, Item item)
     {
         var target = RadiationRoutePlanner.AccessPoint(item);
         if (npc.CurrentHull is not { } from || RadiationRoutePlanner.RoomOf(target) is not { } to ||
@@ -90,29 +90,11 @@ internal static class OutpostEquipment
             DebugTelemetry.RouteCheck(npc, item, "room or worker excluded", false);
             return false;
         }
-        bool allowed = from == to || !ai.PathSteering.PathFinder.FindPath(npc.SimPosition,
-            Submarine.GetRelativeSimPositionFromWorldPosition(target.WorldPosition, from.Submarine, to.Submarine),
-            from.Submarine, startHull: from, nodeFilter: node => node.Waypoint.CurrentHull is { } room &&
-                room.Submarine == from.Submarine && (room == from || !ai.UnsafeHulls.Contains(room)),
-            endNodeFilter: node => node.Waypoint.CurrentHull == to).Unreachable;
-        if (Diagnostics.Detailed) { DebugTelemetry.RouteCheck(npc, item, from == to ? "same room" : "path search", allowed); }
-        return allowed;
+        return true;
     }
 
     internal static bool HasSuit(Character npc) =>
         npc.Inventory?.AllItems.Any(item => IsUsableSuit(item) && npc.HasEquippedItem(item)) == true;
-
-    internal static bool EquipNearbySuit(Character npc, IEnumerable<Item> items, ProtectionGear protection, IEnumerable<Item> hazards)
-    {
-        if (HasSuit(npc)) { return true; }
-        var tasks = protection.Tasks;
-        foreach (var suit in FindSuits(items, npc, tasks))
-        {
-            if (tasks.IsReservedForOther(suit, npc)) { continue; }
-            if (CanReachItem(npc, suit)) { return protection.Equip(npc, suit, hazards); }
-        }
-        return false;
-    }
 
     internal static void Stock(IReadOnlyList<Item> items, Submarine outpost)
     {

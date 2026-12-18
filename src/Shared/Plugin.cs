@@ -34,7 +34,8 @@ public sealed class Plugin : IBarotraumaPlugin
         protection = new ProtectionGear(tasks, radiationResponse.InspectInventory, NeedsProtection, HasNearbyRadiation);
         var planner = new RadiationRoutePlanner(radiationResponse);
         avoidance.Planner = planner;
-        firefighting = new FirefighterPreference(protection, threats, tasks, planner);
+        tasks.Radiation = new RadiationPolicy(planner, tasks, protection, events);
+        firefighting = new FirefighterPreference(tasks, planner);
         cleanup = new CleanupAssignments(protection, events, tasks, radiationResponse.InspectInventory, planner);
         decontamination = new Decontamination(radiationResponse, protection, cleanup, tasks, planner);
         tasks.PatientChanged = decontamination.RequestReview;
@@ -46,12 +47,13 @@ public sealed class Plugin : IBarotraumaPlugin
         avoidance.NeedsTreatment = radiationResponse.NeedsSelfTreatment;
         avoidance.IsKnownDanger = radiationResponse.IsKnownDanger;
         avoidance.IsPendingDanger = radiationResponse.IsPendingDanger;
-        response = new OutpostResponse(events, threats, avoidance, firefighting, cleanup, protection, radiationResponse, tasks);
+        response = new OutpostResponse(events, threats, avoidance, firefighting, cleanup, radiationResponse, tasks);
         submarineResponse = new SubmarineRodResponse(threats, avoidance, firefighting, cleanup, radiationResponse);
     }
 
     public void Init()
     {
+        PluginServiceProvider.GetService<IHarmonyProvider>().PatchAll();
         Diagnostics.Guard(() => PluginServiceProvider.GetService<ISimpleHookService>()
             .RegisterHook<PluginCampaignSaveDelegate>((_, _) => Diagnostics.Save()));
 #if CLIENT && DEBUG
@@ -127,6 +129,7 @@ public sealed class Plugin : IBarotraumaPlugin
 
     public void Dispose()
     {
+        RadiationHooks.Detach(tasks.Radiation);
         Reset();
         Diagnostics.Dispose();
 #if CLIENT && DEBUG
@@ -142,7 +145,9 @@ public sealed class Plugin : IBarotraumaPlugin
     {
         if (GameMain.GameSession is { RoundEnding: false } && Level.Loaded != null)
         {
+            RadiationHooks.Active = tasks.Radiation;
             Diagnostics.Tick();
+            tasks.Radiation.Update();
             tasks.Update();
             cleanup.Update();
             avoidance.Update();
@@ -175,6 +180,8 @@ public sealed class Plugin : IBarotraumaPlugin
         if (!keepOutpostStock) { Diagnostics.Guard(() => overlay?.Disable()); }
 #endif
         if (!keepOutpostStock) { Diagnostics.End(); }
+        RadiationHooks.Detach(tasks.Radiation);
+        tasks.Radiation.Reset();
         NpcSpeechLimiter.Reset();
         response.Reset(keepOutpostStock);
         submarineResponse.Reset();

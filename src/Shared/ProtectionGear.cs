@@ -14,7 +14,7 @@ internal sealed class ProtectionGear(ResponseTasks tasks, Action<Character, Inve
     private readonly Dictionary<Character, Loan> loans = new();
     private double nextCheck;
 
-    internal bool Equip(Character npc, Item suit, IEnumerable<Item> hazards)
+    internal bool Equip(Character npc, Item suit)
     {
         if (npc.HasEquippedItem(suit, InvSlotType.OuterClothes)) { return true; }
         if (!OutpostEquipment.IsAvailableTo(suit, npc) || tasks.IsReservedForOther(suit, npc)) { return false; }
@@ -25,7 +25,7 @@ internal sealed class ProtectionGear(ResponseTasks tasks, Action<Character, Inve
                 OutpostEquipment.Acquire(npc, suit, wear: true)) ||
             !npc.HasEquippedItem(suit, InvSlotType.OuterClothes)) { return false; }
         if (personal) { return true; }
-        loans[npc] = new Loan(suit, storage, hazards.ToArray());
+        loans[npc] = new Loan(suit, storage);
         if (Diagnostics.Enabled)
         {
             try
@@ -53,7 +53,6 @@ internal sealed class ProtectionGear(ResponseTasks tasks, Action<Character, Inve
             if (npc.IsIncapacitated || npc.IsHandcuffed || npc.CurrentHull is not { } room ||
                 !ThreatAvoidance.IsSafeFor(npc, room) || npc.InWater || isResponding(npc) ||
                 tasks.Retained(npc, loan.Suit) || tasks.IsReserved(loan.Suit) || ResponseTasks.HasPlayerOrder(npc) ||
-                loan.Hazards.Any(rod => ExposedRod.IsExposed(rod) && ExposedRod.GetRoom(rod)?.Submarine == room.Submarine) ||
                 hasRadiation(npc, room) || tasks.HasKnownThreat(npc))
             {
                 loan.SafeSince = null;
@@ -112,11 +111,10 @@ internal sealed class ProtectionGear(ResponseTasks tasks, Action<Character, Inve
         nextCheck = 0;
     }
 
-    private sealed class Loan(Item suit, Item? storage, Item[] hazards)
+    private sealed class Loan(Item suit, Item? storage)
     {
         internal Item Suit { get; } = suit;
         internal Item? Storage { get; } = storage;
-        internal Item[] Hazards { get; } = hazards;
         internal double? SafeSince;
     }
 }

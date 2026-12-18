@@ -31,8 +31,7 @@ internal sealed partial class OutpostScenarios
         }
     }
 
-    private void PickupStudy(string storage, string start, string kind, BalanceRun? balance = null,
-        double weight = 0.5, double protection = 0.5, string? regression = null)
+    private void PickupStudy(string storage, string start, string kind, string? regression = null)
     {
         Advance(1);
         var cabinet = Item.ItemList.Single(i => i.Submarine == Submarine.MainSub && i.HasTag("reactorcab".ToIdentifier()));
@@ -42,7 +41,7 @@ internal sealed partial class OutpostScenarios
             cabinet = Item.ItemList.Single(i => i.CurrentHull == hull && i.Prefab.Identifier == "suppliescabinet".ToIdentifier());
         }
         bool timedTreatment = regression == "timed";
-        bool study = balance?.Limit != null || timedTreatment;
+        bool study = regression is "remote" or "remote-crate" || timedTreatment;
         var remote = study ? Item.ItemList.Single(i => i.Submarine == hull.Submarine &&
             i.Prefab.Identifier == "medcabinet".ToIdentifier()).CurrentHull : hull;
         var ids = new[] { SuitId, TongsId, CrateId, GeigerId, DeconsolId, SprayerId, ShowerId, "hazmatsuit2".ToIdentifier() };
@@ -64,8 +63,8 @@ internal sealed partial class OutpostScenarios
                     i.Prefab.Identifier == "medcabinet".ToIdentifier()).CurrentHull,
                 _ => hull
             };
-            float offset = balance?.Offset ?? (start == "onpath" ? 220 : origin == hull ? -220 : 0);
-            var worker = SpawnCharacter(balance?.Role ?? "engineer", offset, compartment: origin);
+            float offset = start == "onpath" || study && !timedTreatment ? 220 : origin == hull ? -220 : 0;
+            var worker = SpawnCharacter("engineer", offset, compartment: origin);
             HoldPosition(worker);
             if (start == "card" || study)
             {
@@ -80,7 +79,7 @@ internal sealed partial class OutpostScenarios
             void Release() => ((HumanAIController)worker.AIController).ObjectiveManager.ClearForcedOrder();
             Item Supply(Identifier id)
             {
-                if (timedTreatment || balance?.Limit != null && balance.Name is "remote-tools" or "remote" or "remote-sick") { return SpawnItem(id, 0, remote); }
+                if (timedTreatment || regression == "remote") { return SpawnItem(id, 0, remote); }
                 var item = SpawnItem(id, cabinet.WorldPosition.X - hull.WorldPosition.X, hull);
                 if (storage != "floor")
                 {
@@ -211,15 +210,10 @@ internal sealed partial class OutpostScenarios
             }
             var grip = kind == "suit" ? null : Supply(TongsId);
             bool carry = start == "carry";
-            var crate = study ? SpawnItem(balance!.Name == "remote-crate" ? CrateId : "deconstructor".ToIdentifier(),
-                0, balance.Name == "remote" || balance.Name == "near" || balance.Name == "remote-sick" ||
-                    balance.Name == "remote-crate" ? remote : hull) : SpawnItem(carry ? "deconstructor".ToIdentifier() : CrateId,
+            var crate = study ? SpawnItem(regression == "remote-crate" ? CrateId : "deconstructor".ToIdentifier(),
+                0, remote) : SpawnItem(carry ? "deconstructor".ToIdentifier() : CrateId,
                 start == "short" ? -150 : start == "onpath" ? -300 : 300, hull);
-            if (balance?.PreEquip == true)
-            {
-                Check(worker.Inventory.TryPutItem(grip!, worker, Hands), "Could not prepare tongs.");
-            }
-            if (balance != null || regression == "lose suit")
+            if (study || regression == "lose suit")
             {
                 // Keep native idle item cleanup from taking the rod before the first hazard scan.
                 var manager = ((HumanAIController)worker.AIController).ObjectiveManager;
@@ -227,18 +221,14 @@ internal sealed partial class OutpostScenarios
                 {
                     OverridePriority = AIObjectiveManager.HighestOrderPriority
                 });
-                if (balance?.Sick == true)
-                {
-                    worker.CharacterHealth.ApplyAffliction(null, AfflictionPrefab.Prefabs[RadiationSickness].Instantiate(10));
-                }
+            }
+            if (regression == "lose suit")
+            {
+                Check(suit!.Container == cabinet, "No suit in the test cabinet.");
+                suit.NonInteractable = true;
             }
             var rod = SpawnItem(SpentRodId, -180, hull);
-            if (balance?.SecondSource == true)
-            {
-                var other = SpawnItem(SpentRodId, -30, hull);
-                other.NonInteractable = true;
-            }
-            if (balance != null || regression == "lose suit")
+            if (study || regression == "lose suit")
             {
                 Until(() => Knows(worker, rod), 3, "The worker did not witness the test rod.");
             }
@@ -248,17 +238,8 @@ internal sealed partial class OutpostScenarios
                 var jobs = (IDictionary)Field(Field(ModUpdate.Target, "cleanup"), "jobs")!;
                 Until(() => jobs.Contains(rod), 5, "No cleanup assignment.");
                 var job = jobs[rod];
-                Check(Property(job, "Suit") == suit && suit!.Container == cabinet, "Expected the on-path suit to be reserved.");
-                suit!.NonInteractable = true;
-                Until(() => rod.GetRootInventoryOwner() == worker, 10, "No fallback after losing the planned suit.");
-                Check(jobs[rod] == job && Property(job, "Suit") == null && !worker.HasEquippedItem(suit) &&
-                    Property(Property(job, "Route"), "Exposure") is double exposure && exposure <= 45,
-                    "Cleanup kept the unavailable suit or skipped route review.");
-                return;
-            }
-            if (balance != null)
-            {
-                ObserveBalance(balance, worker, rod, crate, suit, grip, weight, protection);
+                Until(() => rod.GetRootInventoryOwner() == worker, 10, "Cleanup stalled after losing an optional suit.");
+                Check(jobs[rod] == job && !worker.HasEquippedItem(suit!), "Loss of optional gear cancelled cleanup.");
                 return;
             }
             bool wore = false, held = false, manual = false, used = false;
@@ -269,7 +250,7 @@ internal sealed partial class OutpostScenarios
                 manual |= rod.ParentInventory == worker.Inventory;
                 used |= grip != null && rod.ParentInventory == grip.OwnInventory;
                 return rod.ParentInventory == crate.OwnInventory;
-            }, 25, null);
+            }, study ? 65 : 25, study ? "Remote delivery failed." : null);
             Console.WriteLine($"ROD id={rod.ID} suit={suit?.ID} tongs={grip?.ID} wore={wore} held={held} manual={manual} used={used} delivered={rod.ParentInventory == crate.OwnInventory}");
         }
         finally
@@ -279,20 +260,16 @@ internal sealed partial class OutpostScenarios
         }
     }
 
-    private void PickupGeometry()
+    private void CheckTreatmentTrips(Character worker, Character patient, Item tank, params string[] expected)
     {
-        var method = ModAssembly.GetType("EnhancedReactorAI.RadiationRoutePlanner", true)!
-            .GetMethod("OnPathPickup", BindingFlags.Static | BindingFlags.NonPublic)!;
-        var next = new Vector2(500, 0);
-        Vector2? Stop(Vector2 start, Vector2 item) =>
-            (Vector2?)method.Invoke(null, new object[] { start, item, next, 100f });
-        var cabinet = new Vector2(250, 60);
-        var first = Stop(Vector2.Zero, cabinet);
-        Check(first is { } point && Math.Abs(point.X - 170) < 0.001 && point.Y == 0 &&
-            Stop(point, cabinet) == point && point.Length() + Vector2.Distance(point, next) == next.Length(),
-            "Picking two items from the same cabinet added travel.");
-        Check(Stop(Vector2.Zero, new Vector2(250, 101)) == null &&
-            Stop(Vector2.Zero, new Vector2(-120, 0)) == null && Stop(Vector2.Zero, new Vector2(620, 0)) == null,
-            "A detour or extension was counted as an on-path pickup.");
+        var visited = new HashSet<Hull>();
+        var start = worker.CurrentHull;
+        var supply = tank.CurrentHull;
+        Until(() =>
+        {
+            visited.Add(worker.CurrentHull);
+            return tank.Condition < tank.MaxCondition && ContaminationOf(patient) < 40;
+        }, 55, $"No treatment after travel ({string.Join(",", expected)}).");
+        Check(visited.Contains(supply) && worker.CurrentHull == start, "The worker did not visit the supply and return.");
     }
 }

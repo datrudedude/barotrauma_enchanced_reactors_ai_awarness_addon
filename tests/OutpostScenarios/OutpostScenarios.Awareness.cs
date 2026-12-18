@@ -127,6 +127,7 @@ internal sealed partial class OutpostScenarios
         HoldPosition(witness);
         var player = SpawnCharacter("captain", 50, player: true);
         if (crew) { worker.TeamID = player.TeamID; }
+        EquipProtection(worker);
         var device = SpawnItem(SprayerId, -70);
         var tank = SpawnItem(DeconsolId, -70);
         Check(device.OwnInventory.TryPutItem(tank, worker) && worker.Inventory.TryPutItem(device, worker, Hands),
@@ -353,6 +354,8 @@ internal sealed partial class OutpostScenarios
             "An exposure report changed the patient's or emitter's intensity.");
         var record = KnowledgeOf(npc, emitter);
         rod.Remove();
+        npc.CharacterHealth.ReduceAfflictionOnAllLimbs(RadiationSickness, 1000);
+        EquipProtection(npc);
         ((HumanAIController)npc.AIController).ObjectiveManager.SetForcedOrder(null);
         Until(() => TreatmentOf(npc) != null || ContaminationOf(npc) <= 1, 8,
             "The patient did not seek treatment for known low contamination.");
@@ -389,7 +392,7 @@ internal sealed partial class OutpostScenarios
         npc.CharacterHealth.ApplyAffliction(null, illness.Instantiate(12));
         RunPluginUpdate();
         Check(KnownLevel(npc, emitter) == "High", "Renewed symptoms did not update severity.");
-        Check(manager.CurrentObjective == order, "Symptom discovery interrupted an order.");
+        Check(manager.CurrentObjective?.Priority == 81 && manager.ForcedOrder == order && !order.Abandon, "A severe exposure did not temporarily displace the order.");
         manager.ClearForcedOrder();
         RunPluginUpdate();
         Check(IsAvoidingThreat(manager.CurrentObjective, "Geiger"), "Retreat did not resume.");

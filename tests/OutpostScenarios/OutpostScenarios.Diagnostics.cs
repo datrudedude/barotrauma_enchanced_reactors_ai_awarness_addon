@@ -93,7 +93,6 @@ internal sealed partial class OutpostScenarios
             bool linkedTreatment = false;
             bool loadedReactor = false, rejectedReactor = false;
             bool observedSymptoms = false, delayedPatient = false;
-            bool excludedStart = false, rejectedRefuge = false, heldTongs = false, highBackground = false;
             var landings = new HashSet<string>();
             while (lines.ReadLine() is { } line)
             {
@@ -122,9 +121,8 @@ internal sealed partial class OutpostScenarios
                     else if (decision.GetProperty("reason").GetString() == "assigned")
                     {
                         Check(decision.GetProperty("assignment").GetInt64() > 0 &&
-                            double.IsFinite(decision.GetProperty("cost").GetDouble()) &&
-                            double.IsFinite(decision.GetProperty("exposure").GetDouble()),
-                            "Missing assignment identity or forecast.");
+                            decision.GetProperty("priority").GetDouble() is 45 or 80 or 85 &&
+                            !decision.TryGetProperty("exposure", out _), "Invalid priority or stale forecast.");
                     }
                 }
                 if (code is "reactor.leak" or "cleanup.reactorRejected")
@@ -147,30 +145,15 @@ internal sealed partial class OutpostScenarios
                 if (code == "refuge.selected")
                 {
                     var selected = e.GetProperty("data");
-                    double dose = selected.GetProperty("exposure").GetDouble();
-                    Check(dose <= selected.GetProperty("limit").GetDouble(), "Over-budget retreat.");
-                    if (selected.GetProperty("hold").GetBoolean())
-                    {
-                        Check(dose == 0 && selected.GetProperty("cost").GetDouble() == 0, "Nonzero stationary route.");
-                    }
+                    Check(selected.GetProperty("level").GetDouble() >= 0 && !selected.TryGetProperty("limit", out _),
+                        "Invalid local refuge assessment.");
                 }
-                if (code == "risk.segment" && e.GetProperty("data") is var segment &&
-                    segment.GetProperty("excluded").GetBoolean() && segment.GetProperty("excludedDose").GetDouble() > 0)
+                if (code == "path.radiation")
                 {
-                    Check(segment.GetProperty("contribution").GetDouble() == 0, "Starting dose counted.");
-                    excludedStart = true;
-                }
-                if (code == "refuge.candidate")
-                {
-                    rejectedRefuge |= e.GetProperty("data").GetProperty("reason").GetString() == "over limit";
-                }
-                if (code == "treatment.environment")
-                {
-                    var gate = e.GetProperty("data");
-                    heldTongs |= gate.GetProperty("tongs").GetBoolean() &&
-                        gate.GetProperty("reason").GetString() == "patient carrying exposed rod";
-                    highBackground |= gate.GetProperty("environment").GetString() == "High" &&
-                        gate.GetProperty("reason").GetString() == "patient compartment above Medium";
+                    var corridor = e.GetProperty("data");
+                    Check(corridor.GetProperty("kv").GetInt32() is 0 or 1 &&
+                        corridor.GetProperty("avoid").GetDouble() is >= 0 and <= 81 &&
+                        corridor.GetProperty("index").GetInt32() <= corridor.GetProperty("end").GetInt32(), "Invalid corridor assessment.");
                 }
                 if (code == "avoidance.landing")
                 {
@@ -235,30 +218,8 @@ internal sealed partial class OutpostScenarios
                 {
                     Check(!level.Equals("Basic", StringComparison.OrdinalIgnoreCase), "Detailed pickup leaked into Basic.");
                 }
-                if (code == "movement.transition")
-                {
-                    var transition = e.GetProperty("data");
-                    Check(transition.GetProperty("elapsed").GetDouble() >= 0 &&
-                        transition.GetProperty("outcome").GetString() != null, "Missing transition result.");
-                    var timing = transition.GetProperty("timing");
-                    if (level.Equals("Basic", StringComparison.OrdinalIgnoreCase))
-                    {
-                        Check(timing.ValueKind == JsonValueKind.Null, "Detailed timing leaked into Basic.");
-                    }
-                    else
-                    {
-                        double predicted = timing.GetProperty("predicted").GetDouble();
-                        Check(predicted >= 0 && timing.GetProperty("limit").GetDouble() == Math.Max(5, 1.5 * predicted),
-                            "Telemetry allowance differs from the trip estimate.");
-                    }
-                }
-                if (code == "cleanup.budget")
-                {
-                    var budget = e.GetProperty("data");
-                    double expected = Math.Max(budget.GetProperty("minimum").GetDouble(),
-                        budget.GetProperty("movement").GetDouble() + budget.GetProperty("actions").GetDouble());
-                    Check(Math.Abs(expected - budget.GetProperty("total").GetDouble()) < 0.0001, "Wrong total budget.");
-                }
+                Check(code is not ("cleanup.budget" or "movement.transition" or "risk.segment" or "plan.review"),
+                    "A removed route forecast was recorded.");
                 if (code == "pickup.result")
                 {
                     var result = e.GetProperty("data");
@@ -318,8 +279,7 @@ internal sealed partial class OutpostScenarios
                 {
                     Check(loadedReactor && rejectedReactor, "Missing reactor leak or cleanup rejection evidence.");
                 }
-                if (filter == "refuge planning") { Check(excludedStart && rejectedRefuge, "Missing retreat budget evidence."); }
-                if (filter == "decontamination") { Check(heldTongs && highBackground, "Missing treatment blockers."); }
+                if (filter == "decontamination") { Check(codes.Contains("target.evaluation"), "Missing personal risk evidence."); }
             }
             if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") == "ladder refuge")
             {
@@ -342,6 +302,16 @@ internal sealed partial class OutpostScenarios
                 }
                 Check(codes.Contains("speech.allowed") && codes.Contains("speech.dropped"), "Missing speech quota outcomes.");
             }
+            if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") == "hybrid:")
+            {
+                Check(codes.Contains("protection.request") && codes.Contains("protection.result") &&
+                    codes.Contains("target.blocked") && codes.Contains("target.unblocked") && codes.Contains("avoidance.preempted"),
+                    "Missing radiation outcome or selection evidence.");
+                if (!level.Equals("Basic", StringComparison.OrdinalIgnoreCase))
+                {
+                    Check(codes.Contains("path.radiation") && codes.Contains("target.evaluation"), "Missing calculated risk.");
+                }
+            }
             if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") == "task planning")
             {
                 Check(fireAttempts.Count == 3 && fireAttempts.Values.Any(group => group.Count == 2),
@@ -351,7 +321,7 @@ internal sealed partial class OutpostScenarios
                 if (!level.Equals("Basic", StringComparison.OrdinalIgnoreCase))
                 {
                     Check(codes.Contains("objective.priority"), "Missing priority evidence.");
-                    Check(codes.Contains("assignment.candidate") && codes.Contains("equipment.retained") &&
+                    Check(codes.Contains("assignment.candidate") && codes.Contains("target.evaluation") &&
                         codes.Contains("fire.knowledge"), "Missing detailed planning evidence.");
                 }
             }

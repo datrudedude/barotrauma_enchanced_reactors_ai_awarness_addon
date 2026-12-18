@@ -5,78 +5,54 @@ using Barotrauma;
 
 namespace EnhancedReactorAI;
 
-// Limits on search work are local to a single candidate and job.
-internal sealed class PlanningState
+internal sealed record TaskPlan(Func<bool> Start, Func<bool>? AlternativeAvailable = null)
 {
-    internal int Variants, Queries;
-}
-
-internal sealed record TaskPlan(RadiationPlan Route, Entity?[] Resources, Func<bool> Start,
-    Func<RadiationPlan?>? Remaining = null)
-{
+    internal Entity?[] Resources { get; init; } = Array.Empty<Entity?>();
     internal Item? Destination { get; init; }
 }
 
 internal readonly record struct TaskKey(ResponseTaskKind Kind, Entity Target);
 
-internal interface IResponseTaskProvider
+// Providers describe a job, not its future trips. Claims belong to the selected step.
+internal sealed record ResponseTask(TaskKey Key, Func<bool> Valid, Func<IEnumerable<Character>> Candidates,
+    Func<Character, TaskPlan?> Evaluate, int RequiredExecutors = 1, int DesiredExecutors = 1)
 {
-    TaskKey Key { get; }
-    double Priority { get; }
-    int RequiredExecutors { get; }
-    int DesiredExecutors { get; }
-    bool Relevant { get; }
-    RouteProfile? Profile(Character npc);
-    IEnumerable<Character> Candidates();
-    TaskPlan? Evaluate(Character npc, PlanningState state);
-}
-
-// Providers own discovery, ranking and native objectives. Scheduling uses only this contract.
-internal sealed record ResponseTask(TaskKey Key, Func<double> Score, Func<bool> Valid,
-    Func<IEnumerable<Character>> Rank, Func<Character, PlanningState, TaskPlan?> Plan,
-    int RequiredExecutors = 1, int DesiredExecutors = 1) : IResponseTaskProvider
-{
-    internal Func<Character, RouteProfile>? RouteSettings { get; init; }
-    public RouteProfile? Profile(Character npc) => RouteSettings?.Invoke(npc);
-    public double Priority => Score();
+    public float Priority => ResponseObjectives.Priority(Key.Kind);
     public bool Relevant => !Key.Target.Removed && Valid();
-    public IEnumerable<Character> Candidates() => Rank();
-    public TaskPlan? Evaluate(Character npc, PlanningState state) => Plan(npc, state);
 }
 
 internal sealed partial class ResponseTasks
 {
-    internal sealed class TaskAssignment(IResponseTaskProvider provider, Character worker, TaskPlan plan, long id)
+    internal sealed class TaskAssignment(ResponseTask provider, Character worker, TaskPlan plan, long id)
     {
-        internal IResponseTaskProvider Provider = provider;
+        internal ResponseTask Provider = provider;
         internal readonly Character Worker = worker;
         internal readonly long Id = id;
-        internal double Score = provider.Priority;
-        internal float Priority => ResponseObjectives.Priority(Provider.Key.Kind, Score);
-        internal RouteProfile? Profile = provider.Profile(worker);
+        internal float Priority => Provider.Priority;
         internal TaskPlan Plan = plan;
         internal bool Running;
         internal bool NeedsReview;
-        internal double Cost => Plan.Route.Cost;
-        internal double Exposure => Plan.Route.Exposure;
         internal TaskKey Key => Provider.Key;
         internal bool Blocked => Key.Kind == ResponseTaskKind.RodCleanup && Key.Target is Item rod &&
             ExposedRod.GetRoom(rod)?.FireSources.Count > 0;
     }
 
     private readonly Dictionary<(Character Worker, TaskKey Key), TaskAssignment> assignments = new();
-    private readonly Dictionary<TaskKey, IResponseTaskProvider> offers = new();
+    private readonly Dictionary<TaskKey, ResponseTask> offers = new();
     private readonly Dictionary<TaskKey, double> retry = new();
     private readonly HashSet<TaskKey> dirty = new();
-    private readonly HashSet<(TaskKey Task, Character Worker)> orderedCandidates = new();
+    internal RadiationPolicy Radiation { get; set; } = null!;
 
-    internal void ReviewAfterOrder(TaskKey task, Character worker)
+    internal Func<bool>? AlternativeFor(Character npc, Entity target) =>
+        running.TryGetValue(npc, out var entry) && entry.Key.Target == target ? entry.Plan.AlternativeAvailable : null;
+
+    internal void Reconsider() => reconsider = true;
+    internal void Wake(TaskKey key)
     {
-        if (worker.AIController is HumanAIController ai && ai.ObjectiveManager.CurrentOrder != null)
-        {
-            orderedCandidates.Add((task, worker));
-        }
+        dirty.Add(key);
+        reconsider = true;
     }
+
     private long nextAssignment;
     private double nextPlanning;
     private Character? evaluating;
@@ -85,7 +61,7 @@ internal sealed partial class ResponseTasks
     private bool reconsider;
     private const int PoolSize = 3;
 
-    internal void Offer(IResponseTaskProvider provider)
+    internal void Offer(ResponseTask provider)
     {
         if (provider.RequiredExecutors < 1 || provider.DesiredExecutors < provider.RequiredExecutors ||
             provider.DesiredExecutors > 2) { throw new ArgumentOutOfRangeException(nameof(provider)); }
@@ -148,15 +124,6 @@ internal sealed partial class ResponseTasks
         if (!running.Remove(worker, out var entry)) { return; }
         entry.Running = false;
         Remove(entry, reason);
-        if (!Diagnostics.Detailed) { return; }
-        try
-        {
-            foreach (var item in entry.Plan.Resources.OfType<Item>().Where(i => Retained(worker, i)))
-            {
-                DebugTelemetry.Current?.Record("equipment.retained", worker, item, new { reason = "another assignment" });
-            }
-        }
-        catch (Exception error) { Diagnostics.Fault(error); }
     }
 
     private void Remove(TaskAssignment entry, string reason)
@@ -183,8 +150,7 @@ internal sealed partial class ResponseTasks
             DebugTelemetry.Current?.Record("assignment.change", entry.Worker, task.Key.Target, new
             {
                 assignment = entry.Id, kind = task.Key.Kind.ToString(), reason, entry.Priority,
-                task.RequiredExecutors, task.DesiredExecutors, entry.Running, entry.Profile,
-                cost = entry.Plan.Route.Cost, exposure = entry.Plan.Route.Exposure,
+                task.RequiredExecutors, task.DesiredExecutors, entry.Running,
                 resources = entry.Plan.Resources.OfType<Entity>().Select(r => r.ID).ToArray()
             }, response: task.Key.Kind);
         }
@@ -194,21 +160,17 @@ internal sealed partial class ResponseTasks
     private readonly Dictionary<Character, TaskAssignment> running = new();
     private sealed record Bid(Character Worker, TaskPlan Plan);
 
-    private Bid? Evaluate(IResponseTaskProvider task, Character npc, double score)
+    private Bid? Evaluate(ResponseTask task, Character npc)
     {
         evaluating = npc;
         evaluatingKey = task.Key;
         TaskPlan? plan;
-        var limit = task.Profile(npc)?.Limit;
         string? rejection;
         try
         {
-            plan = task.Evaluate(npc, new());
-            rejection = plan == null ? "no plan" :
-                !double.IsFinite(plan.Route.Cost) || !double.IsFinite(plan.Route.Exposure) ? "invalid estimate" :
-                plan.Route.Exposure > limit ? "individual exposure" :
-                plan.Resources.OfType<Entity>().Any(r => r.Removed || Claimed(r, npc) ||
-                    IsReservedForOtherResource(r, npc)) ? "resource unavailable" : null;
+            plan = task.Evaluate(npc);
+            rejection = plan == null ? "no available resources" :
+                !Radiation.Eligible(npc, task.Key, task.Priority) ? "radiation" : null;
         }
         finally { evaluating = null; evaluatingKey = null; }
         if (Diagnostics.Detailed)
@@ -217,8 +179,7 @@ internal sealed partial class ResponseTasks
             {
                 DebugTelemetry.Current?.Record("assignment.candidate", npc, task.Key.Target, new
                 {
-                    kind = task.Key.Kind.ToString(), priority = score, cost = plan?.Route.Cost,
-                    exposure = plan?.Route.Exposure, limit, rejection
+                    kind = task.Key.Kind.ToString(), task.Priority, rejection
                 }, true, confidence: "Calculated", response: task.Key.Kind);
             }
             catch (Exception error) { Diagnostics.Fault(error); }
@@ -227,31 +188,11 @@ internal sealed partial class ResponseTasks
     }
 
     private bool IsReservedForOtherResource(Entity resource, Character worker) =>
-        reservations.TryGetValue(resource, out var owner) && active.GetValueOrDefault(worker)?.Owner != owner;
+        reservations.TryGetValue(resource, out var owner) && active.GetValueOrDefault(worker)?.Owner != owner &&
+        !Radiation.OwnsReservation(worker, owner);
 
     internal void Schedule()
     {
-        // A personal retreat can move an informed candidate during the normal one-second bid cooldown.
-        if (orderedCandidates.Count > 0)
-        {
-            foreach (var entry in orderedCandidates.ToArray())
-            {
-                var (key, worker) = entry;
-                if (!offers.ContainsKey(key) || worker.Removed || worker.IsDead)
-                {
-                    orderedCandidates.Remove(entry);
-                    continue;
-                }
-                if (worker.AIController is HumanAIController ai && ai.ObjectiveManager.CurrentOrder != null) { continue; }
-                orderedCandidates.Remove(entry);
-                dirty.Add(key);
-                if (Diagnostics.Detailed)
-                {
-                    try { DebugTelemetry.Current?.Record("assignment.orderReleased", worker, key.Target, new { kind = key.Kind.ToString() }, response: key.Kind); }
-                    catch (Exception error) { Diagnostics.Fault(error); }
-                }
-            }
-        }
         double now = Timing.TotalTimeUnpaused;
         if (offers.Count == 0 && personal.Count == 0 && assignments.Count == 0 && roots.Count == 0)
         {
@@ -279,75 +220,68 @@ internal sealed partial class ResponseTasks
             if (!ResponseEligibility.CanWork(worker) || !CanStart(worker) ||
                 !offers.TryGetValue(entry.Key, out var provider))
             {
-                Remove(entry, "worker unavailable, ordered or target resolved");
+                Remove(entry, "worker unavailable or target resolved");
                 continue;
             }
             entry.Provider = provider;
-            double score = provider.Priority;
-            var profile = provider.Profile(worker);
-            bool changedPlan = entry.Score != score || entry.Profile != profile || changedKnowledge.Contains(worker);
-            entry.Profile = profile;
-            entry.Score = score;
+            if (Radiation.Blocked(worker, entry.Key))
+            {
+                Remove(entry, "radiation exclusion");
+                continue;
+            }
             if (entry.Running)
             {
                 if (entry.Blocked) { Pause(worker, "fire in source room"); }
-                else if (entry.Plan.Remaining is { } remaining)
-                {
-                    if (remaining() is { } route)
-                    {
-                        entry.Plan = entry.Plan with { Route = route };
-                        if (route.Exposure > profile?.Limit) { Remove(entry, "individual exposure"); }
-                    }
-                    else if (entry.Key.Kind == ResponseTaskKind.Firefighting)
-                    {
-                        Remove(entry, "fire route no longer feasible");
-                    }
-                }
                 continue;
             }
             if (entry.Blocked) { continue; }
-            if (!provider.Candidates().Contains(worker))
+            if (!provider.Candidates().Contains(worker) || Occupied(worker, provider.Priority) &&
+                provider.Candidates().Any(n => n != worker && CanStart(n) && !Occupied(n, provider.Priority) &&
+                    !Radiation.Blocked(n, entry.Key) && Evaluate(provider, n) != null))
             {
                 Remove(entry, "no longer a candidate");
                 continue;
             }
-            if (changedPlan || entry.Plan.Resources.OfType<Entity>().Any(r => r.Removed ||
-                IsReservedForOtherResource(r, worker) || r is Item item && !CanPlan(item, worker)))
+            if (changedKnowledge.Contains(worker))
             {
                 if (!Refresh(entry)) { Remove(entry, "no longer feasible"); }
             }
         }
         changedKnowledge.Clear();
-        // Priority orders resource allocation, never execution.
-        foreach (var (task, score) in offers.Values.Select(t => (t, t.Priority)).OrderByDescending(p => p.Priority).ToArray())
+        foreach (var task in offers.Values.OrderByDescending(t => t.Priority).ToArray())
         {
             var key = task.Key;
             if (!dirty.Remove(key) && retry.GetValueOrDefault(key) > now) { continue; }
             int count = Count(key);
             if (count >= task.DesiredExecutors) { retry[key] = double.PositiveInfinity; continue; }
             retry[key] = now + 1;
-            var pool = task.Candidates().Distinct().Where(n => CanStart(n) && ResponseEligibility.CanWork(n))
-                .Take(PoolSize).ToArray();
-            while (count < task.DesiredExecutors)
+            // Skip exclusions before limiting the pool. Do not penalize an otherwise busy worker.
+            var pool = task.Candidates().Distinct().Where(n => CanStart(n) &&
+                !assignments.ContainsKey((n, key)) && !Radiation.Blocked(n, key)).OrderBy(n => Occupied(n, task.Priority)).Take(PoolSize).ToArray();
+            foreach (var candidate in pool)
             {
-                var best = pool.Where(n => !assignments.ContainsKey((n, key))).Select(n => Evaluate(task, n, score))
-                    .OfType<Bid>().MinBy(b => b.Plan.Route.Cost);
-                if (best == null) { break; }
+                if (Evaluate(task, candidate) is not { } best) { continue; }
                 var entry = new TaskAssignment(task, best.Worker, best.Plan, ++nextAssignment);
                 assignments.Add((best.Worker, key), entry);
                 TraceAssignment(entry, "assigned");
-                count++;
+                if (++count >= task.DesiredExecutors) { break; }
             }
         }
         SyncObjectives();
     }
+
+    // Prefer a free worker over one currently obeying a stronger order. If no substitute
+    // can take it, leave the bid waiting; the native manager still decides when it runs.
+    private static bool Occupied(Character npc, float priority) =>
+        npc.AIController is HumanAIController ai && ai.ObjectiveManager.CurrentOrder is { } order &&
+        order == ai.ObjectiveManager.CurrentObjective && order.Priority > priority;
 
     private int Count(TaskKey key) => assignments.Keys.Count(k => k.Key == key);
 
     private bool Refresh(TaskAssignment entry)
     {
         if (!entry.Provider.Relevant || !entry.Provider.Candidates().Contains(entry.Worker) ||
-            Evaluate(entry.Provider, entry.Worker, entry.Score) is not { } fresh) { return false; }
+            Evaluate(entry.Provider, entry.Worker) is not { } fresh) { return false; }
         entry.Plan = fresh.Plan;
         entry.NeedsReview = false;
         TraceAssignment(entry, "reviewed");

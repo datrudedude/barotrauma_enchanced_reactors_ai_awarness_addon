@@ -23,15 +23,20 @@ internal static class ResponseObjectives
         };
     }
 
-    // Scores use the planner's source weights (1, 2, 4, 8) and task coefficients.
-    // Never bid relative to the winning objective. Orders start at 60, emergencies at 90.
-    internal static float Priority(ResponseTaskKind kind, double score) => kind switch
+    internal static float Priority(ResponseTaskKind kind) => kind switch
     {
-        ResponseTaskKind.Treatment => Math.Clamp(10f + 5f * (float)score, 10f, 48f),
-        ResponseTaskKind.RodCleanup => Math.Clamp(46f + 4f * (float)score, 46f, 80f),
-        ResponseTaskKind.Firefighting => Math.Min(89f, 81f + (float)score),
+        ResponseTaskKind.Treatment => 45,
+        ResponseTaskKind.RodCleanup => 80,
+        ResponseTaskKind.Firefighting => 85,
+        ResponseTaskKind.CounterPickup => 3,
         _ => 0
     };
+
+    internal static bool Critical(AIObjective root) => root is
+        ResponseRoot { Kind: ResponseTaskKind.RodCleanup or ResponseTaskKind.Firefighting } or
+        AIObjectiveCombat or AIObjectiveFightIntruders or AIObjectiveFindSafety or AIObjectiveFindDivingGear or
+        AIObjectiveRescueAll or AIObjectiveFixLeak or AIObjectiveFixLeaks or
+        AIObjectiveExtinguishFires or AIObjectiveExtinguishFire;
 
     internal static AIObjective? Executor(AIObjectiveManager manager) =>
         manager.CurrentObjective is ResponseRoot root ? root.CurrentSubObjective : manager.CurrentObjective;
@@ -50,6 +55,7 @@ internal sealed class ResponseRoot : AIObjective
     private readonly ResponseTasks tasks;
     internal readonly ResponseTaskKind Kind;
     internal Hull? Refuge { get; set; }
+    internal Entity? PersonalTarget { get; set; }
     internal float Score;
     internal ResponseTasks.TaskAssignment[] Targets { get; private set; } = Array.Empty<ResponseTasks.TaskAssignment>();
     internal ResponseTasks.TaskAssignment? Target { get; private set; }
@@ -58,7 +64,8 @@ internal sealed class ResponseRoot : AIObjective
     {
         Targets = targets;
         Target = targets.OrderByDescending(a => a.Priority).ThenByDescending(a => a.Running)
-            .ThenBy(a => a.Cost).ThenBy(a => a.Key.Target.ID).FirstOrDefault();
+            .ThenBy(a => Microsoft.Xna.Framework.Vector2.DistanceSquared(character.WorldPosition, a.Key.Target.WorldPosition))
+            .ThenBy(a => a.Key.Target.ID).FirstOrDefault();
         return Target?.Priority ?? personalPriority;
     }
 
@@ -82,10 +89,6 @@ internal sealed class ResponseRoot : AIObjective
     protected override float GetPriority()
     {
         if (!IsAllowed || Abandon || Score <= 0) { return 0; }
-        if (Kind == ResponseTaskKind.Treatment && Score <= 15 &&
-            objectiveManager.Objectives.Any(o => !o.Abandon &&
-                (o is AIObjectiveFixLeaks leaks && (leaks.Targets.Count > 0 || leaks.Priority > 0) ||
-                 o is AIObjectiveFixLeak && o.Priority > 0))) { return 0; }
         return Score;
     }
 

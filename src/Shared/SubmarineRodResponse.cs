@@ -28,16 +28,14 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
 
         var hazards = threats.Rods.Values
             .Where(source => source.Room?.Submarine is { } sub && IsPlayerSubmarine(sub)).ToArray();
-        var byRoom = hazards.ToLookup(source => source.Room);
-        firefighterPreference.Update(FireScope.Submarine, byRoom.Select(group => group.Key).OfType<Hull>()
-            .Where(room => room.FireSources.Count != 0).ToHashSet(), Character.CharacterList.Where(CanDoResponseWork));
+        firefighterPreference.Update(FireScope.Submarine, Hull.HullList.Where(room => room.Submarine != null &&
+            IsPlayerSubmarine(room.Submarine) && room.FireSources.Count != 0).ToHashSet(), Character.CharacterList.Where(CanDoResponseWork));
         AssignCleanups(hazards, Timing.TotalTimeUnpaused);
 
         bool HasRod(Hull hull, Character npc)
         {
-            var cleanup = cleanupAssignments.Get(npc);
-            return radiation.KnownRods(npc).Any(rod => rod != cleanup?.Job.Rod &&
-                radiation.KnownRodRoom(npc, rod) == hull);
+            return radiation.KnownRods(npc).Any(rod => radiation.KnownRodRoom(npc, rod) == hull ||
+                rod.GetRootInventoryOwner() == npc && npc.CurrentHull == hull);
         }
 
         foreach (var npc in avoidance.Responders(AvoidanceMode.SubmarineRod).ToArray())
@@ -60,8 +58,7 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
         foreach (Character npc in Character.CharacterList)
         {
             if (npc.CurrentHull is not { Submarine: { } sub } room || !IsPlayerSubmarine(sub) || !CanRespond(npc) ||
-                !HasRod(room, npc) || ThreatAvoidance.HasEmergencyWork(npc) ||
-                ResponseTasks.HasPlayerOrder(npc) || npc.AIController is not HumanAIController) { continue; }
+                !HasRod(room, npc) || npc.AIController is not HumanAIController) { continue; }
             if (avoidance.Get(npc, AvoidanceMode.SubmarineRod) != null) { continue; }
 
             var refuge = avoidance.FindRefuge(npc, room, ignoreClosedGaps: npc.IsEscorted);

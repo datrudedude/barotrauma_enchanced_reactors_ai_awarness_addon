@@ -25,17 +25,6 @@ internal sealed partial class DebugTelemetry
         catch (Exception error) { Diagnostics.Fault(error); }
     }
 
-    internal static void SkipGear(Character npc, Item rod, Item item, string reason)
-    {
-        if (Current is not { } log) { return; }
-        try
-        {
-            log.Record("cleanup.gearSkipped", npc, rod, new { item = item.ID, reason },
-                planId: log.plans.TryGetValue((npc, rod), out var plan) ? plan.Id : null);
-        }
-        catch (Exception error) { Diagnostics.Fault(error); }
-    }
-
     internal static void RouteCheck(Character npc, Item item, string reason, bool allowed)
     {
         if (!Diagnostics.Detailed || Current is not { } log) { return; }
@@ -60,7 +49,7 @@ internal sealed partial class DebugTelemetry
         catch (Exception error) { Diagnostics.Fault(error); }
     }
 
-    internal static void CounterTravel(Character npc, Item item, AIObjectiveGoTo goal, double remaining,
+    internal static void CounterTravel(Character npc, Item item, AIObjectiveGoTo goal,
         string? stop)
     {
         if (Current is not { } log || stop == null && !Diagnostics.Detailed) { return; }
@@ -71,7 +60,7 @@ internal sealed partial class DebugTelemetry
             var ai = npc.AIController as HumanAIController;
             log.Record("pickup.travel", npc, item, new
             {
-                remaining, target = (goal.Target as Entity)?.ID, goal.Abandon, goal.IsCompleted,
+                target = (goal.Target as Entity)?.ID, goal.Abandon, goal.IsCompleted,
                 current = ai?.ObjectiveManager.CurrentObjective == goal,
                 location = Location(npc, item), room = npc.CurrentHull?.ID
             });
@@ -98,25 +87,4 @@ internal sealed partial class DebugTelemetry
         catch (Exception error) { Diagnostics.Fault(error); }
     }
 
-    internal static void ReasonForTimeout(Character npc, Item rod, double elapsed)
-    {
-        if (Current is not { } log) { return; }
-        try { log.Record("cleanup.timeout", npc, rod, new { elapsed }); }
-        catch (Exception error) { Diagnostics.Fault(error); }
-    }
-
-    internal static void Gear(Character npc, Item rod, Item? suit, Item? tongs, string stage)
-    {
-        if (Current is not { } log) { return; }
-        try
-        {
-            log.Record("cleanup.gear", npc, rod, new
-            {
-                stage, suit = suit?.ID, tongs = tongs?.ID,
-                suitEquipped = suit == null ? (bool?)null : npc.HasEquippedItem(suit),
-                tongsEquipped = tongs == null ? (bool?)null : npc.HasEquippedItem(tongs)
-            }, planId: log.plans.TryGetValue((npc, rod), out var plan) ? plan.Id : null);
-        }
-        catch (Exception error) { Diagnostics.Fault(error); }
-    }
 }

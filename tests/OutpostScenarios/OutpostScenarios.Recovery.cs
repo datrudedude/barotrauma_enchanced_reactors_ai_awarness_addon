@@ -144,6 +144,10 @@ internal sealed partial class OutpostScenarios
         var sprayer = SpawnItem(SprayerId, 0);
         var tank = SpawnItem(DeconsolId, 0);
         Check(sprayer.OwnInventory.TryPutItem(tank, null), "Could not load the shared sprayer.");
+        EquipProtection(worker);
+        // Do not let one patient's Extreme report displace the other patient's wait.
+        EquipProtection(first);
+        EquipProtection(second);
         ReportCharacter(worker, first);
         Until(() => TreatmentOf(worker) != null && sprayer.GetRootInventoryOwner() == worker, 6, "No first treatment.");
         var original = TreatmentOf(worker);
@@ -194,9 +198,8 @@ internal sealed partial class OutpostScenarios
         Check(holder.Inventory.TryPutItem(suit, holder, new[] { InvSlotType.OuterClothes }), "Could not equip donor.");
         var protection = Field(ModUpdate.Target, "protection")!;
         var tasks = Field(ModUpdate.Target, "tasks")!;
-        var equipment = ModAssembly.GetType("EnhancedReactorAI.OutpostEquipment", true)!;
-        var nearby = equipment.GetMethod("EquipNearbySuit", BindingFlags.Static | BindingFlags.NonPublic)!;
-        bool Request() => (bool)nearby.Invoke(null, new object[] { worker, new[] { suit }, protection, Array.Empty<Item>() })!;
+        var equip = protection.GetType().GetMethod("Equip", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        bool Request() => (bool)equip.Invoke(protection, new object[] { worker, suit })!;
         Check(!Request() && holder.HasEquippedItem(suit), "Merely searching made the donor remove the suit.");
         var kind = ModAssembly.GetType("EnhancedReactorAI.ResponseTaskKind", true)!;
         var start = tasks.GetType().GetMethod("TryStart", BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -206,8 +209,7 @@ internal sealed partial class OutpostScenarios
         suit.Drop(holder);
         var personal = SpawnItem(SuitId, 0);
         Check(holder.Inventory.TryPutItem(personal, holder, Hands), "Could not give the owner a personal suit.");
-        var equip = protection.GetType().GetMethod("Equip", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        Check((bool)equip.Invoke(protection, new object[] { holder, personal, Array.Empty<Item>() })! &&
+        Check((bool)equip.Invoke(protection, new object[] { holder, personal })! &&
             !((IDictionary)Field(protection, "loans")!).Contains(holder), "Personal gear was recorded as a loan.");
     }
 
@@ -236,7 +238,7 @@ internal sealed partial class OutpostScenarios
         Check(!Offered(suit) && !Offered(personal), "An unconscious character exposed a suit.");
         var protection = Field(ModUpdate.Target, "protection")!;
         var equip = protection.GetType().GetMethod("Equip", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        Check(!(bool)equip.Invoke(protection, new object[] { worker, suit, Array.Empty<Item>() })! &&
+        Check(!(bool)equip.Invoke(protection, new object[] { worker, suit })! &&
             holder.HasEquippedItem(suit) && player.HasEquippedItem(personal), "The worker took a worn suit.");
 
         Item Wear(Character owner)

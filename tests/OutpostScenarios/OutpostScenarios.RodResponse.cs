@@ -263,7 +263,7 @@ internal sealed partial class OutpostScenarios
         Until(() => Knows(observer, second), 2, "Inspecting the cabinet again did not reveal its new contents.");
     }
 
-    private void PlayerOrderHandsOffRod(bool onOutpost) => CaptureRodEvents(events =>
+    private void PlayerOrderDuringCarry(bool onOutpost) => CaptureRodEvents(events =>
     {
         if (onOutpost) { RemoveEmergencyGear(); }
         Hull compartment = onOutpost ? room : GetSubmarineRoom();
@@ -299,20 +299,18 @@ internal sealed partial class OutpostScenarios
         finally { tongs.UnequipAutomatically = automatic; }
 
         GivePlayerWaitOrder(worker, captain);
-        RunPluginUpdate();
-        Check(rod.GetRootInventoryOwner() != worker && tongs.GetRootInventoryOwner() == worker,
-            "The addon did not release the rod from the tongs when interrupting cleanup.");
         var manager = ((HumanAIController)worker.AIController).ObjectiveManager;
-        Until(() => manager.CurrentObjective == manager.CurrentOrder && manager.CurrentOrder is AIObjectiveGoTo { IsWaitOrder: true } &&
-            CleanupObjective(worker) == null, 2, "The explicit player order did not preempt cleanup.");
-        Check(rod.GetRootInventoryOwner() != worker, "The worker still held the unshielded rod after taking the order.");
+        manager.SortObjectives();
+        Check(manager.CurrentOrder is AIObjectiveGoTo { IsWaitOrder: true } && manager.CurrentObjective.Priority == 80 &&
+            rod.GetRootInventoryOwner() == worker && CleanupObjective(worker) != null,
+            "A lower-priority command cancelled the active carry.");
+        var order = manager.CurrentOrder;
         Until(() => (rod.ParentInventory?.Owner == crate && crate.HasTag(Shielding) || onOutpost && rod.Removed) &&
             events.Any(entry => entry.GetType().Name == "RodCleanupFinished" &&
-                Property(entry, "Rod") == rod && Property(entry, "Responder") == backup),
-            28, "The other responder did not take over and confirm disposal.");
-        Check(!events.Any(entry => entry.GetType().Name == "RodCleanupFinished" &&
-            Property(entry, "Rod") == rod && Property(entry, "Responder") == worker),
-            "The interrupted worker reported a successful cleanup.");
+                Property(entry, "Rod") == rod && Property(entry, "Responder") == worker),
+            28, "The carrier did not finish the transfer while ordered.");
+        Until(() => manager.CurrentObjective == order && !order.Abandon && CleanupObjective(worker) == null,
+            4, "The original player order was lost.");
     });
 
     private static void GivePlayerWaitOrder(Character npc, Character player)
@@ -329,7 +327,7 @@ internal sealed partial class OutpostScenarios
         npc.SetOrder(order, isNewOrder: true, speak: false);
     }
 
-    private void PlayerOrderDefersArrest()
+    private void PlayerOrderDuringArrest()
     {
         var carrier = SpawnCharacter("captain", -35, player: true);
         carrier.GodMode = true;
@@ -346,7 +344,8 @@ internal sealed partial class OutpostScenarios
         }, 8, "The guard did not attempt the addon arrest.");
         float afterViolation = reputation.Value;
         GivePlayerWaitOrder(guard, carrier);
-        Until(() => !HasArrestOrder(guard, carrier), 1, "The addon arrest did not yield to the explicit order.");
+        RunPluginUpdate();
+        Check(HasArrestOrder(guard, carrier), "Issuing a wait order forcibly removed the arrest.");
         Check(carrier.IsCriminal && reputation.Value == afterViolation && Knows(guard, rod),
             "Interrupting enforcement erased the incident or the guard's hazard knowledge.");
         DismissPlayerOrders(guard, carrier);
@@ -354,7 +353,7 @@ internal sealed partial class OutpostScenarios
         Check(reputation.Value == afterViolation, "Resuming enforcement charged for the same incident twice.");
     }
 
-    private void PlayerOrderDefersFirefighting()
+    private void PlayerOrderDuringFirefighting()
     {
         Hull compartment = GetSubmarineRoom();
         var engineer = SpawnCharacter("engineer", -35, compartment: compartment);
@@ -373,11 +372,14 @@ internal sealed partial class OutpostScenarios
         {
             Until(() => HasPreferredFirefighterObjective(engineer), 2, "The engineer did not receive the preferred task.");
             GivePlayerWaitOrder(engineer, player);
-            Until(() => !HasPreferredFirefighterObjective(engineer), 1, "The addon firefighter task did not yield to the order.");
-            Advance(0.5f);
-            Check(!HasPreferredFirefighterObjective(engineer), "The coordinator reassigned the firefighter during the order.");
+            var manager = ((HumanAIController)engineer.AIController).ObjectiveManager;
+            manager.SortObjectives();
+            Check(HasPreferredFirefighterObjective(engineer) && manager.CurrentObjective.Priority == 85 &&
+                manager.CurrentOrder != null, "The lower-priority order removed the firefighter or was discarded.");
             DismissPlayerOrders(engineer, player);
-            Until(() => HasPreferredFirefighterObjective(engineer), 3, "The engineer did not regain the preferred task.");
+            RunPluginUpdate();
+            Check(manager.CurrentOrders.Count == 0 && HasPreferredFirefighterObjective(engineer),
+                "Dismissal interrupted firefighting or recreated a cancelled order.");
         }
         finally { fire.Remove(); }
     }
@@ -479,6 +481,7 @@ internal sealed partial class OutpostScenarios
     {
         RemoveEmergencyGear();
         var worker = SpawnCharacter("engineer", -100);
+        EquipProtection(worker);
         var witness = SpawnCharacter("assistant", -150);
         witness.IsEscorted = true;
         var carrier = SpawnCharacter("assistant", 90, player: true);
@@ -507,6 +510,7 @@ internal sealed partial class OutpostScenarios
     {
         Hull compartment = GetSubmarineRoom();
         var passenger = SpawnCharacter("engineer", 0, compartment: compartment);
+        EquipProtection(passenger);
         passenger.TeamID = CharacterTeamType.FriendlyNPC;
         passenger.IsEscorted = true;
         var idle = ((HumanAIController)passenger.AIController).ObjectiveManager.GetObjective<AIObjectiveIdle>();

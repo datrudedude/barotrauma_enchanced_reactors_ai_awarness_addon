@@ -22,7 +22,6 @@ internal sealed partial class DebugTelemetry
     private readonly Dictionary<Entity, int> pending = new();
     private readonly Dictionary<Character, (int Task, int Attempt, double Start)> active = new();
     private readonly Dictionary<Entity, int> reserved = new();
-    private readonly Dictionary<(Character, Entity), (string Signature, int Id)> plans = new();
     private readonly Dictionary<int, double> waiting = new();
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Character, object> players = new();
     private readonly Dictionary<int, Queue<double>> retries = new();
@@ -34,7 +33,7 @@ internal sealed partial class DebugTelemetry
     private readonly HashSet<ThreatKey> unresolved = new();
     private readonly Dictionary<Entity, double> completed = new();
     private readonly Dictionary<int, ushort> lastWorker = new();
-    private int reassignments, replans, ended;
+    private int reassignments, ended;
     private double totalSeconds, maxSeconds;
     private readonly string? seed = Level.Loaded?.Seed;
     private readonly string? mode = GameMain.GameSession?.GameMode?.GetType().Name;
@@ -141,7 +140,6 @@ internal sealed partial class DebugTelemetry
         unresolved.Clear();
         completed.Clear();
         reserved.Clear();
-        plans.Clear();
         Record("scene.reset", null, null, new { });
     }
 
@@ -155,7 +153,6 @@ internal sealed partial class DebugTelemetry
         reserved.Clear();
         pending.Clear();
         waiting.Clear();
-        plans.Clear();
         Decisions.Clear();
         Learned.Clear();
         Record("recording.started", null, null, new { level = Diagnostics.Level.ToString() });
@@ -185,7 +182,7 @@ internal sealed partial class DebugTelemetry
     }
 
     internal void Record(string code, Character? npc, Entity? target, object data, bool repeat = false,
-        string confidence = "Observed", int? taskId = null, int? threatId = null, int? planId = null,
+        string confidence = "Observed", int? taskId = null, int? threatId = null,
         ResponseTaskKind? response = null)
     {
         string? key = repeat ? $"{code}/{npc?.ID}/{target?.ID}/{Json(data)}" : null;
@@ -208,7 +205,7 @@ internal sealed partial class DebugTelemetry
         Writer.Append(Json(new { schemaVersion = 1, sessionId = SessionId, roundId, eventId = ++sequence,
             time = Now - start, code, confidence, npcId = npc?.ID, targetId = target?.ID, taskId,
             attemptId = attempt.Attempt == 0 || attempt.Task != taskId ? (int?)null : attempt.Attempt,
-            threatId, planId, data }));
+            threatId, data }));
     }
 
     internal void CorpseTransition(ThreatKey key, Character body, string state) =>
@@ -365,7 +362,7 @@ internal sealed partial class DebugTelemetry
         if (!retries.TryGetValue(id, out var times)) { retries[id] = times = new(); }
         while (times.TryPeek(out double t) && Now - t > 10) { times.Dequeue(); }
         times.Enqueue(Now);
-        if (times.Count >= 3) { Snapshot("repeated attempts or replans", id); }
+        if (times.Count >= 3) { Snapshot("repeated attempts", id); }
     }
 
     private void FinishAttempt(Character npc, Entity? target, ResponseTaskKind kind, string reason)
@@ -415,31 +412,6 @@ internal sealed partial class DebugTelemetry
         if (!reserve) { reserved.Remove(item); }
     }
 
-    private void RouteDecision(Character npc, Entity source, RadiationPlan? selected, RadiationPlan? rejected,
-        double limit, Entity? blocked, string reason)
-    {
-        if (!Diagnostics.Detailed) { return; }
-        var plan = selected ?? rejected;
-        var old = plans.GetValueOrDefault((npc, source));
-        var legs = plan?.Routes.Select(r => new { target = (r.Travel.Target as Entity)?.ID,
-            step = r.Travel.Step.ToString(), resource = r.Travel.Resource.ID, suit = r.Travel.SuitAfter?.ID, r.Travel.CarrySourceAfter, r.Travel.CloseEnough,
-            r.OverridePath, nodes = r.Path?.Nodes.Select(n => n.ID).ToArray() }).ToArray();
-        string fingerprint = Json(new { accepted = selected != null, legs });
-        bool changed = old.Signature != fingerprint;
-        int id = changed ? ++ids : old.Id;
-        plans[(npc, source)] = (fingerprint, id);
-        Record("plan.review", npc, source, new { changed, previousPlanId = old.Id, accepted = selected != null,
-            reason = selected != null ? "minimum feasible cost" : rejected != null ? "exposure limit" : reason,
-            blocked = blocked?.ID, plan?.Cost, plan?.Exposure, plan?.Seconds, limit, legs,
-            costs = plan?.Routes.Select(r => new { r.Cost, r.Exposure, r.Seconds, r.Travel.Pickup,
-                x = r.Arrival.X, y = r.Arrival.Y }) }, true, "Calculated", planId: id);
-        if (changed && old.Id != 0)
-        {
-            replans++;
-            if (pending.TryGetValue(source, out int job)) { CheckRetry(job); }
-        }
-    }
-
     internal void Save()
     {
         FlushRepeats();
@@ -456,7 +428,7 @@ internal sealed partial class DebugTelemetry
                 new { p.Name, version = p.ModVersion.ToString() }).ToArray() };
         Writer.Save(Json(metadata), $"ERAI round {roundId}\nEvents {sequence}, seconds {Now - start:F1}, snapshots {snapshots}\n" +
             $"Active tasks {string.Join(", ", active.Values.Select(a => a.Task))}\nWaiting {string.Join(", ", waiting.Keys)}\n" +
-            $"Active threats {unresolved.Count}, reassignments {reassignments}, replans {replans}\n" +
+            $"Active threats {unresolved.Count}, reassignments {reassignments}\n" +
             $"Mean attempt {totalSeconds / Math.Max(1, ended):F2}s, longest {maxSeconds:F2}s\n" +
             "Tasks by kind\n" + string.Join("\n", created.Select(c => $"{c.Key} {c.Value}")) +
             "\nCandidate refusals\n" + string.Join("\n", refusals.OrderByDescending(r => r.Value).Take(10).Select(r => $"{r.Key} {r.Value}")) +

@@ -55,6 +55,8 @@ internal sealed partial class IndirectRadiationResponse
                 .Select(known => known.Threat.Key.Entity).OfType<Character>()
             : Enumerable.Empty<Character>();
 
+    internal bool HasMemory(Character npc) => listeners.TryGetValue(npc, out var listener) && listener.Known.Count > 0;
+
     internal RadiationThreat[] PlanningKnowledge(Character npc, Submarine? taskScope)
     {
         var scope = Scope(npc.CurrentHull) ?? taskScope;
@@ -65,30 +67,6 @@ internal sealed partial class IndirectRadiationResponse
         return listener.Known.Values.Where(known => !known.ClearedLocation && known.LastSeen.Level != RadiationLevel.Quiet &&
                 !known.PlanningPlace.Room.Removed)
             .Select(known => known.LastSeen with { Place = known.PlanningPlace }).ToArray();
-    }
-
-    internal (RadiationLevel Task, RadiationLevel Environment, Entity? Source) TreatmentLevels(Character npc, Hull room)
-    {
-        RadiationLevel task = RadiationLevel.Quiet, environment = RadiationLevel.Quiet;
-        Entity? source = null;
-        if (listeners.TryGetValue(npc, out var listener) && listener.Scope == Scope(npc.CurrentHull))
-        {
-            foreach (var known in listener.Known.Values)
-            {
-                if (known.ClearedLocation || known.PlanningPlace.Room != room) { continue; }
-                var threat = known.LastSeen;
-                if (threat.Key.Entity is Character)
-                {
-                    if (threat.Level > task) { task = threat.Level; }
-                }
-                else if (threat.Level > environment)
-                {
-                    environment = threat.Level;
-                    source = threat.Key.Entity;
-                }
-            }
-        }
-        return (task, environment, source);
     }
 
     internal Hull? KnownRodRoom(Character npc, Item rod) =>
@@ -776,16 +754,11 @@ internal sealed partial class IndirectRadiationResponse
             }
         }
 
-        var manager = ai.ObjectiveManager;
-        var objective = ResponseObjectives.Executor(manager);
+        var objective = ResponseObjectives.Executor(ai.ObjectiveManager);
         var task = avoidance.Get(npc, AvoidanceMode.Geiger);
         var wait = avoidance.Get(npc, AvoidanceMode.ContaminatedWait);
         var idleDetour = avoidance.Get(npc, AvoidanceMode.GeigerIdle);
-        if (!avoidance.Busy(npc) && (npc.IsIncapacitated || npc.IsHandcuffed || ResponseTasks.IsFeasible(manager.CurrentOrder) ||
-            ThreatAvoidance.HasEmergencyWork(npc) ||
-            (objective is { Abandon: false, IsCompleted: false } && objective != task?.Goal && objective != wait?.Goal &&
-                objective != idleDetour?.Goal &&
-                !ResponseObjectives.Background(npc, manager, objective))))
+        if (!ResponseEligibility.CanWork(npc))
         {
             StopMovement(npc);
             return;
@@ -797,6 +770,11 @@ internal sealed partial class IndirectRadiationResponse
                 (known.PlanningPlace.Room == hull || known.Movement.Crossing(hull, Timing.TotalTimeUnpaused)));
         bool danger = listener.Known.Values.Any(known => known.Threat.Key.Kind != RadiationThreatKind.ExposedRod &&
             IsDangerFor(npc, known) && known.PlanningPlace.Room == room);
+        if (HasRod(room) && (SubmarineRodResponse.IsPlayerSubmarine(room.Submarine) || room.Submarine.Info.IsOutpost))
+        {
+            StopMovement(npc);
+            return;
+        }
         if (NeedsSelfTreatment(npc) && !danger && ThreatAvoidance.IsSafeFor(npc, room) && !HasRod(room))
         {
             avoidance.Stop(npc, AvoidanceMode.Geiger);
@@ -897,9 +875,7 @@ internal sealed partial class IndirectRadiationResponse
              Vector2.DistanceSquared(position, known.PlanningPlace.WorldPosition) <= known.LastSeen.Range * known.LastSeen.Range));
 
     private static bool IsDangerFor(Character npc, Knowledge known) => !known.ClearedLocation &&
-        known.LastSeen.Level >= RadiationLevel.Medium && known.Threat.Key.Entity != npc &&
-        (known.Threat.Key.Kind != RadiationThreatKind.ExposedRod || known.Threat.Key.Entity is not Item rod ||
-         ExposedRod.GetCarrier(rod) != npc);
+        known.LastSeen.Level != RadiationLevel.Quiet && known.Threat.Key.Entity != npc;
 
     private static bool CanObserve(Character observer, Entity entity) =>
         (entity is not Item { ParentInventory: not null } item ||

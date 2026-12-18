@@ -21,10 +21,7 @@ internal sealed partial class ResponseTasks
 
     internal IEnumerable<DebugJob> DebugJobs => active.Select(pair =>
         new DebugJob(pair.Key, pair.Value.Kind, pair.Value.Target, pair.Value.Step,
-            reservations.Where(r => ReferenceEquals(r.Value, pair.Value.Owner)).Select(r => r.Key).ToArray(),
-            (pair.Value.Owner as EngineerCleanup)?.Route ?? Decontamination.DebugRoute(pair.Value.Owner),
-            (pair.Value.Owner as EngineerCleanup)?.Timer ?? Decontamination.DebugTimer(pair.Value.Owner),
-            (pair.Value.Owner as EngineerCleanup)?.SecondsRemaining));
+            reservations.Where(r => ReferenceEquals(r.Value, pair.Value.Owner)).Select(r => r.Key).ToArray()));
 
     internal void Describe(Character npc, Entity target, string step)
     {
@@ -66,8 +63,7 @@ internal sealed partial class ResponseTasks
         };
     }
 
-    internal bool CanStart(Character npc) => !npc.Removed && !npc.IsDead &&
-        !HasPlayerOrder(npc);
+    internal bool CanStart(Character npc) => ResponseEligibility.CanWork(npc);
 
     internal bool TryStart(Character npc, ResponseTaskKind kind, object owner, Action stop, Func<bool>? valid = null)
     {
@@ -240,11 +236,10 @@ internal sealed partial class ResponseTasks
         foreach (var (npc, task) in active.ToArray())
         {
             bool available = ResponseEligibility.CanWork(npc);
-            bool ordered = available && HasPlayerOrder(npc);
-            if (!available || ordered ||
+            if (!available ||
                 (review || affected?.Contains(npc) == true) && task.Valid?.Invoke() == false)
             {
-                task.Reason = !available ? "worker unavailable" : ordered ? "player order" : "task conditions invalid";
+                task.Reason = !available ? "worker unavailable" : "task conditions invalid";
                 Stop(npc);
                 reconsider = true;
             }
@@ -287,7 +282,6 @@ internal sealed partial class ResponseTasks
         running.Clear();
         assignments.Clear();
         offers.Clear();
-        orderedCandidates.Clear();
         retry.Clear();
         dirty.Clear();
         personal.Clear();

@@ -57,7 +57,11 @@ internal sealed partial class ResponseTasks
             }
             catch (Exception error) { Diagnostics.Fault(error); }
         }
-        if (!selected && active.GetValueOrDefault(worker)?.Kind == root.Kind) { Pause(worker, "deselected"); }
+        if (!selected && active.GetValueOrDefault(worker)?.Kind == root.Kind)
+        {
+            bool excluded = root.Target is { } target && Radiation.Blocked(worker, target.Key);
+            Pause(worker, excluded ? "radiation exclusion" : "deselected");
+        }
     }
 
     private void Pause(Character worker, string reason)
@@ -66,6 +70,7 @@ internal sealed partial class ResponseTasks
         {
             entry.Running = false;
             entry.NeedsReview = true;
+            entry.Plan = entry.Plan with { Resources = Array.Empty<Entity?>(), Destination = null };
             TraceAssignment(entry, reason);
         }
         Reason(worker, reason);
@@ -125,6 +130,7 @@ internal sealed partial class ResponseTasks
                 sort.Add(worker);
             }
             root.Refuge = request?.Refuge;
+            root.PersonalTarget = request?.Resource;
             float score = root.SetTargets(targets ?? Array.Empty<TaskAssignment>(), (float)(request?.Priority() ?? 0));
             if (root.Score != score)
             {
@@ -167,6 +173,7 @@ internal sealed partial class ResponseTasks
                     }
                     running.Add(worker, entry);
                     entry.Running = true;
+                    if (active.TryGetValue(worker, out var job)) { UpdateClaims(worker, job.Owner); }
                     TraceAssignment(entry, "started");
                 }
                 else if (requests.GetValueOrDefault(key) is { } task)
@@ -186,7 +193,6 @@ internal sealed partial class ResponseTasks
         {
             yield return $"{(a.Running ? "Running" : a.Blocked ? "Blocked" : "Assigned")} #{a.Id} {a.Key.Kind} #{a.Key.Target.ID} priority {a.Priority:F1} " +
                 $"crew {Count(a.Key)}/{a.Provider.DesiredExecutors} min {a.Provider.RequiredExecutors} " +
-                $"cost {a.Cost:F1} exposure {a.Exposure:F1}/{a.Profile?.Limit:F1} " +
                 $"gear {string.Join(",", a.Plan.Resources.OfType<Entity>().Select(r => r.ID))}";
         }
         foreach (var pair in personal.Where(p => p.Key.Worker == worker))
