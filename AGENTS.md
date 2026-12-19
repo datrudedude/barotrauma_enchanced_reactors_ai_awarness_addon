@@ -2,6 +2,12 @@
 
 A C# addon for Barotrauma that makes NPCs respond to radiation hazards from Enhanced Reactors.
 
+## Planning
+
+Read and follow [docs/PLAN.md](docs/PLAN.md) before planning or implementing changes. Present the plan first and wait for the user's explicit go-ahead before implementation. If questions for the user arise at either stage, stop until all are answered.
+
+## Project documentation and checks
+
 English is the primary language for project documentation. Keep the Windows and Linux development workflows and package targets working.
 
 - [README.md](README.md) introduces the addon and covers installation and contributor setup. Update it when those workflows change.
