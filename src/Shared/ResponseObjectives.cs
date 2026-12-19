@@ -27,13 +27,12 @@ internal static class ResponseObjectives
     {
         ResponseTaskKind.Treatment => 45,
         ResponseTaskKind.RodCleanup => 80,
-        ResponseTaskKind.Firefighting => 85,
         ResponseTaskKind.CounterPickup => 3,
         _ => 0
     };
 
     internal static bool Critical(AIObjective root) => root is
-        ResponseRoot { Kind: ResponseTaskKind.RodCleanup or ResponseTaskKind.Firefighting } or
+        ResponseRoot { Kind: ResponseTaskKind.RodCleanup } or
         AIObjectiveCombat or AIObjectiveFightIntruders or AIObjectiveFindSafety or AIObjectiveFindDivingGear or
         AIObjectiveRescueAll or AIObjectiveFixLeak or AIObjectiveFixLeaks or
         AIObjectiveExtinguishFires or AIObjectiveExtinguishFire;

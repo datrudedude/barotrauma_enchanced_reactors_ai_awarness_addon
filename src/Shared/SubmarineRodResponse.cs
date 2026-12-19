@@ -7,7 +7,7 @@ using Microsoft.Xna.Framework;
 namespace EnhancedReactorAI;
 
 internal sealed class SubmarineRodResponse(RadiationThreats threats,
-    FirefighterPreference firefighterPreference, CleanupAssignments cleanupAssignments, IndirectRadiationResponse radiation)
+    CleanupAssignments cleanupAssignments, IndirectRadiationResponse radiation)
 {
     private const float UpdateInterval = 0.25f;
     private readonly Dictionary<Item, double> retryAt = new();
@@ -28,8 +28,6 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats,
 
         var hazards = threats.Rods.Values
             .Where(source => source.Room?.Submarine is { } sub && IsPlayerSubmarine(sub)).ToArray();
-        firefighterPreference.Update(FireScope.Submarine, Hull.HullList.Where(room => room.Submarine != null &&
-            IsPlayerSubmarine(room.Submarine) && room.FireSources.Count != 0).ToHashSet(), Character.CharacterList.Where(CanDoResponseWork));
         AssignCleanups(hazards, Timing.TotalTimeUnpaused);
     }
 
@@ -137,7 +135,6 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats,
     {
         foreach (var task in cleanupAssignments.InOutposts(false).ToArray()) { task.Cancel(); }
         retryAt.Clear();
-        firefighterPreference.Reset(FireScope.Submarine);
         untilUpdate = 0;
     }
 
@@ -173,7 +170,4 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats,
     internal static bool CanRespond(Character npc) =>
         npc.IsBot && !npc.Removed && !npc.IsIncapacitated && !npc.IsHandcuffed &&
         npc.CurrentHull?.Submarine is { } sub && npc.IsOnFriendlyTeam(sub.TeamID);
-
-    private static bool CanDoResponseWork(Character npc) => !npc.IsEscorted && CanRespond(npc);
-
 }

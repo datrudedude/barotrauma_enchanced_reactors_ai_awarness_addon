@@ -14,6 +14,7 @@ namespace EnhancedReactorAI;
 internal sealed partial class RadiationPolicy
 {
     private readonly RadiationRoutePlanner planner;
+    internal MerchantSafety Merchants { get; }
     private readonly ResponseTasks tasks;
     private readonly ProtectionGear protection;
     private readonly record struct Key(Character Worker, string Kind, Entity Target, ResponseTaskKind? Response = null);
@@ -34,9 +35,10 @@ internal sealed partial class RadiationPolicy
     private readonly Dictionary<Character, (AIObjective Root, Work Job)> executing = new();
     private double nextReview;
 
-    internal RadiationPolicy(RadiationRoutePlanner planner, ResponseTasks tasks, ProtectionGear protection, ThreatEvents events)
+    internal RadiationPolicy(RadiationRoutePlanner planner, ResponseTasks tasks, ProtectionGear protection, ThreatEvents events, MerchantSafety merchants)
     {
         this.planner = planner;
+        Merchants = merchants;
         this.tasks = tasks;
         this.protection = protection;
         events.Raised += occurrence =>
@@ -180,14 +182,17 @@ internal sealed partial class RadiationPolicy
         float priority = work.Priority;
         var danger = field.Target(key.Target);
         float avoid = danger.Priority(field.RiskFactor);
-        bool allowed = avoid <= priority || FindSuit(work, field, danger, false) != null;
+        // Air alone is not a radiation exclusion: the selected job can still
+        // use the native diving objective. Only preflight a mandatory suit.
+        var room = avoid > priority ? Room(field, key.Target) : null;
+        bool allowed = avoid <= priority || FindSuit(work, field, danger, BreathingFor(work, room)) != null;
         if (Diagnostics.Detailed)
         {
             try { DebugTelemetry.Current?.Evaluated(npc, key.Target, priority, danger.Level * field.RiskFactor,
                 avoid, allowed ? avoid > priority ? "ProtectionRequired" : "Eligible" : "ProtectionUnavailable"); }
             catch (Exception e) { Diagnostics.Fault(e); }
         }
-        if (!allowed) { Block(work, field, Room(field, key.Target), danger, avoid, "ProtectionUnavailable"); }
+        if (!allowed) { Block(work, field, room, danger, avoid, "ProtectionUnavailable"); }
         return allowed;
     }
 
@@ -266,7 +271,7 @@ internal sealed partial class RadiationPolicy
             {
                 Finish(request, false, "cancelled");
             }
-            else if (request.Job.Target.Removed || !request.ForAir && request.Root.Priority >= request.Required ||
+            else if (request.Job.Target.Removed || request.Root.Priority >= request.Required ||
                 npc.Inventory.GetItemInLimbSlot(InvSlotType.OuterClothes) != request.OriginalSuit ||
                 !StillNeedsProtection(request))
             {
@@ -281,7 +286,6 @@ internal sealed partial class RadiationPolicy
 
     private bool StillNeedsProtection(ProtectionObjective request)
     {
-        if (request.ForAir && NeedsAir(request.Root, request.Room, out _)) { return true; }
         var field = planner.For(request.Job.Worker);
         var danger = request.Danger.Node is { Removed: false } node ? field.At(node) : field.Target(request.Job.Target);
         return danger.Priority(field.RiskFactor) > request.Job.Priority;
@@ -316,8 +320,7 @@ internal sealed partial class RadiationPolicy
     private string? Changed(Key key, Exclusion block)
     {
         var npc = key.Worker;
-        if (npc.Removed || npc.IsDead || npc.IsPlayer || key.Target.Removed ||
-            key.Response == ResponseTaskKind.Firefighting && key.Target is Hull { FireSources.Count: 0 }) { return "TargetResolved"; }
+        if (npc.Removed || npc.IsDead || npc.IsPlayer || key.Target.Removed) { return "TargetResolved"; }
         var field = planner.For(npc);
         // The exclusion belongs to the failed target/approach, not the node the
         // worker happened to occupy. Compare in the vessel's frame, never world drift.
@@ -347,7 +350,8 @@ internal sealed partial class RadiationPolicy
             return "pickup changed";
         }
         if (block.AlternativeAvailable?.Invoke() == true) { return "different supply"; }
-        return FindSuit(block.Work, field, at, false, block.FailedSuit) == null ? null : "protection available";
+        var needs = block.AtTarget && !block.Preempted ? BreathingFor(block.Work, destination?.Room) : default;
+        return FindSuit(block.Work, field, at, needs, skip: block.FailedSuit) == null ? null : "protection available";
     }
 
     internal void Deselected(AIObjective root)

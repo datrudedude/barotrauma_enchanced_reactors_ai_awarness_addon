@@ -198,7 +198,8 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
             Room(AccessPoint(item)) is { } place && ThreatAvoidance.IsSafeFor(npc, place) &&
             OutpostEquipment.CanApproach(npc, item)).ToArray();
         var devices = supplies.Where(item => !retries.ContainsKey((npc, item)) &&
-            (shower ? CanUseShower(npc, item) : IsSprayer(item)) &&
+            (shower ? CanUseShower(npc, item) : IsSprayer(item) &&
+                (item.GetRootInventoryOwner() == npc || OutpostEquipment.CanApproach(npc, item))) &&
             (LoadedTank(item) is not { } installed || !IsReserved(installed, current))).OrderBy(NeedsGear).ThenBy(item =>
             Vector2.DistanceSquared(AccessPoint(item).WorldPosition, npc.WorldPosition)).ThenBy(item => item.ID);
         var spare = tanks.OrderBy(NeedsGear).ThenBy(tank => Vector2.DistanceSquared(AccessPoint(tank).WorldPosition, npc.WorldPosition))

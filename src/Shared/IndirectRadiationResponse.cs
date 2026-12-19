@@ -35,6 +35,7 @@ internal sealed partial class IndirectRadiationResponse
     internal IEnumerable<RadiationThreat> DebugThreats =>
         threats.Values.Where(t => !t.Cleared).Select(t => t.Current);
 
+    internal readonly MerchantSafety Merchants = new();
     internal int Samples { get; private set; }
     internal int SourceScans { get; private set; }
     internal int RefugeSearches { get; private set; }
@@ -323,12 +324,14 @@ internal sealed partial class IndirectRadiationResponse
                     avoidance.Get(npc, AvoidanceMode.ContaminatedWait) == null &&
                     avoidance.Get(npc, AvoidanceMode.IdleDetour) == null))
             {
+                Merchants.Clear(npc);
                 StopMovement(npc);
                 listeners.Remove(npc);
                 continue;
             }
             if (Scope(npc.CurrentHull) is not { } scope || !CanListen(npc, scope))
             {
+                Merchants.Clear(npc);
                 StopMovement(npc);
                 continue;
             }
@@ -346,6 +349,7 @@ internal sealed partial class IndirectRadiationResponse
         avoidance.Reset(AvoidanceMode.Withdrawal);
         avoidance.Reset(AvoidanceMode.IdleDetour);
         avoidance.Reset(AvoidanceMode.ContaminatedWait);
+        Merchants.Reset();
         listeners.Clear();
         awareness.Clear();
         sicknessMaximum = null;
@@ -756,6 +760,8 @@ internal sealed partial class IndirectRadiationResponse
         var task = avoidance.Get(npc, AvoidanceMode.Withdrawal);
         var wait = avoidance.Get(npc, AvoidanceMode.ContaminatedWait);
         var idleDetour = avoidance.Get(npc, AvoidanceMode.IdleDetour);
+        bool danger = avoidance.NeedsRetreat(npc);
+        Merchants.Review(npc, ai, avoidance.Planner, danger);
         if (!ResponseEligibility.CanWork(npc))
         {
             StopMovement(npc);
@@ -763,7 +769,6 @@ internal sealed partial class IndirectRadiationResponse
         }
 
         bool Blocked(WayPoint point) => avoidance.Unsafe(npc, point);
-        bool danger = avoidance.NeedsRetreat(npc);
         if (NeedsSelfTreatment(npc) && !danger && ThreatAvoidance.IsSafeFor(npc, room))
         {
             avoidance.Stop(npc, AvoidanceMode.Withdrawal);
@@ -791,7 +796,7 @@ internal sealed partial class IndirectRadiationResponse
         RefugeSearches++;
         bool station = room.Submarine.Info.IsOutpost;
         var plan = avoidance.FindRefuge(npc, room, ignoreClosedGaps: station || npc.IsEscorted);
-        if (station && (plan == null || plan.Hold) && npc.CampaignInteractionType == CampaignMode.InteractionType.Store)
+        if (station && (plan == null || plan.Hold) && Merchants.IsMerchant(npc))
         {
             plan = avoidance.FindRefuge(npc, room) ?? plan;
         }

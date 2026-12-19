@@ -141,8 +141,6 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
     }
 
     internal bool Knows(Character npc, Item rod, Hull room) => knowledge.KnowsRodAt(npc, rod, room);
-    internal bool KnowsFireHazard(Character npc, Hull room) => For(npc).Known.Any(t =>
-        t.Key.Kind == RadiationThreatKind.ExposedRod && t.Place?.Room == room);
 
     internal float AvoidancePriority(Character npc, Hull? room, Entity? source)
     {

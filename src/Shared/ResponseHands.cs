@@ -8,7 +8,6 @@ namespace EnhancedReactorAI;
 // two slots, but must be stowed or dropped only once.
 internal static class ResponseHands
 {
-    internal static readonly Identifier WeldingEquipment = "weldingequipment".ToIdentifier();
     private const InvSlotType Left = InvSlotType.LeftHand, Right = InvSlotType.RightHand;
     private const InvSlotType Both = Left | Right;
 

@@ -21,7 +21,7 @@ internal static class CrewDrills
         };
     }
 
-    internal static int Batch(string filter, string game)
+    internal static async Task<int> Batch(string filter, string game)
     {
         string[] selected = filter.ToLowerInvariant() switch
         {
@@ -37,67 +37,132 @@ internal static class CrewDrills
         int repeats = Setting("ENHANCED_REACTOR_SCENARIO_REPEAT", 1);
         int firstSeed = Setting("ENHANCED_REACTOR_DRILL_SEED", 1001);
         if (repeats < 1 || (long)firstSeed + repeats - 1 > int.MaxValue) { throw new ArgumentException("Invalid repeat count or seed range."); }
+        int count = checked(repeats * selected.Length);
+        int defaultWorkers = Math.Clamp(Environment.ProcessorCount / 2, 1, 6);
+        int workers = Math.Min(count, Setting("ENHANCED_REACTOR_DRILL_WORKERS", defaultWorkers));
+        if (workers < 1) { throw new ArgumentException("ENHANCED_REACTOR_DRILL_WORKERS must be a positive integer."); }
 
         var batch = Guid.NewGuid().ToString("N");
         var directory = Directory.CreateDirectory(Path.Combine("CrewDrills", batch)).FullName;
         Console.WriteLine($"Crew drills: {directory}");
-        var results = new List<DrillRun>();
-        for (int trial = 0; trial < repeats; trial++)
+        Console.WriteLine($"Running {count} trials with up to {workers} concurrent servers.");
+        var clock = Stopwatch.StartNew();
+        var results = new DrillRun[count];
+        var console = new object();
+        int completed = 0;
+        using var stop = new CancellationTokenSource();
+        void Cancel(object? sender, ConsoleCancelEventArgs args)
         {
-            foreach (string scenario in selected)
-            {
-                int seed = firstSeed + trial;
-                var start = new ProcessStartInfo(Environment.ProcessPath!)
-                {
-                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
-                };
-                start.ArgumentList.Add(typeof(CrewDrills).Assembly.Location);
-                start.ArgumentList.Add(game);
-                start.ArgumentList.Add(scenario);
-                start.ArgumentList.Add(seed.ToString(CultureInfo.InvariantCulture));
-                start.ArgumentList.Add(batch);
-                if (!start.Environment.TryGetValue("ERAI_DIAGNOSTICS", out string? level) || string.IsNullOrWhiteSpace(level))
-                {
-                    start.Environment["ERAI_DIAGNOSTICS"] = "Basic";
-                }
-                Console.WriteLine($"Starting {scenario} seed={seed}");
-                using var child = Process.Start(start) ?? throw new InvalidOperationException("Could not start drill server.");
-                // Drain both pipes during simulation, including native server startup errors.
-                var output = child.StandardOutput.ReadToEndAsync();
-                var errors = child.StandardError.ReadToEndAsync();
-                var run = new DrillRun { Scenario = scenario, Seed = seed, Directory = directory };
-                if (!child.WaitForExit(600_000))
-                {
-                    child.Kill(entireProcessTree: true);
-                    child.WaitForExit();
-                    run.Failures.Add("Server exceeded the 10 minute wall-clock limit.");
-                }
-                else if (child.ExitCode != 0 || !File.Exists(run.FileName))
-                {
-                    run.Failures.Add($"Server or report verification failed (exit {child.ExitCode}).");
-                }
-                else
-                {
-                    run = JsonSerializer.Deserialize<DrillRun>(File.ReadAllText(run.FileName), Json)!;
-                }
-                Console.Write(output.GetAwaiter().GetResult());
-                if (child.ExitCode != 0) { Console.Error.Write(errors.GetAwaiter().GetResult()); }
-                results.Add(run);
-                Console.WriteLine($"{run.Status} {scenario} seed={seed} {string.Join("; ", run.Failures.Concat(run.Unresolved))}");
-                Console.WriteLine("  " + string.Join(", ", run.Events.Select(e => $"{e.Action}={e.At:F2}s")));
-                Console.WriteLine($"  Crew available: {run.Available}/6; hits by crew/hostiles: {run.CrewHits}/{run.HostileHits}; " +
-                    $"informed combat: {run.CombatWithKnownRodSeconds:F2}s; cleanup starts: {run.CleanupAttempts}");
-            }
+            args.Cancel = true;
+            stop.Cancel();
         }
+        Console.CancelKeyPress += Cancel;
+        try
+        {
+            var options = new ParallelOptions { MaxDegreeOfParallelism = workers, CancellationToken = stop.Token };
+            await Parallel.ForEachAsync(Enumerable.Range(0, count), options, async (index, token) =>
+            {
+                // Keep seed/scenario order in the viewer even when a later trial finishes first.
+                string scenario = selected[index % selected.Length];
+                int seed = firstSeed + index / selected.Length;
+                var run = new DrillRun { Scenario = scenario, Seed = seed, Directory = directory };
+                var timer = Stopwatch.StartNew();
+                lock (console) { Console.WriteLine($"Starting {scenario} seed={seed}"); }
+                string output = "", errors = "";
+                try
+                {
+                    using var workspace = workers > 1 ? new DrillWorkspace(directory, index) : null;
+                    if (workspace != null) { await workspace.Prepare(batch); }
+                    (run, output, errors) = await RunTrial(game, batch, workspace, run, token);
+                }
+                catch (Exception error) when (error is not OperationCanceledException)
+                {
+                    run.Failures.Add($"Trial error: {error.Message}");
+                    errors += error.ToString();
+                }
+                results[index] = run;
+                lock (console)
+                {
+                    Console.Write(output);
+                    if (errors.Length > 0) { Console.Error.WriteLine(errors); }
+                    Console.WriteLine($"{run.Status} {scenario} seed={seed} {string.Join("; ", run.Failures.Concat(run.Unresolved))}");
+                    Console.WriteLine("  " + string.Join(", ", run.Events.Select(e => $"{e.Action}={e.At:F2}s")));
+                    Console.WriteLine($"  Crew available: {run.Available}/6; hits by crew/hostiles: {run.CrewHits}/{run.HostileHits}; " +
+                        $"informed combat: {run.CombatWithKnownRodSeconds:F2}s; cleanup starts: {run.CleanupAttempts}");
+                    Console.WriteLine($"  Finished {++completed}/{count} in {timer.Elapsed.TotalSeconds:F1}s; batch {clock.Elapsed.TotalSeconds:F1}s");
+                }
+            });
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            Console.Error.WriteLine($"Cancelled after {completed}/{count} trials. Completed results: {directory}");
+            return 130;
+        }
+        finally { Console.CancelKeyPress -= Cancel; }
+
         var data = JsonSerializer.Serialize(results, Json);
         File.WriteAllText(Path.Combine(directory, "results.json"), data);
         using var template = new StreamReader(typeof(CrewDrills).Assembly.GetManifestResourceStream("CrewDrills.html")!);
         var index = Path.Combine(directory, "index.html");
         File.WriteAllText(index, template.ReadToEnd().Replace("/*DRILL_DATA*/", data));
         Console.WriteLine($"Drill timeline: {index}");
-        Console.WriteLine($"Crew drills: {results.Count} total, {results.Count(r => r.Failures.Count > 0)} failed, " +
+        Console.WriteLine($"Crew drills: {count} total, {results.Count(r => r.Failures.Count > 0)} failed, " +
             $"{results.Count(r => r.Unresolved.Count > 0)} with outstanding outcomes. Results: {directory}");
         return results.Any(r => r.Failures.Count > 0) ? 1 : 0;
+    }
+
+    private static async Task<(DrillRun Run, string Output, string Errors)> RunTrial(
+        string game, string batch, DrillWorkspace? workspace, DrillRun trial, CancellationToken token)
+    {
+        var start = new ProcessStartInfo(Environment.ProcessPath!)
+        {
+            WorkingDirectory = workspace?.Root ?? Environment.CurrentDirectory,
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        start.ArgumentList.Add(typeof(CrewDrills).Assembly.Location);
+        start.ArgumentList.Add(game);
+        start.ArgumentList.Add(trial.Scenario);
+        start.ArgumentList.Add(trial.Seed.ToString(CultureInfo.InvariantCulture));
+        start.ArgumentList.Add(batch);
+        if (!start.Environment.TryGetValue("ERAI_DIAGNOSTICS", out string? level) || string.IsNullOrWhiteSpace(level))
+        {
+            start.Environment["ERAI_DIAGNOSTICS"] = "Basic";
+        }
+        token.ThrowIfCancellationRequested();
+        using var child = Process.Start(start) ?? throw new InvalidOperationException("Could not start drill server.");
+        // Drain both pipes concurrently, including native server startup errors.
+        var output = child.StandardOutput.ReadToEndAsync();
+        var errors = child.StandardError.ReadToEndAsync();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromMinutes(10));
+        try { await child.WaitForExitAsync(timeout.Token); }
+        catch (OperationCanceledException)
+        {
+            try { child.Kill(entireProcessTree: true); }
+            catch (InvalidOperationException) when (child.HasExited) { } // Exited just as the timer fired.
+            await child.WaitForExitAsync();
+            token.ThrowIfCancellationRequested();
+            trial.Failures.Add("Server exceeded the 10 minute wall-clock limit.");
+        }
+        string stdout = await output, stderr = await errors;
+        string file = Path.Combine(start.WorkingDirectory, "CrewDrills", batch, Path.GetFileName(trial.FileName));
+        if (trial.Failures.Count > 0) { return (trial, stdout, stderr); }
+        if (child.ExitCode != 0 || !File.Exists(file))
+        {
+            trial.Failures.Add($"Server or report verification failed (exit {child.ExitCode}).");
+            return (trial, stdout, stderr);
+        }
+        var result = JsonSerializer.Deserialize<DrillRun>(File.ReadAllText(file), Json);
+        if (result == null || result.Scenario != trial.Scenario || result.Seed != trial.Seed)
+        {
+            throw new InvalidDataException("Mismatched drill result.");
+        }
+        if (workspace != null)
+        {
+            if (result.Log != null) { stdout = workspace.CollectLog(result.Log, stdout); }
+            File.Move(file, trial.FileName);
+        }
+        return (result, stdout, "");
     }
 
     private static int Setting(string key, int fallback) =>

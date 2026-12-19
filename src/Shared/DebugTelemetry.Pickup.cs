@@ -7,24 +7,61 @@ namespace EnhancedReactorAI;
 
 internal sealed partial class DebugTelemetry
 {
-    internal void LeakStep(Character npc, Gap leak, AIObjective root, float priority)
+    // Observe vanilla's own gear objective, including a switch from mask to suit.
+    // Never request gear or recalculate a path for the report.
+    internal static void ObserveDivingGear(AIObjectiveGoTo trip, AIObjectiveFindDivingGear gear)
     {
-        var ai = (HumanAIController)npc.AIController;
-        var tool = npc.Inventory.FindItemByTag(ResponseHands.WeldingEquipment, recursive: true);
-        var fuel = tool?.OwnInventory?.AllItems.FirstOrDefault(i => i.HasTag(Tags.WeldingFuel));
-        var hull = leak.FlowTargetHull;
-        Record("leak.step", npc, leak, new
+        if (Current is not { } log) { return; }
+        try
         {
-            priority, severity = AIObjectiveFixLeaks.GetLeakSeverity(leak), leak.Open, outer = !leak.IsRoomToRoom, wall = leak.ConnectedWall?.ID,
-            room = hull?.ID, hull?.WaterPercentage, hull?.OxygenPercentage, hull?.LethalPressure,
-            workerRoom = npc.CurrentHull?.ID, active = root.GetActiveObjective().GetType().Name,
-            distance = Vector2.Distance(npc.AnimController.AimSourceWorldPos, leak.WorldPosition),
-            pathFailed = ai.PathSteering.CurrentPath?.Unreachable,
-            unsafeRoom = hull != null && ai.UnsafeHulls.Contains(hull),
-            unreachable = hull != null && ai.UnreachableHulls.Contains(hull),
-            tool = tool?.ID, equipped = tool != null && npc.HasEquippedItem(tool),
-            fuel = fuel?.ID, charge = fuel?.Condition, npc.IsClimbing, npc.InWater
-        }, true);
+            var npc = trip.character;
+            if (!log.active.TryGetValue(npc, out var attempt)) { return; }
+            var room = trip.GetTargetHull();
+            Trace("started");
+            gear.Completed += () => Trace("completed");
+            gear.Abandoned += () => Trace("abandoned");
+
+            void Trace(string action)
+            {
+                if (Current != log || !log.active.TryGetValue(npc, out var current) || current.Attempt != attempt.Attempt) { return; }
+                try
+                {
+                    log.Record("travel.gear", npc, trip.Target as Entity, new
+                    {
+                        action, gear = gear.DebugTag, room = room?.ID, room?.OxygenPercentage, room?.LethalPressure
+                    }, taskId: attempt.Task);
+                }
+                catch (Exception error) { Diagnostics.Fault(error); }
+            }
+        }
+        catch (Exception error) { Diagnostics.Fault(error); }
+    }
+
+    internal static void TravelAbandoned(AIObjectiveGoTo trip)
+    {
+        if (!Diagnostics.Enabled || Current is not { } log) { return; }
+        try
+        {
+            var npc = trip.character;
+            if (npc.Removed || npc.AIController is not HumanAIController ai ||
+                !log.active.TryGetValue(npc, out var attempt)) { return; }
+            var job = log.tasks.DebugJobs.FirstOrDefault(j => j.Npc == npc);
+            if (job == null) { return; }
+            var room = trip.GetTargetHull();
+            var path = ai.PathSteering.CurrentPath;
+            log.Record("travel.abandoned", npc, job.Target, new
+            {
+                kind = job.Kind.ToString(), job.Step, destination = (trip.Target as Entity)?.ID,
+                from = npc.CurrentHull?.ID, to = room?.ID, hasPath = path != null, path?.Unreachable,
+                unsafeTarget = room != null && ai.UnsafeHulls.Contains(room),
+                unreachableTarget = room != null && ai.UnreachableHulls.Contains(room),
+                child = trip.CurrentSubObjective?.Identifier.Value,
+                route = Diagnostics.Detailed ? path?.Nodes.Select(p => p.CurrentHull).OfType<Hull>()
+                    .Distinct().Select(h => new { h.ID, unsafeRoom = ai.UnsafeHulls.Contains(h),
+                        unreachable = ai.UnreachableHulls.Contains(h) }).ToArray() : null
+            }, taskId: attempt.Task);
+        }
+        catch (Exception error) { Diagnostics.Fault(error); }
     }
 
     private static object Location(Character npc, Item item)

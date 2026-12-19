@@ -197,16 +197,14 @@ internal sealed partial class ThreatAvoidanceMovement
         catch (Exception error) { Diagnostics.Fault(error); }
     }
 
-    private sealed class LandingTravel : AIObjectiveGoTo
+    private sealed class LandingTravel : ResponseTravel
     {
         internal readonly WayPoint Point;
 
         internal LandingTravel(Character npc, WayPoint point, Func<WayPoint, bool> allowed)
-            : base(point, npc, ((HumanAIController)npc.AIController).ObjectiveManager, getDivingGearIfNeeded: false)
+            : base(point, npc, ((HumanAIController)npc.AIController).ObjectiveManager)
         {
             Point = point;
-            AllowGoingOutside = false;
-            SpeakIfFails = false;
             CloseEnough = 20;
             ExtraNodeFilter = node => allowed(node.Waypoint);
             endNodeFilter = node => node.Waypoint == point;

@@ -84,7 +84,6 @@ internal sealed partial class OutpostScenarios
             var attempts = new Dictionary<int, int>();
             var workers = new Dictionary<int, int>();
             var taskTargets = new Dictionary<int, (string Kind, int Target)>();
-            var fireAttempts = new Dictionary<int, HashSet<int>>();
             var occupiedBy = new HashSet<string>();
             var handoffs = new Dictionary<int, int>();
             bool combatHandoff = false;
@@ -97,7 +96,10 @@ internal sealed partial class OutpostScenarios
             bool linkedTreatment = false;
             var handOutcomes = new HashSet<string>();
             var airJobs = new HashSet<string>();
-            bool welding = false;
+            var suitRejections = new HashSet<string>();
+            var nativeGear = new HashSet<(string? Gear, string? Action)>();
+            bool blockedPath = false, failedGear = false;
+            bool closed = false, reopened = false;
             bool loadedReactor = false, rejectedReactor = false;
             bool observedSymptoms = false, delayedPatient = false;
             var landings = new HashSet<string>();
@@ -107,32 +109,65 @@ internal sealed partial class OutpostScenarios
                 var e = doc.RootElement;
                 string code = e.GetProperty("code").GetString()!;
                 codes.Add(code);
+                if (code == "travel.gear")
+                {
+                    var data = e.GetProperty("data");
+                    nativeGear.Add((data.GetProperty("gear").GetString(), data.GetProperty("action").GetString()));
+                }
+                if (code == "travel.abandoned")
+                {
+                    var data = e.GetProperty("data");
+                    failedGear |= data.GetProperty("child").GetString() == "find diving gear";
+                    if (data.GetProperty("step").GetString() == "Stage crate" &&
+                        data.GetProperty("unreachable").ValueKind == JsonValueKind.True &&
+                        !data.GetProperty("unsafeTarget").GetBoolean() && !data.GetProperty("unreachableTarget").GetBoolean())
+                    {
+                        var route = data.GetProperty("route");
+                        blockedPath |= level.Equals("Basic", StringComparison.OrdinalIgnoreCase)
+                            ? route.ValueKind == JsonValueKind.Null
+                            : route.EnumerateArray().Any(hull => hull.GetProperty("unsafeRoom").GetBoolean());
+                    }
+                }
                 if (code == "pickup.hands")
                 {
                     var data = e.GetProperty("data");
                     handOutcomes.Add(data.GetProperty("outcome").GetString()!);
                     Check(data.TryGetProperty("left", out _) && data.TryGetProperty("right", out _), "Missing hand state.");
                 }
-                if (code == "fire.retry")
+                Check(code is not ("fire.retry" or "fire.knowledge" or "leak.step" or "emergency.air"), "Retired event.");
+                if (code == "fire.priority")
                 {
                     var data = e.GetProperty("data");
-                    Check(data.GetProperty("retrySeconds").GetDouble() == 12 &&
-                        data.TryGetProperty("unreachable", out _), "Missing firefighter retry evidence.");
+                    Check(!level.Equals("Basic", StringComparison.OrdinalIgnoreCase) &&
+                        data.GetProperty("native").GetSingle() is > 0 and < 85 && data.GetProperty("priority").GetSingle() == 85,
+                        "Invalid native fire priority override.");
+                }
+                if (code == "merchant.trade")
+                {
+                    var data = e.GetProperty("data");
+                    bool blocked = data.GetProperty("blocked").GetBoolean();
+                    Check(blocked == (data.GetProperty("danger").GetBoolean() || data.GetProperty("unsafePost").GetBoolean()),
+                        "Merchant decision lacks a radiation reason.");
+                    closed |= blocked;
+                    reopened |= closed && !blocked;
+                }
+                if (code == "protection.candidate")
+                {
+                    var data = e.GetProperty("data");
+                    string? rejection = data.GetProperty("rejection").GetString();
+                    Check(!level.Equals("Basic", StringComparison.OrdinalIgnoreCase) &&
+                        e.GetProperty("confidence").GetString() == "Calculated" &&
+                        data.GetProperty("suitable").GetBoolean() == (rejection == null), "Invalid suit decision.");
+                    bool evaluated = rejection is null or "insufficient radiation protection";
+                    Check(data.GetProperty("predicted").ValueKind == (evaluated ? JsonValueKind.Number : JsonValueKind.Null),
+                        "A skipped suit check must not report a risk estimate.");
+                    if (rejection != null && data.GetProperty("air").GetBoolean()) { suitRejections.Add(rejection); }
                 }
                 if (code == "protection.request" && e.GetProperty("data").GetProperty("air").GetBoolean())
                 {
                     var data = e.GetProperty("data");
                     Check(!data.GetProperty("optional").GetBoolean(), "Breathing protection was optional.");
                     airJobs.Add(data.GetProperty("kind").GetString()!);
-                }
-                if (code == "leak.step")
-                {
-                    var data = e.GetProperty("data");
-                    Check(!level.Equals("Basic", StringComparison.OrdinalIgnoreCase) &&
-                        data.TryGetProperty("open", out _) && data.TryGetProperty("pathFailed", out _) &&
-                        data.TryGetProperty("unsafeRoom", out _), "Invalid native repair diagnostics.");
-                    welding |= data.GetProperty("equipped").GetBoolean() &&
-                        data.GetProperty("charge") is { ValueKind: JsonValueKind.Number } charge && charge.GetDouble() > 0;
                 }
                 if (code == "task.created")
                 {
@@ -175,7 +210,7 @@ internal sealed partial class OutpostScenarios
                             Check(e.GetProperty("npcId").GetInt32() == replacement, "Handoff went to a different worker.");
                         }
                         Check(decision.GetProperty("assignment").GetInt64() > 0 &&
-                            decision.GetProperty("priority").GetDouble() is 45 or 80 or 85 &&
+                            decision.GetProperty("priority").GetDouble() is 45 or 80 &&
                             !decision.TryGetProperty("exposure", out _), "Invalid priority or stale forecast.");
                     }
                 }
@@ -344,11 +379,8 @@ internal sealed partial class OutpostScenarios
                             Check(workers.GetValueOrDefault(task) == prior.GetInt32(), "Task handoff lost the previous worker.");
                         }
                         workers[task] = e.GetProperty("npcId").GetInt32();
-                        if (e.GetProperty("data").GetProperty("kind").GetString() == "Firefighting")
-                        {
-                            if (!fireAttempts.TryGetValue(task, out var responders)) { fireAttempts[task] = responders = new(); }
-                            responders.Add(workers[task]);
-                        }
+                        Check(e.GetProperty("data").GetProperty("kind").GetString() != "Firefighting",
+                            "A separate firefighter job was dispatched.");
                     }
                     Check(attempts.GetValueOrDefault(attempt) == task, "Attempt switched tasks.");
                 }
@@ -360,6 +392,14 @@ internal sealed partial class OutpostScenarios
             if (!level.Equals("Basic", StringComparison.OrdinalIgnoreCase))
             {
                 string? filter = Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER");
+                if (filter == "protection:")
+                {
+                    Check(suitRejections.IsSupersetOf(new[] { "pickup requires diving gear", "insufficient oxygen",
+                        "insufficient pressure protection", "air trip cooldown" }) && codes.Contains("target.unblocked") &&
+                        airJobs.SetEquals(new[] { "RodCleanup" }) &&
+                        nativeGear.Contains(($"find diving gear ({Tags.LightDivingGear})", "started")),
+                        "Missing combined protection, native air search or recovery evidence.");
+                }
                 if (filter == "radiation regression:")
                 {
                     Check(armoryAllowed && armoryRejected && moved && codes.Contains("cleanup.relocation") &&
@@ -378,6 +418,17 @@ internal sealed partial class OutpostScenarios
                 if (filter == "decontamination") { Check(codes.Contains("target.evaluation"), "Missing personal risk evidence."); }
             }
             Check(handoffs.Count == 0, "A handoff was not followed by a replacement assignment on the same task.");
+            if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") == "travel:")
+            {
+                foreach (var gear in new[] { Tags.LightDivingGear, Tags.HeavyDivingGear })
+                {
+                    foreach (var action in new[] { "started", "completed", "abandoned" })
+                    {
+                        Check(nativeGear.Contains(($"find diving gear ({gear})", action)), $"No {action} event for {gear}.");
+                    }
+                }
+                Check(blockedPath && failedGear, "Missing path or gear evidence for a failed delivery.");
+            }
             if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") == "occupancy:")
             {
                 Check(combatHandoff, "The report did not explain the combat handoff.");
@@ -387,10 +438,14 @@ internal sealed partial class OutpostScenarios
             if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") == "incident:")
             {
                 Check(handOutcomes.IsSupersetOf(new[] { "stowed", "dropped", "no usable hand" }) &&
-                    airJobs.IsSupersetOf(new[] { "Firefighting", "RodCleanup" }) &&
-                    codes.Contains("emergency.air") && codes.Contains("fire.retry"), "Missing incident outcomes.");
-                Check(level.Equals("Basic", StringComparison.OrdinalIgnoreCase) || welding,
-                    "The report does not show an equipped, fueled welder.");
+                    airJobs.Count == 0 && nativeGear.Contains(($"find diving gear ({Tags.LightDivingGear})", "completed")),
+                    "Missing incident outcomes or an addon air trip replaced vanilla gear.");
+            }
+            if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") == "scope:")
+            {
+                Check(closed && reopened && codes.Contains("equipment.return"), "Missing shop or equipment transitions.");
+                Check(level.Equals("Basic", StringComparison.OrdinalIgnoreCase) || codes.Contains("fire.priority"),
+                    "Missing priority for a native fire.");
             }
             if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") == "ladder refuge")
             {
@@ -425,15 +480,13 @@ internal sealed partial class OutpostScenarios
             }
             if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") == "task planning")
             {
-                Check(fireAttempts.Count == 3 && fireAttempts.Values.Any(group => group.Count == 2),
-                    "Independent fires shared a task ID or teammates received separate task IDs.");
                 Check(codes.Contains("assignment.change") && codes.Contains("objective.personal"), "Assignment events missing.");
                 Check(codes.Contains("objective.selection"), "Missing objective selection.");
                 if (!level.Equals("Basic", StringComparison.OrdinalIgnoreCase))
                 {
                     Check(codes.Contains("objective.priority"), "Missing priority evidence.");
                     Check(codes.Contains("assignment.candidate") && codes.Contains("target.evaluation") &&
-                        codes.Contains("fire.knowledge"), "Missing detailed planning evidence.");
+                        codes.Contains("fire.priority"), "Missing detailed planning evidence.");
                 }
             }
             Check(readable.EndOfStream && id > 0 && zip.GetEntry("summary.txt") != null, "Incomplete report.");

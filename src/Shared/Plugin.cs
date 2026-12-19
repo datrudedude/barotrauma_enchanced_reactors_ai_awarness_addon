@@ -13,7 +13,6 @@ public sealed class Plugin : IBarotraumaPlugin
     private readonly ThreatAvoidance avoidance;
     private readonly ResponseTasks tasks;
     private readonly ProtectionGear protection;
-    private readonly FirefighterPreference firefighting;
     private readonly CleanupAssignments cleanup;
     private readonly NpcGeigerCounters npcCounters;
     private readonly Decontamination decontamination;
@@ -34,8 +33,7 @@ public sealed class Plugin : IBarotraumaPlugin
         protection = new ProtectionGear(tasks, radiationResponse.InspectInventory, NeedsProtection, HasNearbyRadiation);
         var planner = new RadiationRoutePlanner(radiationResponse);
         avoidance.Planner = planner;
-        tasks.Radiation = new RadiationPolicy(planner, tasks, protection, events);
-        firefighting = new FirefighterPreference(tasks, planner);
+        tasks.Radiation = new RadiationPolicy(planner, tasks, protection, events, radiationResponse.Merchants);
         cleanup = new CleanupAssignments(protection, events, tasks, radiationResponse.InspectInventory, planner);
         decontamination = new Decontamination(radiationResponse, protection, cleanup, tasks, planner);
         tasks.PatientChanged = decontamination.RequestReview;
@@ -44,8 +42,8 @@ public sealed class Plugin : IBarotraumaPlugin
         npcCounters = new NpcGeigerCounters(radiationResponse, cleanup, tasks);
         tasks.UsesCounter = npcCounters.UsesCounter;
         avoidance.NeedsTreatment = radiationResponse.NeedsSelfTreatment;
-        response = new OutpostResponse(events, threats, avoidance, firefighting, cleanup, radiationResponse, tasks);
-        submarineResponse = new SubmarineRodResponse(threats, firefighting, cleanup, radiationResponse);
+        response = new OutpostResponse(events, threats, cleanup, radiationResponse, tasks);
+        submarineResponse = new SubmarineRodResponse(threats, cleanup, radiationResponse);
     }
 
     public void Init()
@@ -154,7 +152,6 @@ public sealed class Plugin : IBarotraumaPlugin
             decontamination.Update();
             npcCounters.Update();
             tasks.Schedule();
-            response.FinishAssignments();
             tasks.ReleaseUnusedEquipment();
         }
         else
@@ -165,7 +162,7 @@ public sealed class Plugin : IBarotraumaPlugin
         protection.Update();
     }
 
-    private bool NeedsProtection(Character npc) => cleanup.IsResponding(npc) || firefighting.HasFireWork(npc) ||
+    private bool NeedsProtection(Character npc) => cleanup.IsResponding(npc) ||
         ThreatAvoidance.HasEmergencyWork(npc) || avoidance.IsResponding(npc) || decontamination.IsResponding(npc);
 
     private bool HasNearbyRadiation(Character npc, Hull room) => avoidance.NeedsRetreat(npc);
@@ -185,7 +182,6 @@ public sealed class Plugin : IBarotraumaPlugin
         npcCounters.Reset();
         radiationResponse.Reset();
         avoidance.Reset();
-        firefighting.Reset();
         threats.Reset();
         cleanup.ResetFailures();
         tasks.Reset();

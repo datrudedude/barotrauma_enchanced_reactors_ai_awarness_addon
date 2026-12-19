@@ -19,7 +19,6 @@ internal sealed partial class DebugOverlay
         ResponseTaskKind.RodCleanup => "Collect rod",
         ResponseTaskKind.CounterPickup => "Get counter",
         ResponseTaskKind.Treatment => "Decontaminate",
-        ResponseTaskKind.Firefighting => "Fight fire",
         _ => kind.ToString()
     };
 

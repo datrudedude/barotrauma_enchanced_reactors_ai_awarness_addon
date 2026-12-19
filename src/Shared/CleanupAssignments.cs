@@ -29,7 +29,7 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
         active.Values.Where(objective => objective.Submarine.Info.IsOutpost == outposts);
 
     internal void Assign(Item rod, Submarine submarine, IEnumerable<Character> candidates,
-        double now, bool allowOcean = false, Action<Character>? prepare = null)
+        double now, bool allowOcean = false)
     {
         if (IsAssigned(rod)) { return; }
         foreach (var key in failed.Keys.Where(key => key.Rod.Removed || key.Responder.Removed || failed[key] <= now).ToArray())
@@ -80,6 +80,10 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
             if (responder.CurrentHull?.Submarine != submarine || ExposedRod.GetRoom(rod) is not { } room ||
                 !planner.Knows(responder, rod, room)) { return tasks.RejectPlan("location changed"); }
             if (room.FireSources.Count > 0) { return tasks.RejectPlan("fire in source room"); }
+            if (room != responder.CurrentHull && !OutpostEquipment.CanApproach(responder, rod))
+            {
+                return tasks.RejectPlan("rod room unsafe or unreachable");
+            }
             if (!temporary && FindDestination(responder, rod, submarine, allowOcean) == null)
             {
                 return tasks.RejectPlan("no usable destination");
@@ -90,7 +94,8 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
             }
             return new TaskPlan(() =>
             {
-                if (jobs.ContainsKey(rod) || room.FireSources.Count > 0) { return false; }
+                if (jobs.ContainsKey(rod) || room.FireSources.Count > 0 ||
+                    room != responder.CurrentHull && !OutpostEquipment.CanApproach(responder, rod)) { return false; }
                 var option = FindDestination(responder, rod, submarine, allowOcean) ??
                     (temporary ? TemporaryDestination(responder) : null);
                 if (option is not { } choice) { return false; }
@@ -100,7 +105,6 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
                 };
                 if (!tasks.Reserve(responder, job, choice.Resources)) { return false; }
                 jobs.Add(rod, job);
-                prepare?.Invoke(responder);
                 Start(job, submarine);
                 return active.ContainsKey(responder);
             }) { Temporary = temporary };
@@ -263,6 +267,15 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
 
     internal bool Continue(EngineerCleanup job, double now, Action<ISpatialEntity> move, Action stop)
     {
+        // A trip to storage may take long enough for the pickup room to
+        // become unsafe. Check cached knowledge before committing the hands.
+        if (job.Destination?.Prefab.Identifier == OutpostEquipment.Crate && !job.IsCarrying &&
+            !job.IsConfirming && ExposedRod.GetRoom(job.Rod) != job.Responder.CurrentHull &&
+            !OutpostEquipment.CanApproach(job.Responder, job.Rod))
+        {
+            active[job.Responder].DebugReason = "rod room unsafe or unreachable";
+            return false;
+        }
         return ResponseEligibility.CanWork(job.Responder) &&
         ReviewDestination(job, now) && job.Continue(now, move, stop, () =>
         {
@@ -286,7 +299,8 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
             relocated[job.Rod] = ThreatPlace.At(room, job.Rod.WorldPosition);
         }
         tasks.Reason(job.Responder, job.Relocated ? "temporarily relocated" : job.Completed ? "completed" : job.IsConfirming ? "confirming transfer" :
-            job.ApproachFailed ? "worker approach failed" : job.FailedDestination != null ? "destination failed" : job.Failed ? "delivery failed" : objective.DebugReason);
+            job.CrateTripFailed ? "crate trip to rod failed" : job.ApproachFailed ? "worker approach failed" :
+            job.FailedDestination != null ? "destination failed" : job.Failed ? "delivery failed" : objective.DebugReason);
         tasks.End(job.Responder, job);
         if (job.IsConfirming && !job.Completed && !job.Failed && job.FailedDestination == null)
         {
@@ -315,7 +329,7 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
         if (job.Failed && !job.Rod.Removed) { failed[(job.Rod, job.Responder)] = Timing.TotalTimeUnpaused + 12; }
         if (job.FailedDestination is { } destination && !job.Rod.Removed)
         {
-            if (job.ApproachFailed) { failedApproaches[(job.Rod, job.Responder, destination)] = Timing.TotalTimeUnpaused + 12; }
+            if (job.ApproachFailed || job.CrateTripFailed) { failedApproaches[(job.Rod, job.Responder, destination)] = Timing.TotalTimeUnpaused + 12; }
             else { failedDestinations[(job.Rod, destination)] = Timing.TotalTimeUnpaused + 12; }
         }
         if (!detached) { job.Release(); }

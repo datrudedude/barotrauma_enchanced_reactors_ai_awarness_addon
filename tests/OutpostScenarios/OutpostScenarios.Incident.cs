@@ -139,79 +139,6 @@ internal sealed partial class OutpostScenarios
             "The emergency pickup did not stow both old tools and equip the extinguisher.");
     }
 
-    private void FireRetry()
-    {
-        var hull = GetSubmarineRoom();
-        var npc = SpawnCharacter("engineer", -80, compartment: hull);
-        npc.GodMode = true;
-        var rod = SpawnItem(SpentRodId, 70, hull);
-        var fire = new FireSource(RoomCenter(hull), hull) { DamagesCharacters = false, DamagesItems = false };
-        ReportFireAndRod(npc, hull, rod);
-        RunPluginUpdate();
-        var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
-        var job = manager.Objectives.SelectMany(g => g.SubObjectives).Single(g =>
-            g.Identifier == "enhancedreactorai.preferredfirefighter".ToIdentifier());
-        job.Abandon = true;
-        for (int i = 0; i < 15; i++)
-        {
-            ReportFire(npc, hull);
-            RunPluginUpdate();
-            Check(!HasPreferredFirefighterObjective(npc), "A retained offer immediately recycled a failed firefighter.");
-        }
-        HoldExtinguisher(npc);
-        ReportFire(npc, hull);
-        RunPluginUpdate();
-        Check(!fire.Removed && HasPreferredFirefighterObjective(npc), "New equipment did not reopen the fire assignment.");
-    }
-
-    private void FireAir(bool erSuit)
-    {
-        var deck = LongDeck();
-        var start = deck[0].CurrentHull;
-        var target = Item.ItemList.First(i => i.Submarine == Submarine.MainSub && i.GetComponent<Reactor>() != null).CurrentHull;
-        var worker = SpawnCharacter("engineer", deck[0].WorldPosition.X - start.WorldPosition.X, compartment: start);
-        var ai = (HumanAIController)worker.AIController;
-        worker.GodMode = true;
-        var card = SpawnItem("idcard".ToIdentifier(), 0, start);
-        Check(worker.Inventory.TryPutItem(card, worker, card.AllowedSlots), "Missing crew ID card.");
-        var rod = SpawnItem(SpentRodId, 0, target);
-        var gear = SpawnItem(erSuit ? SuitId : "divingmask".ToIdentifier(),
-            deck[^1].WorldPosition.X - start.WorldPosition.X, start);
-        if (!gear.OwnInventory.AllItems.Any())
-        {
-            Check(gear.OwnInventory.TryPutItem(SpawnItem("oxygentank".ToIdentifier(), 0, start), null), "No air tank.");
-        }
-        Check(!worker.CanInteractWith(gear), "Breathing equipment must start beyond immediate reach.");
-        var extinguisher = HoldExtinguisher(worker);
-        float oxygen = target.Oxygen;
-        var fire = new FireSource(RoomCenter(target), target)
-            { Size = new Vector2(95, 35), DamagesCharacters = false, DamagesItems = false };
-        void SustainFire()
-        {
-            target.Oxygen = target.Volume * 0.24f;
-            if (fire.Size.X < 80) { fire.Size = new Vector2(95, 35); }
-        }
-        try
-        {
-            SustainFire();
-            ai.UnsafeHulls.Add(target);
-            ai.ObjectiveManager.WaitTimer = 0;
-            ReportFireAndRod(worker, target, rod);
-            RunPluginUpdate();
-            Check(HasPreferredFirefighterObjective(worker), "No preferred fire assignment.");
-            Until(() => erSuit ? worker.HasEquippedItem(gear, InvSlotType.OuterClothes) :
-                HumanAIController.HasDivingGear(worker), 16, "No breathing gear before entering the unsafe compartment.", SustainFire);
-            Check(worker.CurrentHull != target && !fire.Removed, "Worker entered an airless compartment before equipping gear.");
-            float charge = extinguisher.Condition;
-            Until(() => extinguisher.Condition < charge, 25, "No extinguishing after acquiring breathing gear.", SustainFire);
-        }
-        finally
-        {
-            target.Oxygen = oxygen;
-            if (!fire.Removed) { fire.Remove(); }
-        }
-    }
-
     private void IncidentHandoff()
     {
         var shelf = Item.ItemList.First(i => i.Submarine == Submarine.MainSub &&
@@ -246,23 +173,27 @@ internal sealed partial class OutpostScenarios
         worker.GodMode = true;
         var card = SpawnItem("idcard".ToIdentifier(), 0, start);
         Check(worker.Inventory.TryPutItem(card, worker, card.AllowedSlots), "Missing ID card.");
-        var suit = SpawnItem(SuitId, deck[^1].WorldPosition.X - start.WorldPosition.X, start);
-        if (!suit.OwnInventory.AllItems.Any())
-        {
-            Check(suit.OwnInventory.TryPutItem(SpawnItem("oxygentank".ToIdentifier(), 0, start), null), "No tank.");
-        }
+        var suit = ChargedSuit(start, deck[^1].WorldPosition.X - start.WorldPosition.X);
+        ChargedDivingGear(start, false, deck[0].WorldPosition.X - start.WorldPosition.X);
         var crate = SpawnItem(CrateId, 0, start);
         var rod = SpawnItem(SpentRodId, 0, target);
         float oxygen = target.Oxygen;
         try
         {
-            void LowAir() => target.Oxygen = target.Volume * 0.04f;
+            bool Protected() => HumanAIController.HasDivingGear(worker, AIObjectiveFindDivingGear.GetMinOxygen(worker));
+            void LowAir()
+            {
+                target.Oxygen = target.Volume * 0.04f;
+                Check(worker.CurrentHull != target || Protected(), "Worker entered the oxygen-starved room without air.");
+            }
             LowAir();
-            ai.UnsafeHulls.Add(target);
+            // A cached unsafe room prevents vanilla GoTo from reaching its gear
+            // search at all. CrateRoomBlocked covers that separate refusal.
             ai.ObjectiveManager.WaitTimer = 0;
             ReportRodAt(worker, rod, target, rod.WorldPosition);
             RunPluginUpdate();
-            Until(() => worker.HasEquippedItem(suit, InvSlotType.OuterClothes), 12, "Cleanup skipped breathing protection.", LowAir);
+            Until(Protected, 12, "Cleanup skipped breathing protection.", LowAir);
+            Check(suit.GetRootInventoryOwner() != worker, "The addon fetched a distant Hazmat for air alone.");
             Check(worker.CurrentHull != target, "Worker entered the oxygen-starved room before equipping protection.");
             Until(() => rod.ParentInventory == crate.OwnInventory && crate.HasTag(Shielding), 40,
                 "The worker could not finish cleanup in an oxygen-starved room.", LowAir);
@@ -307,81 +238,4 @@ internal sealed partial class OutpostScenarios
             "No manual pickup and confirmed shielding after firefighting.");
     }
 
-    private void IncidentLeak(bool flood, bool small = false)
-    {
-        var deck = LongDeck();
-        var hull = deck[0].CurrentHull;
-        var upper = Hull.FindHull(deck[^1].WorldPosition + Vector2.UnitY * 256);
-        var above = Deck(upper)[1];
-        var below = deck.MinBy(p => Math.Abs(p.WorldPosition.X - above.WorldPosition.X))!;
-        var wall = Structure.WallList.Where(w => w.Submarine == above.Submarine && w.IsHorizontal &&
-                w.WorldRect.Left < above.WorldPosition.X && w.WorldRect.Right > above.WorldPosition.X &&
-                w.WorldPosition.Y > below.WorldPosition.Y && w.WorldPosition.Y < above.WorldPosition.Y)
-            .MinBy(w => Math.Abs(w.WorldPosition.Y - (above.WorldPosition.Y + below.WorldPosition.Y) * 0.5f))!;
-        int section = wall.FindSectionIndex(above.WorldPosition, world: true, clamp: true);
-        var start = flood ? Hull.HullList.First(h => h.Submarine == Submarine.MainSub && h.RoomName == "roomname.medbay") : hull;
-        var worker = SpawnCharacter("mechanic", flood ? 0 : below.WorldPosition.X - hull.WorldPosition.X, compartment: start);
-        var ai = (HumanAIController)worker.AIController;
-        var manager = ai.ObjectiveManager;
-        var card = SpawnItem("idcard".ToIdentifier(), 0, start);
-        Check(worker.Inventory.TryPutItem(card, worker, card.AllowedSlots), "Missing ID card.");
-        var welder = SpawnItem("weldingtool".ToIdentifier(), 0, start);
-        if (!welder.OwnInventory.AllItems.Any(i => i.HasTag(Tags.WeldingFuel)))
-        {
-            Check(welder.OwnInventory.TryPutItem(SpawnItem("weldingfueltank".ToIdentifier(), 0, start), worker), "No welding fuel.");
-        }
-        var fuel = welder.OwnInventory.AllItems.First(i => i.HasTag(Tags.WeldingFuel));
-        float initial = fuel.Condition;
-        Check(worker.Inventory.TryPutItem(welder, worker, CharacterInventory.AnySlot), "Cannot stow welder.");
-        var source = SpawnItem("irradiator".ToIdentifier(), 0, hull);
-        var extinguisher = HoldExtinguisher(worker);
-        // The game schedules autonomous objectives after a randomized startup delay.
-        Until(() => manager.GetObjective<AIObjectiveFixLeaks>() != null, 2, "No native mechanic repair loop.");
-        var loop = manager.GetObjective<AIObjectiveFixLeaks>()!;
-        float prior = wall.SectionDamage(section), water = hull.WaterVolume, upperWater = upper.WaterVolume;
-        void Damage(float amount) => wall.SetDamage(section, amount, null, createNetworkEvent: false,
-            createExplosionEffect: false, createWallDamageProjectiles: false);
-        try
-        {
-            if (flood)
-            {
-                var mask = SpawnItem("divingmask".ToIdentifier(), 0, start);
-                if (!mask.OwnInventory.AllItems.Any())
-                {
-                    Check(mask.OwnInventory.TryPutItem(SpawnItem("oxygentank".ToIdentifier(), 0, start), null), "No tank.");
-                }
-                hull.WaterVolume = hull.Volume * 0.72f;
-                ai.UnsafeHulls.Add(hull);
-            }
-            upper.WaterVolume = upper.Volume * 0.2f;
-            Damage(wall.MaxHealth * (small ? 0.31f : 0.8f));
-            var gap = wall.Sections[section].gap;
-            Check(gap != null && AIObjectiveFixLeaks.IsValidTarget(gap, worker), "No genuine repairable wall gap.");
-            manager.WaitTimer = 0;
-            loop.AddTarget(gap!);
-            SeedEmitter(worker, source, hull, hull.Submarine, "Low", below.WorldPosition - hull.WorldPosition);
-            RunPluginUpdate();
-            bool equipped = false, protectedEntry = false, raised = false;
-            Until(() => !wall.SectionIsLeaking(section), 30, failure: null, () =>
-            {
-                if (flood && !protectedEntry) { hull.WaterVolume = hull.Volume * 0.72f; }
-                raised |= manager.CurrentObjective == loop && loop.Priority >= 22;
-                equipped |= worker.HasEquippedItem(welder);
-                protectedEntry |= HumanAIController.HasDivingGear(worker);
-            });
-            Check(!wall.SectionIsLeaking(section),
-                $"Mechanic left a gap: open={gap!.Open}, damage={wall.SectionDamage(section)}/{wall.MaxHealth}, " +
-                $"severity={AIObjectiveFixLeaks.GetLeakSeverity(gap)}, targets={loop.Targets.Count}, " +
-                $"bids={loop.Priority}/{loop.CurrentSubObjective?.Priority}, raised={raised}, equipped={equipped}, fuel={fuel.Condition}.");
-            Check(raised && equipped && fuel.Condition < initial && !worker.HeldItems.Contains(extinguisher),
-                $"Unexpected repair: priority raised={raised}, equipped={equipped}, charge={fuel.Condition}/{initial}.");
-            Check(!flood || protectedEntry, "Flooded repair never used breathing protection.");
-        }
-        finally
-        {
-            Damage(prior);
-            hull.WaterVolume = water;
-            upper.WaterVolume = upperWater;
-        }
-    }
 }

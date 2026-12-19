@@ -86,7 +86,7 @@ internal sealed partial class ResponseTasks
                 FinishPersonal(key.Worker, key.Need);
             }
         }
-        var available = assignments.Values.Where(a => !a.Blocked && Count(a.Key) >= a.Provider.RequiredExecutors)
+        var available = assignments.Values.Where(a => !a.Blocked)
             .GroupBy(a => (a.Worker, Kind: a.Key.Kind)).ToDictionary(g => g.Key, g => g.ToArray());
         var requests = new Dictionary<(Character Worker, ResponseTaskKind Kind), PersonalTask>();
         foreach (var (key, task) in personal)
@@ -192,7 +192,6 @@ internal sealed partial class ResponseTasks
         foreach (var a in assignments.Values.Where(a => a.Worker == worker))
         {
             yield return $"{(a.Running ? "Running" : a.Blocked ? "Blocked" : "Assigned")} #{a.Id} {a.Key.Kind} #{a.Key.Target.ID} priority {a.Priority:F1} " +
-                $"crew {Count(a.Key)}/{a.Provider.DesiredExecutors} min {a.Provider.RequiredExecutors} " +
                 $"gear {string.Join(",", a.Plan.Resources.OfType<Entity>().Select(r => r.ID))}";
         }
         foreach (var pair in personal.Where(p => p.Key.Worker == worker))

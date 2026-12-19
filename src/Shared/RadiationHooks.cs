@@ -14,7 +14,7 @@ internal static class RadiationHooks
         if (Active == policy) { Active = null; }
     }
 
-    private static RadiationPolicy? For(Character? npc)
+    private static RadiationPolicy? For(Character? npc, bool requireMemory = true)
     {
         if (Active == null) { return null; }
 #if CLIENT
@@ -22,7 +22,7 @@ internal static class RadiationHooks
 #endif
         return npc is { Removed: false, IsBot: true, IsPlayer: false, IsDead: false,
             AIController: HumanAIController } && GameMain.GameSession is { RoundEnding: false } &&
-            Active.Tracks(npc) ? Active : null;
+            (!requireMemory || Active.Tracks(npc)) ? Active : null;
     }
 
     // The native nullable penalty represents a forbidden edge when absent.
@@ -45,47 +45,48 @@ internal static class RadiationHooks
         return false;
     }
 
-    // The native loop rounds a positive aggregate below 1 down to zero before
-    // CalculatePriority returns. Keep a small remaining opening competitive,
-    // but preserve a genuine zero (no valid target or another bot on the job).
-    [HarmonyPostfix, HarmonyPatch(typeof(AIObjectiveFixLeaks), "GetTargetPriority")]
-    private static void OpenLeak(AIObjectiveFixLeaks __instance, ref float __result)
-    {
-        // Do not divert an unequipped bystander to fetch tools for a seep that
-        // vanilla would ignore. A worker with a welder can finish sealing it.
-        if (__result is > 0 and < 1 && For(__instance.character) != null &&
-            __instance.character.Inventory.FindItemByTag(ResponseHands.WeldingEquipment, recursive: true) != null)
-        {
-            __result = 1;
-        }
-    }
-
     [HarmonyPostfix, HarmonyPatch(typeof(AIObjective), nameof(AIObjective.CalculatePriority))]
     private static void Priority(AIObjective __instance, ref float __result)
     {
-        if (__result <= 0 || For(__instance.character) is not { } policy) { return; }
-        // A positive native repair bid can be as low as 1, below even a
-        // contamination wait. Do not revive a zero bid (e.g. another bot owns it).
-        if (__result < 59 && __instance is AIObjectiveFixLeaks or AIObjectiveFixLeak)
+        if (__result <= 0) { return; }
+        bool fire = __instance is AIObjectiveExtinguishFires or AIObjectiveExtinguishFire;
+        if (For(__instance.character, requireMemory: !fire) is not { } policy) { return; }
+        // A stable floor beats cleanup (80) even before assignment. Changing
+        // the fire bid with ownership would bounce cleanup between responders.
+        const float firePriority = 85;
+        if (fire && __result < firePriority)
         {
-            float severity = 0;
-            if (__instance is AIObjectiveFixLeak single) { severity = Severity(single.Leak); }
-            else if (__instance is AIObjectiveFixLeaks loop)
+            float native = __result;
+            __result = __instance.Priority = firePriority;
+            if (Diagnostics.Detailed)
             {
-                foreach (var leak in loop.Targets) { severity = System.Math.Max(severity, Severity(leak)); }
-            }
-            if (severity > 0)
-            {
-                __result = __instance.Priority = System.Math.Max(__result, System.Math.Clamp(severity, 22, 59));
+                try { DebugTelemetry.Current?.Record("fire.priority", __instance.character, null,
+                    new { native, priority = firePriority }, true, "Calculated"); }
+                catch (System.Exception error) { Diagnostics.Fault(error); }
             }
         }
-        if (policy.Suppressed(__instance, __result))
+        if (policy.Merchants.YieldsPost(__instance) || policy.Suppressed(__instance, __result))
         {
             __result = __instance.Priority = 0;
         }
+    }
 
-        static float Severity(Gap? leak) => leak is { Removed: false, Open: > 0, ConnectedWall: not null } ?
-            AIObjectiveFixLeaks.GetLeakSeverity(leak) : 0;
+    [HarmonyPostfix, HarmonyPatch(typeof(HumanAIController), nameof(HumanAIController.AllowCampaignInteraction))]
+    private static void Trade(HumanAIController __instance, ref bool __result)
+    {
+        if (!__result) { return; }
+        var npc = __instance.Character;
+#if CLIENT
+        // On multiplayer clients the native interaction event removes the store
+        // prompt. End an already open trade with that merchant as well.
+        if (GameMain.Client != null)
+        {
+            if (npc.CampaignInteractionType == CampaignMode.InteractionType.None &&
+                !npc.MerchantIdentifier.IsEmpty) { __result = false; }
+            return;
+        }
+#endif
+        if (Active?.Merchants.Closed(npc) == true) { __result = false; }
     }
 
     // Native subobjective sorting calls GetPriority directly, bypassing CalculatePriority.
@@ -121,48 +122,10 @@ internal static class RadiationHooks
     private static bool Manual(object ___host, Vector2 __1) =>
         ___host is not HumanAIController ai || For(ai.Character)?.Manual(ai, __1) != false;
 
-    // Vanilla TakeItem clears every allowed hand, including the other hand of
-    // a one-handed tool. Only intercept the actual emergency tool interaction.
-    [HarmonyPrefix, HarmonyPatch(typeof(AIController), nameof(AIController.TakeItem))]
-    private static bool EmergencyTool(AIController __instance, Item item, CharacterInventory targetInventory,
-        bool equip, bool wear, ref bool __result)
-    {
-        if (!equip || wear || __instance is not HumanAIController ai || targetInventory != ai.Character.Inventory ||
-            For(ai.Character) == null) { return true; }
-        var root = ai.ObjectiveManager.CurrentObjective;
-        bool tool = root switch
-        {
-            ResponseRoot { Kind: ResponseTaskKind.Firefighting } or AIObjectiveExtinguishFires or AIObjectiveExtinguishFire =>
-                item.HasTag(Tags.FireExtinguisher),
-            AIObjectiveFixLeaks or AIObjectiveFixLeak => item.HasTag(ResponseHands.WeldingEquipment),
-            _ => false
-        };
-        if (!tool) { return true; }
-        __result = ResponseHands.Equip(ai.Character, item);
-        DebugTelemetry.Received(ai.Character, item, "emergency tool", __result);
-        return false;
-    }
-
     [HarmonyPrefix, HarmonyPatch(typeof(AIObjective), nameof(AIObjective.TryComplete))]
-    private static bool BeforeWork(AIObjective __instance)
-    {
-        var root = __instance.objectiveManager?.CurrentObjective;
-        if (root == __instance) { return For(__instance.character)?.BeginStep(__instance) != false; }
-
-        // A welder already in the inventory bypasses TakeItem. Vanilla OperateItem
-        // would displace the first allowed slot even if the other hand is free.
-        if (root is AIObjectiveFixLeaks or AIObjectiveFixLeak &&
-            __instance is AIObjectiveOperateItem { OperateTarget: Gap { Open: > 0 }, Component.Item: { } tool } &&
-            tool.HasTag(ResponseHands.WeldingEquipment) && tool.GetRootInventoryOwner() == __instance.character &&
-            !__instance.character.HasEquippedItem(tool) && For(__instance.character) != null)
-        {
-            bool equipped = ResponseHands.Equip(__instance.character, tool);
-            DebugTelemetry.Received(__instance.character, tool, "welder", equipped);
-            if (!equipped) { __instance.Abandon = true; }
-            return false;
-        }
-        return true;
-    }
+    private static bool BeforeWork(AIObjective __instance) =>
+        __instance.objectiveManager?.CurrentObjective != __instance ||
+        For(__instance.character)?.BeginStep(__instance) != false;
 
     [HarmonyPrefix, HarmonyPatch(typeof(AIObjective), nameof(AIObjective.OnDeselected))]
     private static void Deselected(AIObjective __instance) =>

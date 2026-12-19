@@ -16,7 +16,7 @@ internal readonly record struct TaskKey(ResponseTaskKind Kind, Entity Target);
 
 // Providers describe a job, not its future trips. Claims belong to the selected step.
 internal sealed record ResponseTask(TaskKey Key, Func<bool> Valid, Func<IEnumerable<Character>> Candidates,
-    Func<Character, TaskPlan?> Evaluate, int RequiredExecutors = 1, int DesiredExecutors = 1)
+    Func<Character, TaskPlan?> Evaluate)
 {
     internal Func<Character, TaskPlan?>? LastResort { get; init; }
     public float Priority => ResponseObjectives.Priority(Key.Kind);
@@ -39,7 +39,7 @@ internal sealed partial class ResponseTasks
             ExposedRod.GetRoom(rod)?.FireSources.Count > 0;
     }
 
-    private readonly Dictionary<(Character Worker, TaskKey Key), TaskAssignment> assignments = new();
+    private readonly Dictionary<TaskKey, TaskAssignment> assignments = new();
     private readonly Dictionary<TaskKey, ResponseTask> offers = new();
     private readonly Dictionary<TaskKey, double> retry = new();
     private readonly HashSet<TaskKey> dirty = new();
@@ -73,8 +73,6 @@ internal sealed partial class ResponseTasks
 
     internal void Offer(ResponseTask provider)
     {
-        if (provider.RequiredExecutors < 1 || provider.DesiredExecutors < provider.RequiredExecutors ||
-            provider.DesiredExecutors > 2) { throw new ArgumentOutOfRangeException(nameof(provider)); }
         if (!offers.ContainsKey(provider.Key))
         {
             dirty.Add(provider.Key);
@@ -88,7 +86,7 @@ internal sealed partial class ResponseTasks
     }
 
     internal bool Managed(Character npc) => active.TryGetValue(npc, out var job) &&
-        job.Kind is ResponseTaskKind.RodCleanup or ResponseTaskKind.Treatment or ResponseTaskKind.Firefighting;
+        job.Kind is ResponseTaskKind.RodCleanup or ResponseTaskKind.Treatment;
 
     private bool Claimed(Entity resource, Character? except, TaskKey? current = null)
     {
@@ -113,10 +111,7 @@ internal sealed partial class ResponseTasks
     internal bool Retained(Character worker, Entity item) => assignments.Values.Any(a =>
         a.Worker == worker && a.Plan.Resources.Contains(item));
 
-    internal IEnumerable<Character> AssignedWorkers => assignments.Keys.Select(k => k.Worker).Concat(personal.Keys.Select(k => k.Worker));
-
-    internal IEnumerable<Hull> AssignedFires => assignments.Values.Where(a => a.Key.Kind == ResponseTaskKind.Firefighting)
-        .Select(a => a.Key.Target).OfType<Hull>();
+    internal IEnumerable<Character> AssignedWorkers => assignments.Values.Select(a => a.Worker).Concat(personal.Keys.Select(k => k.Worker));
 
     internal void UpdateClaims(Character worker, object owner)
     {
@@ -138,7 +133,8 @@ internal sealed partial class ResponseTasks
 
     private void Remove(TaskAssignment entry, string reason, AIObjective? occupiedBy = null, Character? replacement = null)
     {
-        if (!assignments.Remove((entry.Worker, entry.Key))) { return; }
+        if (assignments.GetValueOrDefault(entry.Key) != entry) { return; }
+        assignments.Remove(entry.Key);
         if (entry.Running)
         {
             running.Remove(entry.Worker);
@@ -160,7 +156,7 @@ internal sealed partial class ResponseTasks
             DebugTelemetry.Current?.Record("assignment.change", entry.Worker, task.Key.Target, new
             {
                 assignment = entry.Id, kind = task.Key.Kind.ToString(), reason, entry.Priority,
-                task.RequiredExecutors, task.DesiredExecutors, entry.Running,
+                entry.Running,
                 resources = entry.Plan.Resources.OfType<Entity>().Select(r => r.ID).ToArray(),
                 handoff = occupiedBy == null ? null : new
                 {
@@ -268,8 +264,7 @@ internal sealed partial class ResponseTasks
         {
             var key = task.Key;
             if (!dirty.Remove(key) && retry.GetValueOrDefault(key) > now) { continue; }
-            int count = Count(key);
-            if (count >= task.DesiredExecutors) { retry[key] = double.PositiveInfinity; continue; }
+            if (assignments.ContainsKey(key)) { retry[key] = double.PositiveInfinity; continue; }
             retry[key] = now + 1;
             // Never prefer an exposed floor drop to another worker's usable crate.
             // Only submarine cleanup has a second pass. Its normal search can reach
@@ -279,9 +274,9 @@ internal sealed partial class ResponseTasks
             {
                 if (Evaluate(task, candidate) is not { } best) { continue; }
                 Assign(task, best);
-                if (++count >= task.DesiredExecutors) { break; }
+                break;
             }
-            if (count == 0 && task.LastResort != null)
+            if (task.LastResort != null && !assignments.ContainsKey(key))
             {
                 foreach (var candidate in pool.Take(PoolSize))
                 {
@@ -302,8 +297,7 @@ internal sealed partial class ResponseTasks
 
     private IEnumerable<Character> Pool(ResponseTask task, IEnumerable<Character> candidates, bool freeOnly)
     {
-        var eligible = candidates.Distinct().Where(n => CanStart(n) &&
-            !assignments.ContainsKey((n, task.Key)) && !Radiation.Blocked(n, task.Key));
+        var eligible = candidates.Distinct().Where(n => CanStart(n) && !Radiation.Blocked(n, task.Key));
         var ranked = freeOnly ? eligible.Where(n => HigherPriorityWork(n, task.Priority) == null) :
             eligible.OrderBy(Occupied);
         return ranked.Take(task.LastResort == null ? PoolSize : int.MaxValue);
@@ -345,11 +339,9 @@ internal sealed partial class ResponseTasks
     private void Assign(ResponseTask task, Bid bid)
     {
         var entry = new TaskAssignment(task, bid.Worker, bid.Plan, ++nextAssignment);
-        assignments.Add((bid.Worker, task.Key), entry);
+        assignments.Add(task.Key, entry);
         TraceAssignment(entry, "assigned");
     }
-
-    private int Count(TaskKey key) => assignments.Keys.Count(k => k.Key == key);
 
     private bool Refresh(TaskAssignment entry)
     {

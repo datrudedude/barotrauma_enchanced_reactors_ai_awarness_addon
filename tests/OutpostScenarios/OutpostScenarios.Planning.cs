@@ -24,6 +24,10 @@ internal sealed partial class OutpostScenarios
         var crate = SpawnItem(CrateId, 80, hull);
         var tongs = SpawnItem(TongsId, -30, hull);
         Check(primary.Inventory.TryPutItem(tongs, primary, Hands), "Could not establish the tongs preference.");
+        // Test two workers ready to act. The random native spawn delay can
+        // otherwise consume the whole pickup window after a successful handoff.
+        ((HumanAIController)primary.AIController).ObjectiveManager.WaitTimer = 0;
+        ((HumanAIController)backup.AIController).ObjectiveManager.WaitTimer = 0;
         var rod = new Item(ItemPrefab.Prefabs[SpentRodId], hull.Position, hull.Submarine);
         items.Add(rod);
         ReportRodAt(primary, rod, hull, rod.WorldPosition);
@@ -90,30 +94,6 @@ internal sealed partial class OutpostScenarios
         RunPluginUpdate();
         Check(AssignmentFor(primary, rod) == original && CleanupObjective(primary) != null,
             "Finishing combat failed to resume the original assignment.");
-    }
-
-    private void BusyFireTeam()
-    {
-        var hull = GetSubmarineRoom();
-        var busy = SpawnCharacter("engineer", -30, compartment: hull);
-        var other = SpawnCharacter("assistant", 45, compartment: hull);
-        var rod = SpawnItem(SpentRodId, 0, hull);
-        AutonomousTravel(busy, 90);
-        var fire = new FireSource(RoomCenter(hull), hull) { DamagesCharacters = false, DamagesItems = false };
-        try
-        {
-            ReportFireAndRod(busy, hull, rod);
-            ReportFireAndRod(other, hull, rod);
-            RunPluginUpdate();
-            var waiting = AssignmentFor(busy, hull);
-            var running = AssignmentFor(other, hull);
-            Check(waiting != null && running != null && Field(waiting, "Running") is false && Field(running, "Running") is true,
-                "Expected one available firefighter and one busy backup.");
-            for (int i = 0; i < 4; i++) { RunPluginUpdate(); }
-            Check(AssignmentFor(busy, hull) == waiting && AssignmentFor(other, hull) == running,
-                "An assigned firefighter was counted again as a free replacement.");
-        }
-        finally { fire.Remove(); }
     }
 
     private void AssignmentModel()
@@ -255,6 +235,9 @@ internal sealed partial class OutpostScenarios
             manager.AddObjective(loop);
         }
         loop.AddTarget(hull);
+        // Publish the target, but leave child creation to vanilla OnSelected.
+        // Reset here and again on selection clears the child until the next sync.
+        if (loop.ReportedTargets.Contains(hull)) { loop.Targets.Add(hull); }
     }
 
     private void ReportFireAndRod(Character worker, Hull hull, Item rod)
@@ -270,6 +253,7 @@ internal sealed partial class OutpostScenarios
             200f, Timing.TotalTimeUnpaused, null
         });
         Check(Knows(worker, rod), "The firefighter missed the separate rod report.");
+        ((HumanAIController)worker.AIController).ObjectiveManager.SortObjectives();
     }
 
     private void UnknownFireRadiation()
@@ -286,10 +270,10 @@ internal sealed partial class OutpostScenarios
         try
         {
             RunPluginUpdate();
-            Check(!HasPreferredFirefighterObjective(worker), "Unknown fire triggered dispatch.");
+            Check(AssignmentFor(worker, remote) == null, "Unknown fire triggered dispatch.");
             ReportFire(worker, remote);
             Advance(1.5f);
-            Check(!Knows(worker, rod) && !HasPreferredFirefighterObjective(worker),
+            Check(!Knows(worker, rod) && AssignmentFor(worker, remote) == null,
                 "A vanilla fire report revealed an unseen rod.");
         }
         finally { fire.Remove(); }
@@ -333,7 +317,9 @@ internal sealed partial class OutpostScenarios
         try
         {
             RunPluginUpdate();
-            Until(() => HasPreferredFirefighterObjective(worker), 2, "The carrier did not switch to fire response.");
+            ReportFire(worker, hull);
+            manager.SortObjectives();
+            Until(() => NativeFireSelected(worker), 2, "The carrier did not switch to native firefighting.");
             Check(RodAssignment() == original && !(bool)Field(original, "Running")!,
                 "Fire erased the cleanup assignment instead of suspending it.");
             Check(rod.ParentInventory == null && CleanupObjective(worker) == null && worker.HasEquippedItem(suit),
@@ -348,32 +334,4 @@ internal sealed partial class OutpostScenarios
         }
     }
 
-    private void FireTeam()
-    {
-        var hull = GetSubmarineRoom();
-        var responders = new[] { SpawnCharacter("engineer", -40, compartment: hull),
-            SpawnCharacter("assistant", 40, compartment: hull) };
-        foreach (var worker in responders)
-        {
-            var suit = SpawnItem(SuitId, 0, hull);
-            if (!suit.OwnInventory.AllItems.Any())
-            {
-                Check(suit.OwnInventory.TryPutItem(SpawnItem("oxygentank".ToIdentifier(), 0, hull), null), "No oxygen.");
-            }
-            Check(worker.Inventory.TryPutItem(suit, worker, new[] { InvSlotType.OuterClothes }), "No fire suit.");
-        }
-        var rod = SpawnItem(SpentRodId, 0, hull);
-        rod.AddTag(Active);
-        var fire = new FireSource(RoomCenter(hull), hull) { DamagesCharacters = false, DamagesItems = false };
-        try
-        {
-            Until(() => responders.All(HasPreferredFirefighterObjective), 2, "Two equipped responders did not start together.");
-            var manager = ((HumanAIController)responders[1].AIController).ObjectiveManager;
-            var original = manager.CurrentObjective.CurrentSubObjective as AIObjectiveExtinguishFire;
-            responders[0].Kill(CauseOfDeathType.Drowning, null, log: false);
-            Until(() => !HasPreferredFirefighterObjective(responders[0]), 2, "Dead worker kept a fire assignment.");
-            Check(manager.CurrentObjective.CurrentSubObjective == original && !original.Abandon, "Surviving firefighter restarted.");
-        }
-        finally { fire.Remove(); }
-    }
 }

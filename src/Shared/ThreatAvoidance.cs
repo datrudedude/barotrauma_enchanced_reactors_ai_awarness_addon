@@ -39,8 +39,6 @@ internal sealed class ThreatAvoidance(ResponseTasks assignments)
     internal Task? Get(Character npc, AvoidanceMode mode) =>
         tasks.GetValueOrDefault(npc) is { } task && task.Mode == mode ? task : null;
 
-    internal bool HasTasks(AvoidanceMode mode) => tasks.Values.Any(task => task.Mode == mode);
-
     internal void Move(Character npc, Hull refuge, AvoidanceMode mode, double until = double.PositiveInfinity,
         WayPoint? anchor = null, Func<WayPoint, bool>? allowNode = null, bool hold = false, Action? onStarted = null,
         RadiationRoutePlanner.RefugePlan? plan = null, WayPoint? avoidedNode = null)
@@ -261,13 +259,17 @@ internal sealed class ThreatAvoidance(ResponseTasks assignments)
         !Character.CharacterList.Any(other => other != npc && other.CurrentHull == hull &&
             !other.Removed && !other.IsIncapacitated && !ai.IsFriendly(other) && npc.CanSeeTarget(other));
 
+    internal static bool HasFireWork(Character npc) =>
+        npc.AIController is HumanAIController ai && ai.ObjectiveManager.Objectives.Any(goal =>
+            goal is AIObjectiveExtinguishFires or AIObjectiveExtinguishFire && !goal.Abandon && goal.Priority > 0);
+
     internal static bool HasEmergencyWork(Character npc)
     {
         if (npc.Removed || npc.AIController is not HumanAIController ai) { return false; }
         var manager = ai.ObjectiveManager;
-        return FirefighterPreference.HasFireWork(manager) || manager.Objectives.Any(goal =>
+        return manager.Objectives.Any(goal =>
             !goal.Abandon && !goal.IsCompleted && goal.Priority > 0 &&
-            (goal is AIObjectiveCombat or AIObjectiveRescueAll ||
+            (goal is AIObjectiveCombat or AIObjectiveRescueAll or AIObjectiveExtinguishFire or AIObjectiveExtinguishFires ||
              goal is AIObjectiveFindSafety && (goal.Priority >= AIObjectiveManager.EmergencyObjectivePriority - 1 ||
                  manager.CurrentObjective == goal && (npc.CurrentHull == null || !IsSafe(npc.CurrentHull)))));
     }
@@ -281,7 +283,7 @@ internal sealed class ThreatAvoidance(ResponseTasks assignments)
 }
 
 // Keep a single avoidance objective per NPC and leave vanilla GoTo orders intact.
-internal sealed partial class ThreatAvoidanceMovement : AIObjectiveGoTo
+internal sealed partial class ThreatAvoidanceMovement : ResponseTravel
 {
     internal AvoidanceMode Mode { get; }
     private readonly WayPoint? anchorPoint;
@@ -295,15 +297,13 @@ internal sealed partial class ThreatAvoidanceMovement : AIObjectiveGoTo
     internal ThreatAvoidanceMovement(Hull refuge, Character npc, AIObjectiveManager manager, AvoidanceMode mode,
         WayPoint? anchor, Func<WayPoint, bool>? allowNode, bool hold, Func<Hull, bool> safeRoom)
         : base((mode == AvoidanceMode.ContaminatedWait || hold) && anchor == null ? npc : (ISpatialEntity?)anchor ?? refuge,
-            npc, manager, repeat: true, getDivingGearIfNeeded: false)
+            npc, manager, repeat: true)
     {
         Mode = mode;
         destination = refuge;
         anchorPoint = anchor;
         allowed = allowNode;
         radiationSafe = safeRoom;
-        AllowGoingOutside = false;
-        SpeakIfFails = false;
         IsWaitOrder = hold;
         if (allowNode != null) { ExtraNodeFilter = node => allowNode(node.Waypoint); }
         if (anchor != null) { CloseEnough = 20; endNodeFilter = node => node.Waypoint == anchor; }

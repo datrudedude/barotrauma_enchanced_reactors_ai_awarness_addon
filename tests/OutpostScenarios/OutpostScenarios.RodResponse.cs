@@ -366,27 +366,24 @@ internal sealed partial class OutpostScenarios
         }
         Check(engineer.Inventory.TryPutItem(suit, engineer, new[] { InvSlotType.OuterClothes }),
             "Could not equip the firefighter.");
-        SpawnItem(SpentRodId, 0, compartment);
+        var rod = SpawnItem(SpentRodId, 0, compartment);
         var fire = new FireSource(RoomCenter(compartment), compartment) { DamagesCharacters = false, DamagesItems = false };
         try
         {
-            Until(() => HasPreferredFirefighterObjective(engineer), 2, "The engineer did not receive the preferred task.");
+            ReportFireAndRod(engineer, compartment, rod);
+            Until(() => NativeFireSelected(engineer), 2, "The game did not select the known fire.");
             GivePlayerWaitOrder(engineer, player);
             var manager = ((HumanAIController)engineer.AIController).ObjectiveManager;
             manager.SortObjectives();
-            Check(HasPreferredFirefighterObjective(engineer) && manager.CurrentObjective.Priority == 85 &&
+            Check(NativeFireSelected(engineer) && manager.CurrentObjective.Priority == 85 &&
                 manager.CurrentOrder != null, "The lower-priority order removed the firefighter or was discarded.");
             DismissPlayerOrders(engineer, player);
             RunPluginUpdate();
-            Check(manager.CurrentOrders.Count == 0 && HasPreferredFirefighterObjective(engineer),
+            Check(manager.CurrentOrders.Count == 0 && NativeFireSelected(engineer),
                 "Dismissal interrupted firefighting or recreated a cancelled order.");
         }
         finally { fire.Remove(); }
     }
-
-    private static bool HasPreferredFirefighterObjective(Character npc) => npc.AIController is HumanAIController ai &&
-        ai.ObjectiveManager.Objectives.SelectMany(o => o.SubObjectives).Any(goal => !goal.Abandon && !goal.IsCompleted &&
-            goal.Identifier == "enhancedreactorai.preferredfirefighter".ToIdentifier());
 
     private static Hull NearbyRoom(Hull source) =>
         source.GetConnectedHulls(includingThis: false, ignoreClosedGaps: true)
@@ -762,40 +759,6 @@ internal sealed partial class OutpostScenarios
         player.SelectedItem = null;
         Until(() => rod.ParentInventory?.Owner == second && second.GetComponent<ItemContainer>().Locked &&
             second.HasTag(Shielding), 10, "Cleanup did not finish with the alternate crate.");
-    }
-
-    private void FirefighterHandoff(bool onOutpost)
-    {
-        Hull compartment = onOutpost ? room : GetSubmarineRoom();
-        var primary = SpawnCharacter("engineer", -35, compartment: compartment);
-        var backup = SpawnCharacter("assistant", 35, compartment: compartment);
-        var cuffs = onOutpost ? null : SpawnItem("handcuffs".ToIdentifier(), -35, compartment);
-        foreach (var npc in new[] { primary, backup })
-        {
-            var suit = SpawnItem(SuitId, 0, compartment);
-            if (!suit.OwnInventory.AllItems.Any())
-            {
-                Check(suit.OwnInventory.TryPutItem(SpawnItem("oxygentank".ToIdentifier(), 0, compartment), user: null),
-                    "Could not fill the firefighter's suit.");
-            }
-            Check(npc.Inventory.TryPutItem(suit, npc, new[] { InvSlotType.OuterClothes }), "Could not equip the firefighter.");
-        }
-        var rod = SpawnItem(SpentRodId, 0, compartment);
-        rod.AddTag(Active);
-        var fire = new FireSource(RoomCenter(compartment), compartment) { DamagesCharacters = false, DamagesItems = false };
-        RunPluginUpdate();
-        Until(() => HasPreferredFirefighterObjective(primary), 2, "The engineer did not get the preferred firefighting assignment.");
-        if (onOutpost) { primary.Kill(CauseOfDeathType.Drowning, null, log: false); }
-        else
-        {
-            Check(primary.Inventory.TryPutItem(cuffs!, primary, Hands), "Could not cuff the first firefighter.");
-            Until(() => primary.IsHandcuffed, 1, "The firefighter fixture was not handcuffed.");
-        }
-        Until(() => HasPreferredFirefighterObjective(backup) && !HasPreferredFirefighterObjective(primary), 3,
-            "Preferred firefighting did not pass to the backup.");
-        backup.Kill(CauseOfDeathType.Drowning, null, log: false);
-        Until(() => !HasPreferredFirefighterObjective(backup), 2, "The preferred firefighting assignment survived without an available responder.");
-        fire.Remove();
     }
 
     private void CaptureRodEvents(Action<List<object>> test)

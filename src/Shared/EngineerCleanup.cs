@@ -51,6 +51,7 @@ internal sealed class EngineerCleanup
     internal bool Completed { get; private set; }
     internal Item? Reactor => destination?.GetComponent<Reactor>() != null ? destination : null;
     internal bool ApproachFailed { get; private set; }
+    internal bool CrateTripFailed { get; private set; }
     internal Item? FailedDestination { get; private set; }
     internal bool IsClosingCrate => crateCloseUntil.HasValue;
     internal bool IsConfirming => IsClosingCrate || processingUntil.HasValue;
@@ -73,7 +74,14 @@ internal sealed class EngineerCleanup
 
     internal void MarkMovementFailed(ISpatialEntity target)
     {
-        if (destination != null && target == RadiationRoutePlanner.AccessPoint(destination))
+        if (crate != null && !crateReady && target == RodTarget)
+        {
+            // The worker reached the crate, not the rod. This does not rule
+            // out a different crate, a reactor, or a different worker.
+            FailedDestination = destination;
+            CrateTripFailed = true;
+        }
+        else if (destination != null && target == RadiationRoutePlanner.AccessPoint(destination))
         {
             FailedDestination = destination;
             ApproachFailed = true;
@@ -121,7 +129,7 @@ internal sealed class EngineerCleanup
             OutpostEquipment.CanReachItem(engineer, item));
         if (grip == null || !tasks.Reserve(engineer, this, grip)) { return; }
         Inspect?.Invoke(engineer, grip.ParentInventory);
-        if (ResponseHands.Equip(engineer, grip, destination)) { tongs = grip; }
+        if (tasks.EquipForJob(engineer, grip, destination)) { tongs = grip; }
         else { tasks.ReleaseItem(this, grip); tongsRejected = true; }
         DebugTelemetry.Received(engineer, grip, "tongs", tongs != null);
     }
@@ -268,7 +276,7 @@ internal sealed class EngineerCleanup
             // Leave the source recoverable if a transfer failed or the NPC was incapacitated.
             Rod.Drop(engineer);
         }
-        // The end-of-update equipment pass handles the empty crate after all new reservations.
+        // The end-of-update equipment pass handles borrowed gear after all new reservations.
     }
 
     internal bool ConfirmTransfer(double now)
@@ -367,7 +375,8 @@ internal sealed class EngineerCleanup
                 }
                 Inspect?.Invoke(engineer, destination.ParentInventory);
                 // The tongs can use one hand while the other carries the empty/openable crate.
-                bool acquired = ResponseHands.Equip(engineer, destination, tongs);
+                bool acquired = Protection?.Tasks.EquipForJob(engineer, destination, tongs) ??
+                    ResponseHands.Equip(engineer, destination, tongs);
                 DebugTelemetry.Received(engineer, destination, "crate", acquired);
                 if (acquired && destination.GetRootInventoryOwner() == engineer) { return false; }
                 // Use a nearby crate in place if both hands are already occupied.

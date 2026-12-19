@@ -12,8 +12,6 @@ internal sealed partial class Decontamination
     private sealed class Treatment(Decontamination coordinator, Character worker, AIObjectiveManager manager,
         Episode episode, Plan plan, bool shower) : AIObjective(worker, manager, priorityModifier: 1)
     {
-        private static readonly InvSlotType[] Hands = { InvSlotType.LeftHand | InvSlotType.RightHand };
-        private bool borrowed = plan.Device.GetRootInventoryOwner() != worker;
         private Controller? controller = shower ? plan.Device.GetComponent<Controller>() : null;
         private AIObjectiveGoTo? travel;
         private bool travelling;
@@ -73,7 +71,6 @@ internal sealed partial class Decontamination
             if (Device != replacement.Device)
             {
                 Device = replacement.Device;
-                borrowed = Device.GetRootInventoryOwner() != character;
                 controller = Shower ? Device.GetComponent<Controller>() : null;
                 previousTank = null;
                 noProgressSince = null;
@@ -273,10 +270,10 @@ internal sealed partial class Decontamination
 
         private bool CarryTank(Item tank)
         {
-            bool stored = OutpostEquipment.Acquire(character, tank, equip: false);
+            bool stored = coordinator.protection.Tasks.EquipForJob(character, tank, store: true);
             DebugTelemetry.Received(character, tank, "carry tank", stored);
             if (stored && tank.ParentInventory == character.Inventory) { return true; }
-            bool held = ResponseHands.Equip(character, tank, Device);
+            bool held = coordinator.protection.Tasks.EquipForJob(character, tank, Device);
             DebugTelemetry.Received(character, tank, "hold tank", held);
             return held && character.HeldItems.Contains(tank);
         }
@@ -309,7 +306,7 @@ internal sealed partial class Decontamination
             }
             if (!character.HeldItems.Contains(Device))
             {
-                bool equipped = ResponseHands.Equip(character, Device, Tank);
+                bool equipped = coordinator.protection.Tasks.EquipForJob(character, Device, Tank);
                 DebugTelemetry.Received(character, Device, "sprayer", equipped);
                 if (!equipped || !character.HeldItems.Contains(Device))
                 {
@@ -525,15 +522,13 @@ internal sealed partial class Decontamination
             }
         }
 
-        private sealed class TreatmentTravel : AIObjectiveGoTo
+        private sealed class TreatmentTravel : ResponseTravel
         {
             internal TreatmentTravel(Entity destination, Character npc, AIObjectiveManager manager, float closeEnough = 0,
                 bool closer = false)
-                : base(destination, npc, manager, minimumCloseEnoughDistance: closeEnough, getDivingGearIfNeeded: false)
+                : base(destination, npc, manager, minimumCloseEnoughDistance: closeEnough)
             {
-                AllowGoingOutside = false;
                 IgnoreIfTargetDead = false;
-                SpeakIfFails = false;
                 ExtraNodeFilter = node => node.Waypoint.CurrentHull is { } room && ThreatAvoidance.IsSafeFor(npc, room);
                 if (closer) { CloseEnough = 20; }
                 if (destination is WayPoint point)
@@ -715,12 +710,6 @@ internal sealed partial class Decontamination
                 Device.GetRootInventoryOwner() != character) { return; }
             // Do not mistake our final spray input for a successor still using the tool.
             if (!character.IsPlayer && character.HeldItems.Contains(Device)) { character.ClearInput(InputType.Aim); }
-            if (borrowed || coordinator.protection.Tasks.Retained(character, Device)) { return; }
-            if (!character.Inventory.TryPutItem(Device, character, new[] { InvSlotType.Any }) &&
-                character.HeldItems.Contains(Device))
-            {
-                Device.Drop(character);
-            }
         }
     }
 }

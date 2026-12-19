@@ -6,7 +6,7 @@ using Barotrauma;
 
 internal static class Program
 {
-    private static int Main(string[] args)
+    private static async Task<int> Main(string[] args)
     {
         if (args.Length is not (1 or 4) || !File.Exists(".reactor-ai-test"))
         {
@@ -36,7 +36,7 @@ internal static class Program
             string? filter = Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER");
             if (filter?.StartsWith("e2e:", StringComparison.OrdinalIgnoreCase) == true)
             {
-                return CrewDrills.Batch(filter[4..], game);
+                return await CrewDrills.Batch(filter[4..], game);
             }
             return Run(null);
         }

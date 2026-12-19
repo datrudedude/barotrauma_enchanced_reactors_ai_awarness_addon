@@ -219,9 +219,12 @@ internal sealed partial class OutpostScenarios
         var hull = GetSubmarineRoom();
         var worker = SpawnCharacter("engineer", -100, compartment: hull);
         worker.GodMode = true;
-        SuspendNativeEvacuation(worker);
-        var extinguisher = SpawnItem("extinguisher".ToIdentifier(), -100, hull);
-        Check(worker.Inventory.TryPutItem(extinguisher, worker, Hands), "Could not equip the extinguisher.");
+        // Wait for the native autonomous loop; a delayed duplicate replaces an
+        // early manual report and leaves the worker with no assigned target.
+        var manager = ((HumanAIController)worker.AIController).ObjectiveManager;
+        Until(() => manager.DelayedObjectives.Count == 0, 2, "Native jobs failed to initialize.");
+        manager.WaitTimer = 0;
+        var extinguisher = HoldExtinguisher(worker);
         var carrier = SpawnCharacter("captain", 90, player: true, compartment: hull);
         var rod = SpawnItem(SpentRodId, 90, hull);
         Check(carrier.Inventory.TryPutItem(rod, carrier, Hands), "No exposed source.");
@@ -233,7 +236,7 @@ internal sealed partial class OutpostScenarios
         {
             ReportFireAndRod(worker, hull, rod);
             RunPluginUpdate();
-            Check(HasPreferredFirefighterObjective(worker), "Suitless worker was rejected.");
+            Until(() => NativeFireSelected(worker), 3, "The game did not select native firefighting.");
             float charge = extinguisher.Condition;
             Until(() => extinguisher.Condition < charge, 8, "The worker never used the extinguisher.");
             Check(worker.Inventory.GetItemInLimbSlot(InvSlotType.OuterClothes) == null,

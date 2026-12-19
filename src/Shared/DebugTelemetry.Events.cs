@@ -204,7 +204,7 @@ internal sealed partial class DebugTelemetry
         counts[code] = counts.GetValueOrDefault(code) + 1;
         var attempt = npc == null ? default : active.GetValueOrDefault(npc);
         // A waiting bid may concern neither the active job nor the most recent
-        // response to this target (e.g. a refuge and a fire in the same hull).
+        // response to this target (e.g. a wait and a retreat in the same hull).
         if (response is { } kind)
         {
             if (target != null && jobs.TryGetValue((kind, target), out int job)) { taskId = job; }
@@ -393,14 +393,13 @@ internal sealed partial class DebugTelemetry
     private void FinishAttempt(Character npc, Entity? target, ResponseTaskKind kind, string reason)
     {
         if (!active.TryGetValue(npc, out var a)) { return; }
-        if (kind == ResponseTaskKind.Firefighting && target is Hull { FireSources.Count: 0 }) { reason = "fire cleared"; }
         var total = totals.GetValueOrDefault(a.Task);
         totals[a.Task] = (total.Attempts, total.Duration + Now - a.Start);
         ended++;
         totalSeconds += Now - a.Start;
         maxSeconds = Math.Max(maxSeconds, Now - a.Start);
         reasons[reason] = reasons.GetValueOrDefault(reason) + 1;
-        bool complete = reason is "completed" or "arrived" or "arrest complete" or "counter collected" or "fire cleared";
+        bool complete = reason is "completed" or "arrived" or "arrest complete" or "counter collected";
         Record(complete ? "attempt.completed" : "attempt.ended", npc, target,
             new { kind = kind.ToString(), reason, duration = Now - a.Start }, taskId: a.Task);
         bool last = !active.Any(pair => pair.Key != npc && pair.Value.Task == a.Task);
