@@ -27,8 +27,6 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
 
     private static string PatientState(Character target) =>
         $"{(target.IsPlayer ? "player" : "NPC")} {(target.IsDead ? "dead" : target.IsUnconscious ? "unconscious" : "awake")} team={target.TeamID}";
-    internal static TravelTimer? DebugTimer(object owner) => (owner as Treatment)?.Timer;
-    internal static RadiationPlan? DebugRoute(object owner) => (owner as Treatment)?.DebugPlan;
     private void DebugStep(Character npc, string step) => tasks.Step(npc, step);
 
     internal static bool IsSprayer(Item item) => !item.Removed && item.Condition > 0 && item.Prefab.Identifier == SprayerId;
@@ -50,9 +48,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
             {
                 if (!job.IsCompleted && !job.Target.Removed) { job.ObserveTreatment(); }
                 if (!job.Abandon && !job.IsCompleted && TryReplacePlan(job)) { continue; }
-                // A rejected route is already filtered by Evaluate. Keep the device
-                // available if a different supply becomes reachable at the next search.
-                Stop(job, retry: job.Abandon && !job.RouteRejected);
+                Stop(job, retry: job.Abandon);
             }
         }
         if (now < nextSearch) { return; }
@@ -111,7 +107,6 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
             var target = episode.Target;
             if (jobs.Values.Any(job => job.Target == target)) { continue; }
             var key = new TaskKey(ResponseTaskKind.Treatment, target);
-            foreach (var npc in episode.Informed) { tasks.ReviewAfterOrder(key, npc); }
             if (Diagnostics.Enabled)
             {
                 try
@@ -125,7 +120,6 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
                 string? reason = !Knows(npc, episode) ? "no current knowledge" :
                     episode.SprayRetryAfter.GetValueOrDefault(npc) > Timing.TotalTimeUnpaused ? "No reachable spray position" :
                     AssignmentBlocker(npc) is { } blocked ? blocked :
-                    RadiationBlocker(npc, target, report: true) is { } hazard ? hazard :
                     (npc == target ? !target.IsDead && RadiationSources.Contamination(target) > 1 : IsFriendly(npc, target))
                         ? null : target.IsPlayer && npc.TeamID != target.TeamID ? "player outside crew" : "ineligible patient or faction";
                 if (Diagnostics.Enabled)
@@ -138,25 +132,24 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
                 }
                 return reason == null;
             })
-                .OrderBy(npc => planner.Rank(npc, target, target.CurrentHull)).ThenBy(npc => npc.ID);
+                .OrderBy(npc => planner.Rank(npc, target))
+                .ThenBy(npc => Vector2.DistanceSquared(npc.WorldPosition, planner.For(npc).Place(target)?.WorldPosition ?? npc.WorldPosition))
+                .ThenBy(npc => npc.ID);
             tasks.Offer(new ResponseTask(key,
-                () => episode.Informed.Select(n => planner.Level(n, target)).DefaultIfEmpty().Max(),
                 () => episodes.GetValueOrDefault(target) == episode && NeedsTreatment(target),
-                () => workers, (worker, state) =>
+                () => workers, worker =>
                 {
                     bool shower = worker == target;
-                    if (FindPlan(worker, target, shower, state: state) is not { } selected) { return null; }
-                    var plan = selected.Choice;
-                    return new TaskPlan(selected.Plan,
-                        new Entity?[] { plan.Device, plan.Tank, plan.Suit, state.Suit },
-                        () => Assign(worker, episode, plan, shower),
-                        projection =>
-                        {
-                            projection.Resolved.Add(target);
-                            projection.Consumed.Add(plan.Tank);
-                        }, () => jobs.GetValueOrDefault(worker) is { } active && active.Tank is { } tank
-                            ? Evaluate(worker, target, shower, new[] { new Plan(active.Device, tank, active.Suit) })?.Plan : null);
-                }) { RouteSettings = worker => worker == target ? RouteProfile.Shower : RouteProfile.Spray });
+                    if (FindPlan(worker, target, shower) is not { } selected) { return null; }
+                    return new TaskPlan(Start, () => FindPlan(worker, target, shower) is { } other && other != selected);
+
+                    bool Start()
+                    {
+                        if (FindPlan(worker, target, shower) is not { } supplies) { return false; }
+                        selected = supplies;
+                        return Assign(worker, episode, selected, shower);
+                    }
+                }));
         }
     }
 
@@ -178,38 +171,12 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
     private bool Knows(Character npc, Episode episode) =>
         episode.Informed.Contains(npc) && (episode.Partial || radiation.KnownContamination(npc).Contains(episode.Target));
 
-    private string? RadiationBlocker(Character worker, Character patient, bool report = false)
-    {
-        if (patient.Removed || patient.CurrentHull is not { } room) { return null; }
-        var held = ExposedRod.HeldBy(patient);
-        var levels = radiation.TreatmentLevels(worker, room);
-        string? reason = held != null ? "patient carrying exposed rod" :
-            levels.Environment > RadiationLevel.Medium ? "patient compartment above Medium" : null;
-        if (report && Diagnostics.Detailed)
-        {
-            try
-            {
-                DebugTelemetry.Current?.Record("treatment.environment", worker, patient, new
-                {
-                    room = room.ID, task = levels.Task.ToString(), environment = levels.Environment.ToString(),
-                    source = levels.Source?.ID, rod = held?.ID, tongs = held?.ParentInventory?.Owner is Item, reason
-                });
-            }
-            catch (System.Exception error) { Diagnostics.Fault(error); }
-        }
-        return reason;
-    }
-
-    private string? AssignmentBlocker(Character npc) =>
+    private static string? AssignmentBlocker(Character npc) =>
         !IsNpc(npc) ? "not a bot" :
-        !ResponseEligibility.CanWork(npc) || npc.CurrentHull == null ? "unavailable" :
-        !tasks.Managed(npc) && ThreatAvoidance.HasEmergencyWork(npc) ? "emergency" :
-        npc.AIController is not HumanAIController ai || ResponseTasks.IsFeasible(ai.ObjectiveManager.CurrentOrder)
-            ? "current order" : null;
+        !ResponseEligibility.CanWork(npc) || npc.CurrentHull == null ? "unavailable" : null;
 
-    private (Plan Choice, RadiationPlan Plan)? FindPlan(Character npc, Character target, bool shower, Treatment? current = null, PlanningState? state = null)
+    private Plan? FindPlan(Character npc, Character target, bool shower, Treatment? current = null)
     {
-        if (RadiationBlocker(npc, target) != null) { return null; }
         if (target.CurrentHull == null || !shower && !ThreatAvoidance.IsSafeFor(npc, target.CurrentHull))
         {
             if (Diagnostics.Enabled)
@@ -222,68 +189,46 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
             }
             return null;
         }
+        var field = planner.For(npc);
+        bool NeedsGear(Item item) => field.NeedsProtection(item, ResponseTaskKind.Treatment);
         var supplies = Item.ItemList.Where(item => (IsChargedTank(item) || (shower ?
                  item.Prefab.Identifier == ShowerId : item.Prefab.Identifier == SprayerId)) && !IsReserved(item, current) &&
-            tasks.CanPlan(item, npc) && state?.Consumed.Contains(item) != true).ToArray();
-        var tanks = supplies.Where(item => IsChargedTank(item) && IsLooseTank(item)).ToArray();
-        var suits = OutpostEquipment.FindSuits(Item.ItemList, npc, tasks)
-            .Where(item => !IsReserved(item, current) && !npc.HasEquippedItem(item) &&
-                OutpostEquipment.HasPickupRoute(npc, item)).ToArray();
+            tasks.CanPlan(item, npc)).ToArray();
+        var tanks = supplies.Where(item => IsChargedTank(item) && IsLooseTank(item) &&
+            Room(AccessPoint(item)) is { } place && ThreatAvoidance.IsSafeFor(npc, place) &&
+            OutpostEquipment.CanApproach(npc, item)).ToArray();
         var devices = supplies.Where(item => !retries.ContainsKey((npc, item)) &&
-            (shower ? CanUseShower(npc, item) : IsSprayer(item)) &&
-            (LoadedTank(item) is not { } installed || (!IsReserved(installed, current) && state?.Consumed.Contains(installed) != true))).OrderBy(item =>
+            (shower ? CanUseShower(npc, item) : IsSprayer(item) &&
+                (item.GetRootInventoryOwner() == npc || OutpostEquipment.CanApproach(npc, item))) &&
+            (LoadedTank(item) is not { } installed || !IsReserved(installed, current))).OrderBy(NeedsGear).ThenBy(item =>
             Vector2.DistanceSquared(AccessPoint(item).WorldPosition, npc.WorldPosition)).ThenBy(item => item.ID);
-        var choices = devices.SelectMany(device => (LoadedTank(device) is { } loaded
-                ? new[] { loaded }
-                : tanks.OrderBy(tank => Vector2.DistanceSquared(AccessPoint(tank).WorldPosition, npc.WorldPosition))
-                    .ThenBy(tank => tank.ID).GroupBy(tank => OutpostEquipment.SupplyTier(tank, npc))
-                    .SelectMany(group => group.Take(4)))
-            .Select(tank => new Plan(device, tank, null))).ToArray();
-        if (choices.Length == 0)
+        var spare = tanks.OrderBy(NeedsGear).ThenBy(tank => Vector2.DistanceSquared(AccessPoint(tank).WorldPosition, npc.WorldPosition))
+            .ThenBy(tank => tank.ID).FirstOrDefault();
+        foreach (var device in devices)
         {
-            if (Diagnostics.Enabled)
-            {
-                try
-                {
-                    DebugTelemetry.Current?.Reject(npc, target, "no available device and tank");
-                }
-                catch (System.Exception error) { Diagnostics.Fault(error); }
-            }
-            return null;
+            if ((LoadedTank(device) ?? spare) is { } tank) { return new(device, tank); }
         }
-        var gear = suits.GroupBy(item => OutpostEquipment.SupplyTier(item, npc))
-            .SelectMany(group => group.Take(2)).ToArray();
-        var variants = choices.SelectMany(choice => gear.Select(suit => choice with { Suit = suit }).Prepend(choice));
-        foreach (var tier in SupplyTiers(npc, variants))
+        if (Diagnostics.Detailed)
         {
-            if (Evaluate(npc, target, shower, tier, state) is { } selected) { return selected; }
+            try { DebugTelemetry.Current?.Reject(npc, target, "no available device and tank"); }
+            catch (System.Exception error) { Diagnostics.Fault(error); }
         }
         return null;
-    }
-
-    // A loaded sprayer is one pickup even though its tank is reserved separately.
-    private static IEnumerable<IGrouping<int, Plan>> SupplyTiers(Character npc, IEnumerable<Plan> plans)
-    {
-        // One voluntary handoff costs more than all three pickups from bodies.
-        return plans.GroupBy(plan => Cost(plan.Device) + Cost(plan.Suit) +
-            (plan.Tank.ParentInventory?.Owner == plan.Device ? 0 : Cost(plan.Tank))).OrderBy(group => group.Key);
-
-        int Cost(Item? item) => OutpostEquipment.SupplyTier(item, npc) switch { 2 => 4, 1 => 1, _ => 0 };
     }
 
     private bool TryReplacePlan(Treatment job)
     {
         var npc = job.Worker;
-        if (!job.CanWork || !NeedsTreatment(job.Target) || FindPlan(npc, job.Target, job.Shower, job)?.Choice is not { } replacement ||
-            replacement == job.CurrentPlan || !tasks.Reserve(npc, job, replacement.Device, replacement.Tank, replacement.Suit))
+        if (!job.CanWork || !NeedsTreatment(job.Target) || FindPlan(npc, job.Target, job.Shower, job) is not { } replacement ||
+            replacement == job.CurrentPlan || !tasks.Reserve(npc, job, replacement.Device, replacement.Tank))
         {
             return false;
         }
         var previous = job.CurrentPlan;
         if (previous.Device != replacement.Device) { job.Release(); }
-        foreach (var item in new[] { previous.Device, previous.Tank, previous.Suit })
+        foreach (var item in new[] { previous.Device, previous.Tank })
         {
-            if (item != replacement.Device && item != replacement.Tank && item != replacement.Suit)
+            if (item != replacement.Device && item != replacement.Tank)
             {
                 tasks.ReleaseItem(job, item);
             }
@@ -301,35 +246,12 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
         return true;
     }
 
-    private Item? FindRefill(Treatment job) => SupplyTiers(job.Worker,
-        Item.ItemList.Where(item => IsChargedTank(item) && IsLooseTank(item) && !IsReserved(item, job) &&
-            tasks.CanPlan(item, job.Worker))
-        .OrderBy(item => Vector2.DistanceSquared(AccessPoint(item).WorldPosition, job.Worker.WorldPosition))
-        .ThenBy(item => item.ID).Select(item => new Plan(job.Device, item, null)))
-        .Select(tier => Evaluate(job.Worker, job.Target, job.Shower, tier)?.Choice.Tank).FirstOrDefault(item => item != null);
-
-    private (Plan Choice, RadiationPlan Plan)? Evaluate(Character npc, Character target, bool shower,
-        IEnumerable<Plan> choices, PlanningState? state = null) => planner.Choose(npc, target, npc.CurrentHull?.Submarine,
-        shower ? RouteProfile.Shower : RouteProfile.Spray, choices.Select(choice =>
-            new RadiationRoutePlanner.Variant<Plan>(choice, Steps(choice, npc, target, shower).ToArray())),
-        room => ThreatAvoidance.IsSafeFor(npc, room), state: state);
-
-    private static IEnumerable<RadiationTravel> Steps(Plan choice, Character worker, Character target, bool shower)
-    {
-        if (choice.Suit is { } suit && !worker.HasEquippedItem(suit))
-        {
-            yield return new RadiationTravel(AccessPoint(suit), TravelStep.Suit, suit, SuitAfter: suit, Pickup: true);
-        }
-        if (LoadedTank(choice.Device) == null && choice.Tank.GetRootInventoryOwner() != worker)
-        {
-            yield return new RadiationTravel(AccessPoint(choice.Tank), TravelStep.Tank, choice.Tank, Pickup: true);
-        }
-        yield return new RadiationTravel(AccessPoint(choice.Device), shower ? TravelStep.Shower : TravelStep.Sprayer, choice.Device, Pickup: !shower);
-        if (!shower)
-        {
-            yield return new RadiationTravel(target, TravelStep.Patient, target, CloseEnough: choice.Device.GetComponent<RepairTool>()?.Range * SprayApproachFraction ?? 0);
-        }
-    }
+    private Item? FindRefill(Treatment job) => Item.ItemList
+        .Where(item => IsChargedTank(item) && IsLooseTank(item) && !IsReserved(item, job) &&
+            tasks.CanPlan(item, job.Worker) && Room(AccessPoint(item)) is { } room && ThreatAvoidance.IsSafeFor(job.Worker, room))
+        .OrderBy(item => planner.For(job.Worker).NeedsProtection(item, ResponseTaskKind.Treatment))
+        .ThenBy(item => Vector2.DistanceSquared(AccessPoint(item).WorldPosition, job.Worker.WorldPosition))
+        .ThenBy(item => item.ID).FirstOrDefault();
 
     private bool IsReserved(Item item, Treatment? except = null) => tasks.IsReserved(item, except);
 
@@ -350,9 +272,8 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
     private bool Assign(Character npc, Episode episode, Plan plan, bool shower)
     {
         var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
-        if (RadiationBlocker(npc, episode.Target) != null) { return false; }
         var job = new Treatment(this, npc, manager, episode, plan, shower);
-        if (!tasks.Reserve(npc, job, plan.Device, plan.Tank, plan.Suit))
+        if (!tasks.Reserve(npc, job, plan.Device, plan.Tank))
         {
             if (Diagnostics.Enabled)
             {
@@ -374,8 +295,6 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
             return false;
         }
         jobs.Add(npc, job);
-        // Treatment checks device access when the native manager sorts the new objective.
-        tasks.ReviewPickups(npc);
         if (Diagnostics.Enabled)
         {
             try
@@ -394,18 +313,13 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
     {
         if (!jobs.Remove(job.Worker)) { return; }
         if (ResponseTrace.Enabled) { ResponseTrace.Write(() => $"stop npc={job.Worker.ID} room={job.Worker.CurrentHull?.ID} retry={retry} abandoned={job.Abandon} complete={job.IsCompleted}"); }
-        var hazard = job.IsCompleted || job.Worker.Removed ? null : RadiationBlocker(job.Worker, job.Target, report: true);
-        tasks.Reason(job.Worker, hazard ?? (job.IsCompleted ? "completed" : job.NoSprayPosition ? "No reachable spray position" :
-            job.RouteRejected ? "route rejected" :
-            job.FailureReason ?? (retry ? "abandoned, device cooldown" : "treatment conditions invalid")));
+        tasks.Reason(job.Worker, job.IsCompleted ? "completed" : job.NoSprayPosition ? "No reachable spray position" :
+            job.FailureReason ?? (retry ? "abandoned, device cooldown" : "treatment conditions invalid"));
         // Give consecutive patients a chance to reuse the equipment before the end-of-update drop.
         if (job.IsCompleted) { nextSearch = 0; }
         tasks.End(job.Worker, job);
         tasks.Release(job);
         job.Release();
-        job.Manager.Objectives.Remove(job);
-        if (!job.Worker.Removed && !job.Worker.IsDead) { job.Manager.SortObjectives(); }
-        if (hazard != null) { return; }
         if (job.NoSprayPosition && episodes.TryGetValue(job.Target, out var episode))
         {
             episode.SprayRetryAfter[job.Worker] = Timing.TotalTimeUnpaused + 5;
@@ -415,7 +329,6 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
 
     private bool Reserve(Treatment job, Item item) => tasks.Reserve(job.Worker, job, item);
 
-    private void ReviewPickups(Character worker) => tasks.ReviewPickups(worker);
 
     private void Release(Treatment job, Item? item) => tasks.ReleaseItem(job, item);
 
@@ -459,5 +372,5 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
         internal bool Partial;
     }
 
-    private readonly record struct Plan(Item Device, Item Tank, Item? Suit);
+    private readonly record struct Plan(Item Device, Item Tank);
 }

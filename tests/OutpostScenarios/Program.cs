@@ -6,9 +6,9 @@ using Barotrauma;
 
 internal static class Program
 {
-    private static int Main(string[] args)
+    private static async Task<int> Main(string[] args)
     {
-        if (args.Length != 1 || !File.Exists(".reactor-ai-test"))
+        if (args.Length is not (1 or 4) || !File.Exists(".reactor-ai-test"))
         {
             Console.Error.WriteLine("Run this executable through Test-Mod.ps1 or test-mod.sh in its isolated test directory.");
             return 1;
@@ -28,7 +28,17 @@ internal static class Program
         };
         try
         {
-            return Run();
+            if (args.Length == 4)
+            {
+                var run = CrewDrills.Child(args);
+                return Run(run);
+            }
+            string? filter = Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER");
+            if (filter?.StartsWith("e2e:", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                return await CrewDrills.Batch(filter[4..], game);
+            }
+            return Run(null);
         }
         catch (Exception exception)
         {
@@ -38,7 +48,7 @@ internal static class Program
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static int Run()
+    private static int Run(DrillRun? drill)
     {
         var host = new GameMain(new[] { "-ownerkey", "invalid", "-port", "0", "-queryport", "0", "-public", "false" });
         host.Init();
@@ -72,7 +82,7 @@ internal static class Program
         host.StartServer();
         try
         {
-            return RunScenarios(enhancedReactors.ModVersion.ToString());
+            return RunScenarios(enhancedReactors.ModVersion.ToString(), drill);
         }
         finally
         {
@@ -81,8 +91,13 @@ internal static class Program
         }
     }
 
-    private static int RunScenarios(string erVersion)
+    private static int RunScenarios(string erVersion, DrillRun? drill)
     {
+        if (drill != null)
+        {
+            Rand.SetLocalRandom(drill.Seed);
+            Rand.SetSyncedSeed(drill.Seed);
+        }
         var submarine = SubmarineInfo.SavedSubmarines.First(sub => sub.Name == "Dugong");
         GameMain.GameSession = new GameSession(submarine, CampaignDataPath.CreateRegular("Saves/test.save"),
             GameModePreset.MultiPlayerCampaign, CampaignSettings.Empty, seed: "reactor-ai-test");
@@ -97,8 +112,24 @@ internal static class Program
         var reputation = campaign.Map.CurrentLocation.Reputation ??
             throw new InvalidOperationException("The starting outpost has no reputation.");
         var scenarios = new OutpostScenarios(outpost, reputation, erVersion);
+        if (drill != null)
+        {
+            drill.EnhancedReactors = erVersion;
+            using (scenarios.StartReport(path => drill.Log = Path.GetFileName(path)))
+            {
+                scenarios.RunDrill(drill);
+            }
+            CrewDrills.Save(drill);
+            return 0;
+        }
         using var report = scenarios.StartReport();
-        if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_RADIATION_BENCHMARK") == "1")
+        var benchmark = Environment.GetEnvironmentVariable("ENHANCED_REACTOR_RADIATION_BENCHMARK");
+        if (benchmark == "nodes")
+        {
+            scenarios.RunNodeBenchmark();
+            return 0;
+        }
+        if (benchmark == "1")
         {
             scenarios.RunRadiationBenchmark();
             return 0;

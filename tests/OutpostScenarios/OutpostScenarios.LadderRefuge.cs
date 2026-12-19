@@ -21,7 +21,7 @@ internal sealed partial class OutpostScenarios
         Check(rung.Ladders.Select(npc) && npc.IsClimbing, "Could not start a retreat on the ladder.");
         var goal = (AIObjectiveGoTo)Activator.CreateInstance(TimingType("ThreatAvoidanceMovement"), InternalInstance,
             null, new object?[] { rung.CurrentHull, npc, manager, Enum.Parse(TimingType("AvoidanceMode"), mode),
-                null, null, mode == "GeigerIdle", (Func<Hull, bool>)(_ => true) }, null)!;
+                null, null, mode == "IdleDetour", (Func<Hull, bool>)(_ => true) }, null)!;
         goal.OverridePriority = AIObjectiveManager.HighestOrderPriority;
         manager.AddObjective(goal);
         manager.SortObjectives();
@@ -60,7 +60,7 @@ internal sealed partial class OutpostScenarios
             "A direct order was displaced by patient movement.");
         manager.ClearForcedOrder();
         RunPluginUpdate();
-        var goal = manager.Objectives.FirstOrDefault(g => IsAvoidingThreat(g, "ContaminatedWait"));
+        var goal = manager.Objectives.FirstOrDefault(g => IsAvoidingThreat(g, "ContaminatedWait"))?.CurrentSubObjective;
         Check(goal != null, $"No patient wait. Current goal {manager.CurrentObjective?.DebugTag}.");
         if (scenario == ExitCase.Grounded)
         {
@@ -74,7 +74,7 @@ internal sealed partial class OutpostScenarios
                 manager.SortObjectives();
             });
             Check(!patient.IsClimbing && Vector2.Distance(start, patient.WorldPosition) < 40 &&
-                manager.Objectives.Contains(goal!), "A grounded patient moved or repeatedly restarted the wait.");
+                manager.Objectives.Any(o => o.CurrentSubObjective == goal), "A grounded patient moved or repeatedly restarted the wait.");
             return;
         }
         if (scenario is ExitCase.Descent or ExitCase.Adjacent or ExitCase.Unsafe)
@@ -105,7 +105,7 @@ internal sealed partial class OutpostScenarios
         {
             Until(() => Property(goal, "ExitingLadder") is true, 2, "Patient did not start leaving ladder.");
             var replacement = HoldPosition(patient);
-            Until(() => manager.CurrentObjective == replacement && !manager.Objectives.Contains(goal!), 2,
+            Until(() => manager.CurrentObjective == replacement && !manager.Objectives.Any(o => o.CurrentSubObjective == goal), 2,
                 "Ladder movement ignored a player order.");
             return;
         }

@@ -118,7 +118,8 @@ internal sealed partial class IndirectRadiationResponse
                 listener.Known.TryGetValue(source.Key, out var known) && !known.ClearedLocation &&
                 SameArea(known.Place, place) && known.LastSeen.Level >= source.Level) { continue; }
             var observation = source.IsRod ? sources.Rods[(Item)source.Entity].Description :
-                new RadiationThreat(source.Key, place, source.Range, source.Level);
+                new RadiationThreat(source.Key, place, source.Range, source.Level)
+                    { Profile = RadiationSourceProfile.Sample(source.Entity, source.Range, source.Level) };
             RecordObservation(observation, scope, new[] { npc }, now,
                 npc == state.Patient ? ObservationMethod.Symptoms : ObservationMethod.PlayerSymptoms);
             if (Diagnostics.Enabled)

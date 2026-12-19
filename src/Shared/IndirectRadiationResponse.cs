@@ -35,6 +35,7 @@ internal sealed partial class IndirectRadiationResponse
     internal IEnumerable<RadiationThreat> DebugThreats =>
         threats.Values.Where(t => !t.Cleared).Select(t => t.Current);
 
+    internal readonly MerchantSafety Merchants = new();
     internal int Samples { get; private set; }
     internal int SourceScans { get; private set; }
     internal int RefugeSearches { get; private set; }
@@ -55,6 +56,8 @@ internal sealed partial class IndirectRadiationResponse
                 .Select(known => known.Threat.Key.Entity).OfType<Character>()
             : Enumerable.Empty<Character>();
 
+    internal bool HasMemory(Character npc) => listeners.TryGetValue(npc, out var listener) && listener.Known.Count > 0;
+
     internal RadiationThreat[] PlanningKnowledge(Character npc, Submarine? taskScope)
     {
         var scope = Scope(npc.CurrentHull) ?? taskScope;
@@ -67,44 +70,8 @@ internal sealed partial class IndirectRadiationResponse
             .Select(known => known.LastSeen with { Place = known.PlanningPlace }).ToArray();
     }
 
-    internal (RadiationLevel Task, RadiationLevel Environment, Entity? Source) TreatmentLevels(Character npc, Hull room)
-    {
-        RadiationLevel task = RadiationLevel.Quiet, environment = RadiationLevel.Quiet;
-        Entity? source = null;
-        if (listeners.TryGetValue(npc, out var listener) && listener.Scope == Scope(npc.CurrentHull))
-        {
-            foreach (var known in listener.Known.Values)
-            {
-                if (known.ClearedLocation || known.PlanningPlace.Room != room) { continue; }
-                var threat = known.LastSeen;
-                if (threat.Key.Entity is Character)
-                {
-                    if (threat.Level > task) { task = threat.Level; }
-                }
-                else if (threat.Level > environment)
-                {
-                    environment = threat.Level;
-                    source = threat.Key.Entity;
-                }
-            }
-        }
-        return (task, environment, source);
-    }
-
-    internal Hull? KnownRodRoom(Character npc, Item rod) =>
-        KnownRodPlace(npc, rod)?.Room;
-
-    internal ThreatPlace? KnownRodPlace(Character npc, Item rod) =>
-        KnownRod(npc, rod)?.PlanningPlace;
-
     internal bool KnowsRodAt(Character npc, Item rod, Hull? room) =>
         KnownRod(npc, rod) is { } known && known.Place.Room == room;
-
-    internal IEnumerable<Item> KnownRods(Character npc) =>
-        listeners.TryGetValue(npc, out var listener) && listener.Scope == Scope(npc.CurrentHull)
-            ? listener.Known.Values.Where(known => known.Threat.Key.Kind == RadiationThreatKind.ExposedRod &&
-                    IsDangerFor(npc, known)).Select(known => known.Threat.Key.Entity).OfType<Item>()
-            : Enumerable.Empty<Item>();
 
     private Knowledge? KnownRod(Character npc, Item rod) =>
         listeners.TryGetValue(npc, out var listener) && listener.Scope == Scope(npc.CurrentHull) &&
@@ -177,8 +144,8 @@ internal sealed partial class IndirectRadiationResponse
                 if (npc == target) { avoidance.Stop(npc, AvoidanceMode.ContaminatedWait); }
                 if (!listener.Known.Values.Any(known => IsDangerFor(npc, known)))
                 {
-                    avoidance.Stop(npc, AvoidanceMode.Geiger);
-                    avoidance.Stop(npc, AvoidanceMode.GeigerIdle);
+                    avoidance.Stop(npc, AvoidanceMode.Withdrawal);
+                    avoidance.Stop(npc, AvoidanceMode.IdleDetour);
                 }
             }
         }
@@ -223,6 +190,11 @@ internal sealed partial class IndirectRadiationResponse
         events.Raised += occurrence =>
         {
             if (occurrence is ThreatSourceEliminated eliminated) { ClearSource(eliminated.Key); }
+            // A pending bid may still point straight at a newly reported source.
+            if (occurrence is ThreatKnowledgeChanged change && listeners.TryGetValue(change.Npc, out var listener))
+            {
+                listener.RetryAt = 0;
+            }
         };
     }
 
@@ -348,16 +320,18 @@ internal sealed partial class IndirectRadiationResponse
         {
             if (npc.Removed || npc.IsDead ||
                 (listener.Known.Count == 0 && IsAwaitingSelfTreatment?.Invoke(npc) != true &&
-                    avoidance.Get(npc, AvoidanceMode.Geiger) == null &&
+                    avoidance.Get(npc, AvoidanceMode.Withdrawal) == null &&
                     avoidance.Get(npc, AvoidanceMode.ContaminatedWait) == null &&
-                    avoidance.Get(npc, AvoidanceMode.GeigerIdle) == null))
+                    avoidance.Get(npc, AvoidanceMode.IdleDetour) == null))
             {
+                Merchants.Clear(npc);
                 StopMovement(npc);
                 listeners.Remove(npc);
                 continue;
             }
             if (Scope(npc.CurrentHull) is not { } scope || !CanListen(npc, scope))
             {
+                Merchants.Clear(npc);
                 StopMovement(npc);
                 continue;
             }
@@ -372,9 +346,10 @@ internal sealed partial class IndirectRadiationResponse
 
     internal void Reset()
     {
-        avoidance.Reset(AvoidanceMode.Geiger);
-        avoidance.Reset(AvoidanceMode.GeigerIdle);
+        avoidance.Reset(AvoidanceMode.Withdrawal);
+        avoidance.Reset(AvoidanceMode.IdleDetour);
         avoidance.Reset(AvoidanceMode.ContaminatedWait);
+        Merchants.Reset();
         listeners.Clear();
         awareness.Clear();
         sicknessMaximum = null;
@@ -392,8 +367,8 @@ internal sealed partial class IndirectRadiationResponse
 
     private void StopMovement(Character npc)
     {
-        avoidance.Stop(npc, AvoidanceMode.Geiger);
-        avoidance.Stop(npc, AvoidanceMode.GeigerIdle);
+        avoidance.Stop(npc, AvoidanceMode.Withdrawal);
+        avoidance.Stop(npc, AvoidanceMode.IdleDetour);
         avoidance.Stop(npc, AvoidanceMode.ContaminatedWait);
     }
 
@@ -459,8 +434,11 @@ internal sealed partial class IndirectRadiationResponse
         }
         foreach (var (entity, match) in matched)
         {
-            Observe(new ThreatKey(RadiationThreatKind.GeigerDetected, entity), match.Place, scope, witnesses,
-                level > match.Level ? level : match.Level, match.Range, now);
+            // A loud overlapping pulse must not amplify each identified emitter.
+            var reading = new RadiationThreat(new(RadiationThreatKind.GeigerDetected, entity), match.Place,
+                match.Range, level > match.Level ? level : match.Level)
+                { Profile = RadiationSourceProfile.Sample(entity, match.Range, match.Level) };
+            RecordObservation(reading, scope, witnesses, now, ObservationMethod.Geiger);
             if (matched.Count == 1 && !explicitRod && entity is Character character && RadiationSources.IsContaminatedEmitter(character))
             {
                 if (history == null) { counterHistory[counter] = history = new CounterHistory(carrier); }
@@ -551,7 +529,8 @@ internal sealed partial class IndirectRadiationResponse
         {
             detectedAgain = threat.ClearedLocations.RemoveAll(old => SameArea(old, place)) > 0;
             change = detectedAgain ? new ThreatDetected(observation) :
-                !SameArea(threat.Place, place) || threat.Current.Level != observation.Level ? new ThreatMoved(observation) : null;
+                !SameArea(threat.Place, place) || threat.Current.Level != observation.Level ||
+                threat.Current.Profile != observation.Profile ? new ThreatMoved(observation) : null;
         }
         threat.Scope = scope;
         // Spray planning needs the live patient. A historical report only provides a search location.
@@ -733,7 +712,8 @@ internal sealed partial class IndirectRadiationResponse
         else
         {
             bool rediscovered = known.ClearedLocation;
-            bool moved = !SameArea(known.Place, threat.Place) || known.LastSeen.Level != threat.Current.Level;
+            bool moved = !SameArea(known.Place, threat.Place) || known.LastSeen.Level != threat.Current.Level ||
+                known.LastSeen.Profile != threat.Current.Profile;
             known.LastSeen = threat.Current;
             known.ClearedLocation = false;
             known.Movement.Update(known.Place, Timing.TotalTimeUnpaused);
@@ -776,128 +756,120 @@ internal sealed partial class IndirectRadiationResponse
             }
         }
 
-        var manager = ai.ObjectiveManager;
-        var objective = manager.CurrentObjective;
-        var task = avoidance.Get(npc, AvoidanceMode.Geiger);
+        var objective = ResponseObjectives.Executor(ai.ObjectiveManager);
+        var task = avoidance.Get(npc, AvoidanceMode.Withdrawal);
         var wait = avoidance.Get(npc, AvoidanceMode.ContaminatedWait);
-        var idleDetour = avoidance.Get(npc, AvoidanceMode.GeigerIdle);
-        if (!avoidance.Busy(npc) && (npc.IsIncapacitated || npc.IsHandcuffed || ResponseTasks.IsFeasible(manager.CurrentOrder) ||
-            ThreatAvoidance.HasEmergencyWork(npc) ||
-            (objective is { Abandon: false, IsCompleted: false } && objective != task?.Goal && objective != wait?.Goal &&
-                objective != idleDetour?.Goal &&
-                !ResponseObjectives.Background(npc, manager, objective))))
+        var idleDetour = avoidance.Get(npc, AvoidanceMode.IdleDetour);
+        bool danger = avoidance.NeedsRetreat(npc);
+        Merchants.Review(npc, ai, avoidance.Planner, danger);
+        if (!ResponseEligibility.CanWork(npc))
         {
             StopMovement(npc);
             return;
         }
 
-        bool HasRod(Hull hull) => listener.Known.Values.Any(known => known.Threat.Key.Kind == RadiationThreatKind.ExposedRod &&
-            IsDangerFor(npc, known) && known.PlanningPlace.Room == hull);
-        bool Blocked(Hull hull) => listener.Known.Values.Any(known => IsDangerFor(npc, known) &&
-                (known.PlanningPlace.Room == hull || known.Movement.Crossing(hull, Timing.TotalTimeUnpaused)));
-        bool danger = listener.Known.Values.Any(known => known.Threat.Key.Kind != RadiationThreatKind.ExposedRod &&
-            IsDangerFor(npc, known) && known.PlanningPlace.Room == room);
-        if (NeedsSelfTreatment(npc) && !danger && ThreatAvoidance.IsSafeFor(npc, room) && !HasRod(room))
+        bool Blocked(WayPoint point) => avoidance.Unsafe(npc, point);
+        if (NeedsSelfTreatment(npc) && !danger && ThreatAvoidance.IsSafeFor(npc, room))
         {
-            avoidance.Stop(npc, AvoidanceMode.Geiger);
-            avoidance.Stop(npc, AvoidanceMode.GeigerIdle);
+            avoidance.Stop(npc, AvoidanceMode.Withdrawal);
+            avoidance.Stop(npc, AvoidanceMode.IdleDetour);
             if (wait?.Goal is { ExitingLadder: true, Abandon: false }) { return; }
-            avoidance.Move(npc, room, room, AvoidanceMode.ContaminatedWait,
-                allowNode: point => point.CurrentHull is { } hull && !Blocked(hull));
+            avoidance.Move(npc, room, AvoidanceMode.ContaminatedWait,
+                allowNode: point => point.CurrentHull != null && !Blocked(point));
             return;
         }
         avoidance.Stop(npc, AvoidanceMode.ContaminatedWait);
-        if (task != null && (task.Hold ? danger : !task.HasArrived(npc)) && avoidance.ValidRefuge(npc, task))
+        if (danger && task != null && avoidance.ValidRefuge(npc, task))
         {
             return;
         }
-        avoidance.Stop(npc, AvoidanceMode.Geiger);
+        avoidance.Stop(npc, AvoidanceMode.Withdrawal);
         if (!danger)
         {
             GuardIdleRoute(npc, listener, room, ai, objective as AIObjectiveIdle, idleDetour, Blocked, now);
             return;
         }
-        avoidance.Stop(npc, AvoidanceMode.GeigerIdle);
+        avoidance.Stop(npc, AvoidanceMode.IdleDetour);
         if (now < listener.RetryAt) { return; }
         // Throttle failed searches and pending requests. A successful start must not delay a later restart.
         listener.RetryAt = now + 2;
         RefugeSearches++;
-        var plan = avoidance.FindRefuge(npc, room);
+        bool station = room.Submarine.Info.IsOutpost;
+        var plan = avoidance.FindRefuge(npc, room, ignoreClosedGaps: station || npc.IsEscorted);
+        if (station && (plan == null || plan.Hold) && Merchants.IsMerchant(npc))
+        {
+            plan = avoidance.FindRefuge(npc, room) ?? plan;
+        }
         if (plan == null) { return; }
-        avoidance.Move(npc, plan.Destination, room, AvoidanceMode.Geiger, hold: plan.Destination == room,
+        avoidance.Move(npc, plan.Destination, AvoidanceMode.Withdrawal,
             onStarted: () => listener.RetryAt = 0, plan: plan);
     }
 
     private void GuardIdleRoute(Character npc, Listener listener, Hull room, HumanAIController ai, AIObjectiveIdle? idle,
-        ThreatAvoidance.Task? detour, Func<Hull, bool> blocked, double now)
+        ThreatAvoidance.Task? detour, Func<WayPoint, bool> blocked, double now)
     {
         if (!listener.Known.Values.Any(known => IsDangerFor(npc, known)))
         {
-            avoidance.Stop(npc, AvoidanceMode.GeigerIdle);
+            avoidance.Stop(npc, AvoidanceMode.IdleDetour);
             return;
         }
         if (detour != null)
         {
-            if (detour.SourceRoom is not { } avoided || !blocked(avoided) ||
-                !ThreatAvoidance.IsSafeFor(npc, detour.Refuge) || blocked(detour.Refuge))
+            if (detour.AvoidedNode is not { Removed: false } avoided || !blocked(avoided) ||
+                !ThreatAvoidance.IsSafeFor(npc, detour.Refuge) || detour.Anchor != null && blocked(detour.Anchor))
             {
-                avoidance.Stop(npc, AvoidanceMode.GeigerIdle);
+                avoidance.Stop(npc, AvoidanceMode.IdleDetour);
                 return;
             }
             if (!detour.Goal.Abandon && !detour.Goal.IsCompleted &&
                 (detour.Hold ? now < detour.Until || detour.Goal.ExitingLadder : !detour.HasArrived(npc)) &&
-                UnsafePathRoom(ai, blocked) == null) { return; }
-            avoidance.Stop(npc, AvoidanceMode.GeigerIdle);
+                UnsafePathNode(ai, blocked) == null) { return; }
+            avoidance.Stop(npc, AvoidanceMode.IdleDetour);
             if (!detour.Hold && detour.HasArrived(npc)) { return; }
         }
 
-        Hull? unsafeRoom = detour?.SourceRoom;
+        WayPoint? unsafeNode = detour?.AvoidedNode;
         if (idle != null)
         {
-            unsafeRoom = idle.TargetHull is { } target && blocked(target) ? target : UnsafePathRoom(ai, blocked);
-            // Free wandering may have no path when it reaches the lip of a ladder or an open doorway.
-            if (unsafeRoom == null && ai.PathSteering.CurrentPath is not { Unreachable: false, Finished: false })
+            unsafeNode = UnsafePathNode(ai, blocked);
+            if (unsafeNode == null && ai.PathSteering.CurrentPath is not { Unreachable: false, Finished: false })
             {
-                unsafeRoom = Gap.GapList.Where(gap => gap.IsRoomToRoom &&
+                if (idle.TargetHull is { } target &&
+                    avoidance.Planner.Nodes.Nearest(target, target.WorldPosition) is { } end && blocked(end))
+                {
+                    unsafeNode = end;
+                }
+                // Free wandering may not have a path at a doorway or ladder.
+                unsafeNode ??= Gap.GapList.Where(gap => gap.IsRoomToRoom &&
                         Vector2.DistanceSquared(gap.WorldPosition, npc.WorldPosition) <= 100 * 100 &&
                         gap.linkedTo.Contains(room))
-                    .SelectMany(gap => gap.linkedTo.OfType<Hull>())
-                    .FirstOrDefault(hull => hull != room && blocked(hull));
+                    .SelectMany(gap => gap.linkedTo.OfType<Hull>().Where(h => h != room)
+                        .Select(h => avoidance.Planner.Nodes.Nearest(h, gap.WorldPosition)))
+                    .OfType<WayPoint>().FirstOrDefault(blocked);
             }
         }
-        if (unsafeRoom == null) { return; }
+        if (unsafeNode == null) { return; }
 
-        ai.SteeringManager.Reset();
-        ai.PathSteering.ResetPath();
-        idle?.Reset();
-        var anchor = avoidance.FindGroundDestination(npc, room, blocked, allowCurrentRoom: false);
-        bool hold = anchor == null;
+        var anchor = avoidance.FindGroundDestination(npc, room);
+        bool hold = anchor == null || anchor == avoidance.Planner.For(npc).Current().Node;
         var refuge = anchor?.CurrentHull ?? room;
-        if (!ThreatAvoidance.IsSafeFor(npc, refuge) || blocked(refuge)) { return; }
-        avoidance.Move(npc, refuge, unsafeRoom, AvoidanceMode.GeigerIdle, hold ? now + 2 : double.PositiveInfinity,
-            anchor, point => point.CurrentHull is { } hull && !blocked(hull), hold);
+        if (!ThreatAvoidance.IsSafeFor(npc, refuge)) { return; }
+        avoidance.Move(npc, refuge, AvoidanceMode.IdleDetour, hold ? now + 2 : double.PositiveInfinity,
+            hold ? null : anchor, point => point.CurrentHull != null && !blocked(point), hold, onStarted: () =>
+            {
+                ai.SteeringManager.Reset();
+                ai.PathSteering.ResetPath();
+                idle?.Reset();
+            }, avoidedNode: unsafeNode);
     }
 
-    private static Hull? UnsafePathRoom(HumanAIController ai, Func<Hull, bool> blocked) =>
+    private static WayPoint? UnsafePathNode(HumanAIController ai, Func<WayPoint, bool> blocked) =>
         ai.PathSteering.CurrentPath is { Unreachable: false, Finished: false } path
-            ? path.Nodes.Skip(Math.Max(0, path.CurrentIndex)).Select(point => point.CurrentHull).OfType<Hull>().FirstOrDefault(blocked)
+            ? path.Nodes.Skip(Math.Max(0, path.CurrentIndex)).FirstOrDefault(blocked)
             : null;
 
-    internal bool IsKnownDanger(Character npc, Hull room) =>
-        listeners.TryGetValue(npc, out var listener) && IsKnownDanger(npc, listener, room, room.WorldPosition);
-
-    internal bool IsPendingDanger(Character npc, Hull room) => listeners.TryGetValue(npc, out var listener) &&
-        listener.Known.Values.Any(known => IsDangerFor(npc, known) && known.Movement.Crossing(room, Timing.TotalTimeUnpaused));
-
-    private static bool IsKnownDanger(Character npc, Listener listener, Hull room, Vector2 position) =>
-        listener.Known.Values.Any(known => IsDangerFor(npc, known) && known.PlanningPlace.Room == room &&
-            (known.Threat.Key.Kind == RadiationThreatKind.ExposedRod ||
-             Vector2.DistanceSquared(position, known.PlanningPlace.WorldPosition) <= known.LastSeen.Range * known.LastSeen.Range));
-
     private static bool IsDangerFor(Character npc, Knowledge known) => !known.ClearedLocation &&
-        known.LastSeen.Level >= RadiationLevel.Medium && known.Threat.Key.Entity != npc &&
-        (known.Threat.Key.Kind != RadiationThreatKind.ExposedRod || known.Threat.Key.Entity is not Item rod ||
-         ExposedRod.GetCarrier(rod) != npc);
+        known.LastSeen.Level != RadiationLevel.Quiet && known.Threat.Key.Entity != npc;
 
     private static bool CanObserve(Character observer, Entity entity) =>
         (entity is not Item { ParentInventory: not null } item ||

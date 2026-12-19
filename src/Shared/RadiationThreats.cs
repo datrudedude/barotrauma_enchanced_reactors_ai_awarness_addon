@@ -16,7 +16,12 @@ internal readonly record struct ThreatPlace(Hull Room, Vector2 Offset)
     internal static ThreatPlace At(Hull room, Vector2 worldPosition) => new(room, worldPosition - room.WorldPosition);
 }
 
-internal readonly record struct RadiationThreat(ThreatKey Key, ThreatPlace? Place, float Range, RadiationLevel Level);
+internal readonly record struct RadiationThreat(ThreatKey Key, ThreatPlace? Place, float Range, RadiationLevel Level)
+{
+    // Range is retained for incident proximity. Planning uses the physical profile.
+    internal RadiationSourceProfile Profile { get; init; } = Key.Kind == RadiationThreatKind.ExposedRod && Key.Entity is Item rod
+        ? RadiationSourceProfile.Rod(rod) : RadiationSourceProfile.Band(Range, Level);
+}
 
 internal sealed record ExposedRod(Item Rod, Hull? Room, Character? Carrier, RadiationThreat Description)
 {

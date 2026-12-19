@@ -4,6 +4,7 @@
     <DefineConstants>$(DefineConstants);CLIENT</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="ManualRod.cs" Condition="'$(Configuration)' != 'Debug'" />
     <BarotraumaReference Include="$(BarotraumaDir)/MonoGame.Framework.$(BarotraumaPlatform).NetStandard.dll" />
     <BarotraumaReference Include="$(BarotraumaDir)/System.Reflection.Metadata.dll" />
   </ItemGroup>

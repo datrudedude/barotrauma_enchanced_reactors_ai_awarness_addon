@@ -12,10 +12,12 @@ internal sealed partial class ThreatAvoidanceMovement
     private readonly Func<WayPoint, bool>? allowed;
     private readonly Func<Hull, bool> radiationSafe;
     private readonly Dictionary<WayPoint, double> missed = new();
+    internal Dictionary<WayPoint, double> MissedLandings => missed;
     private LandingTravel? travel;
     private double nextSearch;
     private double nextSafetyCheck;
     private bool descend;
+    internal Func<WayPoint, bool>? LandingSafe { get; init; }
     internal bool ExitingLadder { get; private set; }
 
     // Keep the original personal objective and its priority during the last few steps.
@@ -23,21 +25,31 @@ internal sealed partial class ThreatAvoidanceMovement
     {
         if (!ExitingLadder && (!character.IsClimbing || character.CurrentHull != destination))
         {
-            if (Plan is { } plan)
+            if (Plan != null && character.CurrentHull == destination && (Plan.Hold || AtAnchor))
             {
-                if (character.CurrentHull == destination)
+                PathSteering.ResetPath();
+                SteeringManager.Reset();
+                return;
+            }
+            // Native steering may finish on the near side of a doorway. Close the
+            // last few steps on clear, level ground; never force a blocked crossing.
+            if (anchorPoint is { Removed: false } point &&
+                PathSteering.CurrentPath is { Finished: true, Unreachable: false } path &&
+                path.Nodes.Count > 0 && path.Nodes[^1] == point && !character.IsClimbing && !AtAnchor)
+            {
+                Vector2 delta = point.WorldPosition - character.WorldPosition;
+                if (Math.Abs(delta.X) is > 1 and < 110 && Math.Abs(delta.Y) < 45 &&
+                    Submarine.CheckVisibility(character.SimPosition, point.SimPosition) == null)
                 {
-                    PathSteering.ResetPath();
-                    SteeringManager.Reset();
-                    return;
+                    SteeringManager.SteeringManual(deltaTime, new Vector2(Math.Sign(delta.X), 0));
                 }
-                RadiationRoutePlanner.Install(HumanAIController, character, plan.Route);
+                else { Abandon = true; }
+                return;
             }
             base.Act(deltaTime);
             return;
         }
-        if (character.IsPlayer || !ResponseEligibility.CanWork(character) || character.CurrentHull is not { } room ||
-            ResponseTasks.HasPlayerOrder(character) || ThreatAvoidance.HasEmergencyWork(character)) { return; }
+        if (character.IsPlayer || !ResponseEligibility.CanWork(character) || character.CurrentHull is not { } room) { return; }
         if (!character.IsClimbing && character.AnimController.OnGround)
         {
             TraceLanding("grounded", travel?.Point);
@@ -81,8 +93,7 @@ internal sealed partial class ThreatAvoidanceMovement
         if (travel != null)
         {
             travel.TryComplete(deltaTime);
-            if (travel.Abandon || travel.IsCompleted && character.IsClimbing ||
-                travel.Progress.IsStalled(character, travel.Point, true, now))
+            if (travel.Abandon || travel.IsCompleted && character.IsClimbing)
             {
                 TraceLanding("reselect", travel.Point);
                 missed[travel.Point] = now + 12;
@@ -92,10 +103,17 @@ internal sealed partial class ThreatAvoidanceMovement
             return;
         }
         SteeringManager.Reset();
-        // The native climbing controller dismounts at the bottom. Never release a high rung.
+        // Downward input alone can pin a bot to the last rung after native rescue
+        // interrupts a descent. Only dismount above a confirmed, solid floor.
         if (descend && character.IsClimbing)
         {
-            if (CanDescend(room)) { SteeringManager.SteeringManual(deltaTime, -Vector2.UnitY); }
+            if (AtSolidFloor(room))
+            {
+                TraceLanding("dismount", null);
+                character.StopClimbing();
+                character.AnimController.IgnorePlatforms = false;
+            }
+            else if (CanDescend(room)) { SteeringManager.SteeringManual(deltaTime, -Vector2.UnitY); }
             else
             {
                 descend = false;
@@ -113,22 +131,25 @@ internal sealed partial class ThreatAvoidanceMovement
         !HumanAIController.UnreachableHulls.Contains(room) && Safe(room) && allowed?.Invoke(point) != false;
 
     private bool Usable(WayPoint point) => !point.Removed && ThreatAvoidance.IsGroundWaypoint(point) &&
-        UsableRoute(point);
+        UsableRoute(point) && LandingSafe?.Invoke(point) != false;
 
     private WayPoint? FindLanding(Hull from, double now)
     {
-        foreach (var point in WayPoint.WayPointList.Where(p => p.SpawnType == SpawnType.Path &&
+        return WayPoint.WayPointList.Where(p => RadiationNodeField.Usable(p) &&
             p.Submarine == from.Submarine && missed.GetValueOrDefault(p) <= now && Usable(p))
-            .OrderBy(p => p.CurrentHull != from)
-            .ThenBy(p => Vector2.DistanceSquared(character.WorldPosition, p.WorldPosition)))
-        {
-            var path = PathSteering.PathFinder.FindPath(character.SimPosition, point.SimPosition, from.Submarine,
-                startHull: from, nodeFilter: node => UsableRoute(node.Waypoint) &&
-                    (node.Waypoint.CurrentHull == from || node.Waypoint.CurrentHull == point.CurrentHull),
-                endNodeFilter: node => node.Waypoint == point);
-            if (!path.Unreachable && path.Nodes.LastOrDefault() == point) { return point; }
-        }
-        return null;
+            .OrderBy(p => p != anchorPoint).ThenBy(p => p.CurrentHull != from)
+            .ThenBy(p => Vector2.DistanceSquared(character.WorldPosition, p.WorldPosition)).FirstOrDefault();
+    }
+
+    private bool AtSolidFloor(Hull room)
+    {
+        var position = character.WorldPosition;
+        // WorldPosition is the centre, not the feet. Use native collider-to-floor
+        // clearance; during descent the collider bottom can dip below the floor.
+        if (!Safe(room) ||
+            room.ConnectedGaps.Any(gap => !gap.IsHorizontal && gap.Open > 0 && gap.WorldPosition.Y <= position.Y &&
+                position.X >= gap.WorldRect.Left && position.X <= gap.WorldRect.Right)) { return false; }
+        return character.AnimController.GetHeightFromFloor() is >= -0.4f and <= 0.1f;
     }
 
     private bool CanDescend(Hull room)
@@ -168,23 +189,22 @@ internal sealed partial class ThreatAvoidanceMovement
             DebugTelemetry.Current?.Record("avoidance.landing", character, point, new
             {
                 reason, mode = Mode.ToString(), from = character.CurrentHull?.ID, to = point?.CurrentHull?.ID,
-                refuge = destination.ID, character.IsClimbing, character.AnimController.OnGround
+                refuge = destination.ID, character.IsClimbing, character.AnimController.OnGround,
+                height = character.AnimController.GetHeightFromFloor(), y = character.WorldPosition.Y,
+                bottom = character.CurrentHull is { } h ? h.WorldRect.Y - h.WorldRect.Height : (int?)null
             });
         }
         catch (Exception error) { Diagnostics.Fault(error); }
     }
 
-    private sealed class LandingTravel : AIObjectiveGoTo
+    private sealed class LandingTravel : ResponseTravel
     {
         internal readonly WayPoint Point;
-        internal readonly MovementProgress Progress = new();
 
         internal LandingTravel(Character npc, WayPoint point, Func<WayPoint, bool> allowed)
-            : base(point, npc, ((HumanAIController)npc.AIController).ObjectiveManager, getDivingGearIfNeeded: false)
+            : base(point, npc, ((HumanAIController)npc.AIController).ObjectiveManager)
         {
             Point = point;
-            AllowGoingOutside = false;
-            SpeakIfFails = false;
             CloseEnough = 20;
             ExtraNodeFilter = node => allowed(node.Waypoint);
             endNodeFilter = node => node.Waypoint == point;

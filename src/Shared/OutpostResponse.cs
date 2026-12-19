@@ -25,14 +25,10 @@ internal sealed class OutpostResponse
     private readonly Dictionary<Character, Suspect> suspects = new();
     private readonly ResponseTasks tasks;
     private readonly Dictionary<Character, AIObjectiveCombat> arrests = new();
-    private readonly Dictionary<Character, AIObjectiveGoTo> merchantOrders = new();
     private readonly Dictionary<Item, double> safeAgain = new();
     private readonly RadiationCasualties casualties = new();
     private readonly ThreatEvents events;
     private readonly RadiationThreats threats;
-    private readonly ThreatAvoidance avoidance;
-    private readonly ProtectionGear protection;
-    private readonly FirefighterPreference firefighterPreference;
     private readonly CleanupAssignments cleanupAssignments;
     private readonly IndirectRadiationResponse radiation;
     private Submarine? outpost;
@@ -41,15 +37,11 @@ internal sealed class OutpostResponse
     private double nextStockAttempt;
     private bool stockAttempted;
 
-    internal OutpostResponse(ThreatEvents events, RadiationThreats threats, ThreatAvoidance avoidance,
-        FirefighterPreference firefighterPreference, CleanupAssignments cleanupAssignments, ProtectionGear protection,
+    internal OutpostResponse(ThreatEvents events, RadiationThreats threats, CleanupAssignments cleanupAssignments,
         IndirectRadiationResponse radiation, ResponseTasks tasks)
     {
         this.events = events;
         this.threats = threats;
-        this.avoidance = avoidance;
-        this.protection = protection;
-        this.firefighterPreference = firefighterPreference;
         this.cleanupAssignments = cleanupAssignments;
         this.radiation = radiation;
         this.tasks = tasks;
@@ -58,6 +50,13 @@ internal sealed class OutpostResponse
 
     internal void Update(float deltaTime)
     {
+        if (arrests.Count > 0)
+        {
+            foreach (var guard in arrests.Keys.ToArray())
+            {
+                if (guard.Removed) { StopArrest(guard); }
+            }
+        }
         untilUpdate -= deltaTime;
         if (untilUpdate > 0f) { return; }
         untilUpdate = UpdateInterval;
@@ -83,11 +82,9 @@ internal sealed class OutpostResponse
 
         var stationThreats = threats.Rods.Values.Where(rod => rod.Room?.Submarine == station).ToArray();
         Item[] activeRods = stationThreats.Select(rod => rod.Rod).ToArray();
-        Item[]? items = null;
         if (!stockAttempted && now >= nextStockAttempt && Entity.Spawner != null)
         {
-            items = GetStationItems(station);
-            OutpostEquipment.Stock(items, station);
+            OutpostEquipment.Stock(GetStationItems(station), station);
             stockAttempted = true;
         }
         foreach (Item removed in incidents.Keys.Where(rod => rod.Removed).ToArray())
@@ -112,20 +109,22 @@ internal sealed class OutpostResponse
                 suspects.Remove(entry.Key);
             }
         }
-        if (activeRods.Length == 0 && suspects.Count == 0 && arrests.Count == 0 && !cleanupAssignments.In(station).Any() &&
-            !avoidance.HasTasks(AvoidanceMode.OutpostRod))
+        if (activeRods.Length == 0 && suspects.Count == 0 && arrests.Count == 0 && !cleanupAssignments.In(station).Any())
         {
-            firefighterPreference.Reset(FireScope.Outpost);
-            RestoreMerchantOrders(Array.Empty<Character>());
             UpdateCasualties(session.Campaign, now);
             return;
         }
 
-        items ??= GetStationItems(station);
+        foreach (var (guard, goal) in arrests.ToArray())
+        {
+            if (!ResponseEligibility.CanWork(guard) ||
+                guard.AIController is not HumanAIController ai || !ai.ObjectiveManager.Objectives.Contains(goal) ||
+                goal.Abandon || goal.IsCompleted || goal.Enemy is not { Removed: false, IsIncapacitated: false } enemy ||
+                !suspects.ContainsKey(enemy) || enemy.CurrentHull?.Submarine != station ||
+                guard.CurrentHull?.Submarine != station) { StopArrest(guard); }
+        }
         var residents = station.Info.GetOutpostNPCs().ToHashSet();
         Character[] staff = Character.CharacterList.Where(npc => IsStaff(npc, station, residents)).ToArray();
-        firefighterPreference.Update(FireScope.Outpost, stationThreats.Select(rod => rod.Room).OfType<Hull>()
-            .Where(room => room.FireSources.Count != 0).ToHashSet(), staff.Where(npc => !npc.IsEscorted));
         Character[] possibleVictims = activeRods.Length == 0 ? Array.Empty<Character>() :
             Character.CharacterList.Where(npc => npc.IsBot && !npc.Removed && !npc.IsDead &&
                 !npc.IsInstigator && (npc.TeamID == CharacterTeamType.FriendlyNPC || IsMerchant(npc)) &&
@@ -144,47 +143,25 @@ internal sealed class OutpostResponse
         UpdateCasualties(session.Campaign, now);
 
         AssignEngineers(activeRods, staff, station, now);
-        items = items.Where(item => !tasks.IsReserved(item)).ToArray();
         var addressedSuspects = new HashSet<Character>();
         foreach (Character npc in staff)
         {
-            if (firefighterPreference.HasFireWork(npc))
+            if (npc.IsSecurity && !cleanupAssignments.IsResponding(npc) && !ThreatAvoidance.HasFireWork(npc))
             {
-                if (tasks.Managed(npc)) { Retreat(npc, now); }
-                else { StopTask(npc); }
-                SuspendMerchantOrder(npc);
-                continue;
+                RespondAsGuard(npc, addressedSuspects, now);
             }
-            if (cleanupAssignments.IsResponding(npc))
-            {
-                Retreat(npc, now);
-                SuspendMerchantOrder(npc);
-                continue;
-            }
-            if (npc.IsSecurity && RespondAsGuard(npc, activeRods, items, addressedSuspects, now)) { continue; }
-            Retreat(npc, now);
         }
-        foreach (Character npc in avoidance.Responders(AvoidanceMode.OutpostRod)
-            .Where(npc => !staff.Contains(npc)).ToArray())
-        {
-            StopTask(npc);
-        }
-        pendingRestoration = staff;
     }
 
     internal void Reset(bool keepStock = false)
     {
-        pendingRestoration = null;
         foreach (var npc in arrests.Keys.ToArray()) { StopArrest(npc); }
         foreach (var cleanup in cleanupAssignments.InOutposts(true).ToArray()) { cleanup.Cancel(); }
-        avoidance.Reset(AvoidanceMode.OutpostRod);
         foreach (var suspect in suspects.Values) { suspect.Expires = 0; }
         incidents.Clear();
         suspects.Clear();
         safeAgain.Clear();
         casualties.Clear();
-        firefighterPreference.Reset(FireScope.Outpost);
-        RestoreMerchantOrders(Array.Empty<Character>());
         if (keepStock) { return; }
         outpost = null;
         stockAttempted = false;
@@ -199,47 +176,8 @@ internal sealed class OutpostResponse
         !npc.IsHandcuffed && npc.Inventory != null && npc.CurrentHull?.Submarine == station &&
         npc.AIController is HumanAIController;
 
-    private static bool IsMerchant(Character npc) => npc.CampaignInteractionType == CampaignMode.InteractionType.Store;
-
-    private void SuspendMerchantOrder(Character npc)
-    {
-        if (IsMerchant(npc) && !ResponseTasks.HasPlayerOrder(npc) && npc.AIController is HumanAIController ai &&
-            ai.ObjectiveManager.ForcedOrder is AIObjectiveGoTo { IsWaitOrder: true } order &&
-            merchantOrders.TryAdd(npc, order))
-        {
-            ai.ObjectiveManager.ClearForcedOrder();
-            ai.ObjectiveManager.WaitTimer = 0;
-        }
-    }
-
-    private Character[]? pendingRestoration;
-
-    internal void FinishAssignments()
-    {
-        if (pendingRestoration is not { } staff) { return; }
-        pendingRestoration = null;
-        foreach (var npc in staff.Where(firefighterPreference.HasFireWork)) { SuspendMerchantOrder(npc); }
-        RestoreMerchantOrders(staff);
-    }
-
-    private void RestoreMerchantOrders(Character[] staff)
-    {
-        foreach (var (npc, order) in merchantOrders.ToArray())
-        {
-            if (staff.Contains(npc) &&
-                (avoidance.Get(npc, AvoidanceMode.OutpostRod) is { Goal.Abandon: false } ||
-                 cleanupAssignments.IsResponding(npc) || firefighterPreference.HasFireWork(npc)))
-            {
-                continue;
-            }
-            merchantOrders.Remove(npc);
-            if (!npc.Removed && !npc.IsDead && IsMerchant(npc) && npc.AIController is HumanAIController ai &&
-                ai.ObjectiveManager.ForcedOrder == null && !order.Abandon && !order.IsCompleted)
-            {
-                ai.ObjectiveManager.SetForcedOrder(order);
-            }
-        }
-    }
+    private static bool IsMerchant(Character npc) => npc.CampaignInteractionType == CampaignMode.InteractionType.Store ||
+        RadiationHooks.Active?.Merchants.Closed(npc) == true;
 
     private void TrackCarrier(ExposedRod source, Incident incident, Character[] staff,
         CampaignMode? campaign, double now, float elapsed)
@@ -352,8 +290,7 @@ internal sealed class OutpostResponse
             contact.Incident.AttributeDeath(contact.Carrier, victim, campaign));
     }
 
-    private bool RespondAsGuard(Character guard, Item[] rods, Item[] items,
-        HashSet<Character> addressedSuspects, double now)
+    private bool RespondAsGuard(Character guard, HashSet<Character> addressedSuspects, double now)
     {
         var ai = (HumanAIController)guard.AIController;
         if (ai.Ceasefire) { return false; }
@@ -364,46 +301,49 @@ internal sealed class OutpostResponse
         {
             if (!suspects.ContainsKey(existingTarget)) { return true; }
             addressedSuspects.Add(existingTarget);
-            StopTask(guard);
             return true;
         }
         if (!tasks.CanStart(guard)) { return false; }
         var target = suspects.Where(pair => pair.Key.CurrentHull?.Submarine == outpost &&
                 !pair.Key.IsIncapacitated && pair.Value.Expires > now &&
                 !pair.Value.AttemptedGuards.Contains(guard))
-            .OrderByDescending(pair => pair.Value.Rod is { } rod && ExposedRod.GetCarrier(rod) == pair.Key && ExposedRod.IsExposed(rod))
-            .ThenBy(pair => addressedSuspects.Contains(pair.Key))
+            .OrderBy(pair => addressedSuspects.Contains(pair.Key))
             .ThenBy(pair => Vector2.DistanceSquared(guard.WorldPosition, pair.Key.WorldPosition))
             .FirstOrDefault();
         if (target.Key == null) { return false; }
         addressedSuspects.Add(target.Key);
 
-        StopTask(guard);
         if (activeCombat == null)
         {
             var suspect = target.Value;
             ai.AddCombatObjective(AIObjectiveCombat.CombatMode.Arrest, target.Key,
-                abortCondition: _ => ResponseTasks.HasPlayerOrder(guard) || suspect.Expires <= Timing.TotalTimeUnpaused ||
+                abortCondition: _ => suspect.Expires <= Timing.TotalTimeUnpaused ||
                     target.Key.CurrentHull?.Submarine != outpost || target.Key.IsHandcuffed);
             var objective = ai.ObjectiveManager.Objectives.OfType<AIObjectiveCombat>()
                 .FirstOrDefault(goal => goal.Enemy == target.Key && goal.Mode == AIObjectiveCombat.CombatMode.Arrest &&
                     !goal.Abandon && !goal.IsCompleted);
             if (objective != null)
             {
-                if (tasks.TryStart(guard, ResponseTaskKind.Arrest, objective, () => StopArrest(guard),
-                    () => !objective.Abandon && !objective.IsCompleted && suspect.Expires > Timing.TotalTimeUnpaused &&
-                        guard.CurrentHull?.Submarine == outpost && target.Key.CurrentHull?.Submarine == outpost &&
-                        !target.Key.Removed && !target.Key.IsIncapacitated && !target.Key.IsHandcuffed))
+                arrests.Add(guard, objective);
+                suspect.AttemptedGuards.Add(guard);
+                // The native combat objective owns selection. Its callbacks are single-shot.
+                if (ai.ObjectiveManager.CurrentObjective == objective) { StartArrest(); }
+                else { objective.Selected += StartArrest; }
+
+                void StartArrest()
                 {
+                    if (arrests.GetValueOrDefault(guard) != objective) { return; }
+                    objective.Deselected += PauseArrest;
+                    if (!tasks.TryStart(guard, ResponseTaskKind.Arrest, objective, () => StopArrest(guard))) { return; }
                     tasks.Describe(guard, target.Key, "Arrest suspect");
-                    arrests.Add(guard, objective);
-                    if (rods.Any(rod => IsKnownNearby(guard, rod)))
-                    {
-                        OutpostEquipment.EquipNearbySuit(guard, items, protection, rods.Where(rod => IsKnownNearby(guard, rod)));
-                    }
-                    suspect.AttemptedGuards.Add(guard);
                 }
-                else { objective.Abandon = true; }
+
+                void PauseArrest()
+                {
+                    if (arrests.GetValueOrDefault(guard) != objective) { return; }
+                    tasks.End(guard, objective);
+                    objective.Selected += StartArrest;
+                }
             }
         }
         return true;
@@ -412,66 +352,15 @@ internal sealed class OutpostResponse
     private void StopArrest(Character guard)
     {
         if (!arrests.Remove(guard, out var goal)) { return; }
-        tasks.Reason(guard, goal.IsCompleted ? "arrest complete" : goal.Abandon ? "arrest abandoned" : "incident ended");
-        tasks.End(guard, goal);
+        tasks.End(guard, goal, goal.IsCompleted ? "arrest complete" : goal.Abandon ? "arrest abandoned" : "incident ended");
         if (guard.Removed) { return; }
-        bool interrupted = ResponseTasks.HasPlayerOrder(guard) || !goal.Abandon && !goal.IsCompleted;
+        bool interrupted = !goal.Abandon && !goal.IsCompleted;
         if (!goal.Abandon && !goal.IsCompleted) { goal.Abandon = true; }
         if (interrupted && goal.Enemy is { } target && suspects.TryGetValue(target, out var suspect))
         {
             suspect.AttemptedGuards.Remove(guard);
         }
-        ((HumanAIController)guard.AIController).ObjectiveManager.Objectives.Remove(goal);
-    }
-
-    private void Retreat(Character npc, double now)
-    {
-        if (ResponseTasks.HasPlayerOrder(npc) || !tasks.Managed(npc) && ThreatAvoidance.HasEmergencyWork(npc))
-        {
-            StopTask(npc);
-            return;
-        }
-        var knownRods = radiation.KnownRods(npc).ToArray();
-        Item? nearby = knownRods.FirstOrDefault(rod => IsKnownNearby(npc, rod));
-        if (nearby == null)
-        {
-            if (avoidance.Get(npc, AvoidanceMode.OutpostRod) is { SourceRoom: { } hazardRoom } oldTask &&
-                (now < oldTask.Until || oldTask.Goal.ExitingLadder) &&
-                knownRods.Any(rod => radiation.KnownRodRoom(npc, rod) == hazardRoom) &&
-                avoidance.ValidRefuge(npc, oldTask)) { return; }
-            StopTask(npc);
-            return;
-        }
-        if (npc.CurrentHull is not { } room) { return; }
-        var sourceRoom = radiation.KnownRodRoom(npc, nearby);
-        var previous = avoidance.Get(npc, AvoidanceMode.OutpostRod);
-        if (previous != null && avoidance.ValidRefuge(npc, previous))
-        {
-            avoidance.Move(npc, previous.Refuge, sourceRoom, previous.Mode, now + 4, hold: previous.Hold);
-            return;
-        }
-        var plan = avoidance.FindRefuge(npc, room, ignoreClosedGaps: true);
-        if ((plan == null || plan.Destination == room) && IsMerchant(npc))
-        {
-            plan = avoidance.FindRefuge(npc, room) ?? plan;
-        }
-        if (plan == null) { StopTask(npc); return; }
-        SuspendMerchantOrder(npc);
-        avoidance.Move(npc, plan.Destination, sourceRoom, AvoidanceMode.OutpostRod, now + 4,
-            hold: plan.Destination == room, plan: plan);
-    }
-
-    private bool IsKnownNearby(Character npc, Item rod)
-    {
-        if (radiation.KnownRodPlace(npc, rod) is not { } place) { return false; }
-        if (ExposedRod.GetCarrier(rod) is { IsOnPlayerTeam: false } ||
-            ExposedRod.GetRoom(rod) != place.Room || IsMerchant(npc))
-        {
-            return place.Room == npc.CurrentHull;
-        }
-        float range = ExposedRod.GetRange(rod);
-        return Vector2.DistanceSquared(npc.WorldPosition, place.WorldPosition) < range * range &&
-            (place.Room == npc.CurrentHull || npc.CanSeeTarget(place.Room));
+        if (guard.AIController is HumanAIController ai) { ai.ObjectiveManager.Objectives.Remove(goal); }
     }
 
     private void AssignEngineers(Item[] rods, Character[] staff, Submarine station, double now)
@@ -520,12 +409,9 @@ internal sealed class OutpostResponse
                 return reason == null;
             });
             incident.RetryAt = now + 1;
-            cleanupAssignments.Assign(rod, station, candidates, now, allowOcean: true,
-                prepare: SuspendMerchantOrder);
+            cleanupAssignments.Assign(rod, station, candidates, now, allowOcean: true);
         }
     }
-
-    private void StopTask(Character npc) => avoidance.Stop(npc, AvoidanceMode.OutpostRod);
 
     private sealed class Incident(ThreatIncident responsibility)
     {

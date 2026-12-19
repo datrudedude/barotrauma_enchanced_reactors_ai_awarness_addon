@@ -27,7 +27,7 @@ internal static class Diagnostics
 #endif
     private const string Help = "erai_debug on|off|level basic|detailed|diagnostic|save|snapshot|stats|path|help"
 #if CLIENT && DEBUG
-        + " | F3 single-player overlay: erai_debug [full|npc|paths|threats|tasks|history|focus <id>|focus clear]"
+        + " | F3 single-player overlay: erai_debug [full|npc|paths|nodes|threats|tasks|history|focus <id>|focus clear]"
 #endif
         ;
     private static IDebugConsole? console;
@@ -152,7 +152,7 @@ internal static class Diagnostics
                 round.Save();
                 return "ERAI " + round.Writer.Status + (remote ? "" : " " + round.Writer.Location);
 #if CLIENT && DEBUG
-            case "" or "focus" or "npc" or "paths" or "tasks" or "threats" or "history" or "full":
+            case "" or "focus" or "npc" or "paths" or "nodes" or "tasks" or "threats" or "history" or "full":
                 if (!Enabled) { return "No active recording."; }
                 Overlay?.Execute(args);
                 break;

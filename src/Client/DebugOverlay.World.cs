@@ -53,6 +53,36 @@ internal sealed partial class DebugOverlay
         Line(batch, p + new Vector2(-6, 6), p + new Vector2(6, -6), Color.Red, 3);
     }
 
+    private static Color NodeColor(float priority) => priority switch
+    {
+        <= 0 => Color.LightGray,
+        <= RadiationRoutePlanner.StartWithdrawal => Green,
+        < 45 => Color.Yellow,
+        < 60 => Color.Orange,
+        < RadiationRoutePlanner.MaximumAvoidance => Color.Red,
+        _ => Color.Violet
+    };
+
+    private void DrawNodes(SpriteBatch batch, DebugSnapshot.Bot bot, Rectangle screen, Point mouse)
+    {
+        foreach (var (node, value) in bot.Nodes)
+        {
+            if (node.Removed) { continue; }
+            var p = Project(node.WorldPosition);
+            if (!screen.Contains(p.ToPoint())) { continue; }
+            float priority = value.Priority(bot.Risk);
+            var color = NodeColor(priority);
+            Fill(batch, new((int)p.X - 5, (int)p.Y - 5, 10, 10), Back);
+            Fill(batch, new((int)p.X - 3, (int)p.Y - 3, 6, 6), color);
+            if (node == bot.Current) { Diamond(batch, p, Cyan); }
+            if (node == bot.Refuge) { Diamond(batch, p, Color.White); }
+            if (full && (node == bot.Current || node == bot.Refuge || Vector2.DistanceSquared(p, mouse.ToVector2()) < 225))
+            {
+                Text(batch, (int)p.X + 7, (int)p.Y + 6, $"#{node.ID}  {value.Level:F2} / {priority:F1}", color);
+            }
+        }
+    }
+
     private static void DrawPath(SpriteBatch batch, DebugSnapshot.Bot bot, bool focus)
     {
         var start = Project(bot.Npc.WorldPosition);
@@ -65,11 +95,9 @@ internal sealed partial class DebugOverlay
                 if (node.Removed) { break; }
                 var point = Project(node.WorldPosition);
                 var color = Cyan;
-                foreach (var known in bot.Known)
+                if (bot.Nodes.TryGetValue(node, out var exposure) && exposure.Level > 0)
                 {
-                    if (known.Place?.Room != node.CurrentHull || node.CurrentHull == null) { continue; }
-                    color = known.Level >= RadiationLevel.High ? Color.Salmon : Color.Orange;
-                    if (color == Color.Salmon) { break; }
+                    color = NodeColor(exposure.Priority(bot.Risk));
                 }
                 Line(batch, previous, point, focus ? color : color * 0.48f, focus ? 3 : 1);
                 if (i == path.CurrentIndex) { Fill(batch, new((int)point.X - 3, (int)point.Y - 3, 6, 6), Color.Yellow); }
@@ -77,27 +105,6 @@ internal sealed partial class DebugOverlay
             }
             if (path.Unreachable) { Cross(batch, previous); }
             else if (previous != start) { Diamond(batch, previous, Color.White); }
-        }
-        if (!focus || bot.Job?.Plan is not { } plan) { return; }
-        previous = start;
-        int stop = 0;
-        foreach (var route in plan.Routes)
-        {
-            if (route.Travel.Target is Entity { Removed: true }) { break; }
-            if (route.Path is { } leg)
-            {
-                for (int i = Math.Max(0, leg.CurrentIndex); i < leg.Nodes.Count; i++)
-                {
-                    var point = Project(leg.Nodes[i].WorldPosition);
-                    Dashed(batch, previous, point, Green);
-                    previous = point;
-                }
-            }
-            var target = Project(route.Travel.Target.WorldPosition);
-            Dashed(batch, previous, target, Green);
-            Diamond(batch, target, Color.White);
-            Text(batch, (int)target.X + 7, (int)target.Y, $"{++stop}  exp {route.Exposure:F1}", Green);
-            previous = target;
         }
     }
 
@@ -134,6 +141,7 @@ internal sealed partial class DebugOverlay
             labels.Add(new(bot.Npc, anchor, $"{DebugTelemetry.Name(bot.Npc)}  |  {goal}", info,
                 highlighted ? Amber : bot.Job == null ? Dim : Cyan, (int)(GameMain.GameScreen.Cam.Zoom * 65) + 8));
         }
+        if (layers.Contains("nodes") && selected != null) { DrawNodes(batch, selected, screen, mouse); }
         if (layers.Contains("threats"))
         {
             foreach (var marker in data.Markers)

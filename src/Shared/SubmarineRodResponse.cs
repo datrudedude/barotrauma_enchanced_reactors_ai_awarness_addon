@@ -6,8 +6,8 @@ using Microsoft.Xna.Framework;
 
 namespace EnhancedReactorAI;
 
-internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoidance avoidance,
-    FirefighterPreference firefighterPreference, CleanupAssignments cleanupAssignments, IndirectRadiationResponse radiation)
+internal sealed class SubmarineRodResponse(RadiationThreats threats,
+    CleanupAssignments cleanupAssignments, IndirectRadiationResponse radiation)
 {
     private const float UpdateInterval = 0.25f;
     private readonly Dictionary<Item, double> retryAt = new();
@@ -28,58 +28,7 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
 
         var hazards = threats.Rods.Values
             .Where(source => source.Room?.Submarine is { } sub && IsPlayerSubmarine(sub)).ToArray();
-        var byRoom = hazards.ToLookup(source => source.Room);
-        firefighterPreference.Update(FireScope.Submarine, byRoom.Select(group => group.Key).OfType<Hull>()
-            .Where(room => room.FireSources.Count != 0).ToHashSet(), Character.CharacterList.Where(CanDoResponseWork));
         AssignCleanups(hazards, Timing.TotalTimeUnpaused);
-
-        bool HasRod(Hull hull, Character npc)
-        {
-            var cleanup = cleanupAssignments.Get(npc);
-            return radiation.KnownRods(npc).Any(rod => rod != cleanup?.Job.Rod &&
-                radiation.KnownRodRoom(npc, rod) == hull);
-        }
-
-        foreach (var npc in avoidance.Responders(AvoidanceMode.SubmarineRod).ToArray())
-        {
-            var task = avoidance.Get(npc, AvoidanceMode.SubmarineRod)!;
-            if (!CanRespond(npc) || task.Goal.Abandon || task.Goal.IsCompleted || npc.IsEscorted && task.HasArrived(npc) ||
-                task.SourceRoom is not { } source || !HasRod(source, npc) || npc.CurrentHull?.Submarine != source.Submarine)
-            {
-                avoidance.Stop(npc, AvoidanceMode.SubmarineRod);
-            }
-            else if (!avoidance.ValidRefuge(npc, task) && npc.CurrentHull is { } current)
-            {
-                if (avoidance.FindRefuge(npc, current, npc.IsEscorted) is { } updated)
-                {
-                    avoidance.Move(npc, updated.Destination, source, task.Mode, hold: updated.Destination == current, plan: updated);
-                }
-                else { avoidance.Stop(npc, task.Mode); }
-            }
-        }
-        foreach (Character npc in Character.CharacterList)
-        {
-            if (npc.CurrentHull is not { Submarine: { } sub } room || !IsPlayerSubmarine(sub) || !CanRespond(npc) ||
-                !HasRod(room, npc) || ThreatAvoidance.HasEmergencyWork(npc) ||
-                ResponseTasks.HasPlayerOrder(npc) || npc.AIController is not HumanAIController) { continue; }
-            if (avoidance.Get(npc, AvoidanceMode.SubmarineRod) != null) { continue; }
-
-            var refuge = avoidance.FindRefuge(npc, room, ignoreClosedGaps: npc.IsEscorted);
-            if (refuge == null)
-            {
-                if (Diagnostics.Enabled)
-                {
-                    try
-                    {
-                        DebugTelemetry.Current?.Log(npc, room, "Rod avoidance: no safe refuge", true);
-                    }
-                    catch (System.Exception error) { Diagnostics.Fault(error); }
-                }
-                continue;
-            }
-            avoidance.Move(npc, refuge.Destination, room, AvoidanceMode.SubmarineRod,
-                hold: refuge.Destination == room, plan: refuge);
-        }
     }
 
     internal static bool PlayerPresent(Hull? room) =>
@@ -124,7 +73,7 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
         {
             if (hazard.Rod.ParentInventory != null || hazard.Room?.Submarine is not { } sub ||
                 retryAt.ContainsKey(hazard.Rod) || cleanupAssignments.IsAssigned(hazard.Rod) ||
-                PlayerPresent(hazard.Room))
+                PlayerPresent(hazard.Room) || hazard.Room.FireSources.Count != 0)
             {
                 if (Diagnostics.Enabled)
                 {
@@ -184,10 +133,8 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
 
     internal void Reset()
     {
-        avoidance.Reset(AvoidanceMode.SubmarineRod);
         foreach (var task in cleanupAssignments.InOutposts(false).ToArray()) { task.Cancel(); }
         retryAt.Clear();
-        firefighterPreference.Reset(FireScope.Submarine);
         untilUpdate = 0;
     }
 
@@ -223,7 +170,4 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats, ThreatAvoid
     internal static bool CanRespond(Character npc) =>
         npc.IsBot && !npc.Removed && !npc.IsIncapacitated && !npc.IsHandcuffed &&
         npc.CurrentHull?.Submarine is { } sub && npc.IsOnFriendlyTeam(sub.TeamID);
-
-    private static bool CanDoResponseWork(Character npc) => !npc.IsEscorted && CanRespond(npc);
-
 }

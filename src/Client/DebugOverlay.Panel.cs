@@ -15,11 +15,10 @@ internal sealed partial class DebugOverlay
 
     private static string TaskName(ResponseTaskKind kind) => kind switch
     {
-        ResponseTaskKind.GeigerAvoidance or ResponseTaskKind.RodAvoidance => "Avoid radiation",
+        ResponseTaskKind.RadiationAvoidance => "Avoid radiation",
         ResponseTaskKind.RodCleanup => "Collect rod",
         ResponseTaskKind.CounterPickup => "Get counter",
         ResponseTaskKind.Treatment => "Decontaminate",
-        ResponseTaskKind.Firefighting => "Fight fire",
         _ => kind.ToString()
     };
 
@@ -59,8 +58,9 @@ internal sealed partial class DebugOverlay
         {
             Add($"{Name(bot.Npc)}   {bot.Npc.Info?.Job?.Prefab.Identifier}", Amber);
             Add("AI  " + string.Join(" > ", bot.Objectives), Color.White);
+            Add("Roots  " + string.Join(", ", bot.Roots), Dim);
             Add($"Order  {bot.Order}    Risk factor  {bot.Risk:F2}", Dim);
-            foreach (var entry in tasks.QueueDetails(bot.Npc)) { Add(entry, Dim); }
+            foreach (var entry in tasks.AssignmentDetails(bot.Npc)) { Add(entry, Dim); }
             foreach (var (target, pending) in log.Decisions)
             {
                 if (!pending.Workers.Contains(bot.Npc) && pending.Candidates.TryGetValue(bot.Npc, out var option))
@@ -73,23 +73,17 @@ internal sealed partial class DebugOverlay
                 Add($"{job.Kind} / {job.Step}", Cyan);
                 Add($"Target  {Name(job.Target)}", Color.White);
                 foreach (var resource in job.Resources) { Add($"Reserved  {Name(resource)}", Dim); }
-                if (job.Plan is { } plan)
-                {
-                    double limit = job.Kind == ResponseTaskKind.RodCleanup ? RouteProfile.Cleanup.Limit :
-                        job.Target == bot.Npc ? RouteProfile.Shower.Limit : RouteProfile.Spray.Limit;
-                    Add($"Cost {plan.Cost:F1}    Exposure {plan.Exposure:F1}/{limit}", Green);
-                    foreach (var route in plan.Routes)
-                    {
-                        Add($"  {Name(route.Travel.Target as Entity)}  +{route.Exposure:F1}", Green);
-                    }
-                }
             }
             Add("Gear  " + bot.Equipment, Dim);
+            if (bot.Current is { } point && bot.Nodes.TryGetValue(point, out var exposure))
+            {
+                Add($"Node #{point.ID}   Intensity {exposure.Level:F2}   Avoid {exposure.Priority(bot.Risk):F1}", Cyan);
+                if (bot.Refuge is { } refuge) { Add($"Refuge #{refuge.ID}", Green); }
+            }
             Add($"KNOWN THREATS    {bot.Known.Length}", Cyan);
             foreach (var known in bot.Known)
             {
-                double level = known.Level == RadiationLevel.Quiet ? 0 : 1 << ((int)known.Level - 1);
-                Add($"{Name(known.Key.Entity)}  {known.Level} x risk = {level * bot.Risk:F2} / {known.Place?.Room.DisplayName.Value}", Amber, known.Key);
+                Add($"{Name(known.Key.Entity)}  {known.Level} / base {known.Profile.Intensity:F2} / {known.Place?.Room.DisplayName.Value}", Amber, known.Key);
                 Add(Observation(log, bot.Npc, known.Key), Dim, known.Key);
             }
         }
@@ -112,7 +106,7 @@ internal sealed partial class DebugOverlay
                 var tint = decision.Workers.Contains(npc) ? Green : candidate.Outcome.StartsWith("rejected") ? Color.Salmon : Dim;
                 Add(Name(npc) + (candidate.Rank is { } rank ? $"   rank {rank:F3}" : ""), tint, npc);
                 Add("  " + candidate.Outcome, tint, npc);
-                if (candidate.Route.Length > 0) { Add("  " + candidate.Route, Dim, npc); }
+                if (candidate.Assessment.Length > 0) { Add("  " + candidate.Assessment, Dim, npc); }
                 if (layers.Contains("paths") && candidate.Blocked is { Removed: false } blocked)
                 {
                     Cross(batch, Project(blocked.WorldPosition));

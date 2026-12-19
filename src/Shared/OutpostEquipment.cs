@@ -28,85 +28,52 @@ internal static class OutpostEquipment
 
     internal static IEnumerable<Item> FindSuits(IEnumerable<Item> items, Character npc, ResponseTasks tasks) =>
         items.Where(item => IsUsableSuit(item) && tasks.CanPlan(item, npc))
-            .OrderBy(item => SupplyTier(item, npc))
-            .ThenBy(item => item.Prefab.Identifier != Suit)
+            .OrderBy(item => item.Prefab.Identifier != Suit)
             .ThenBy(item => Vector2.DistanceSquared(item.WorldPosition, npc.WorldPosition));
 
-    internal static int SupplyTier(Item? item, Character npc) =>
-        item?.GetRootInventoryOwner() is not Character owner || owner == npc ? 0 :
-        owner.IsDead || owner.IsUnconscious ? 1 : 2;
-
-    internal static bool WornByLiving(Item item, Character owner) =>
-        !owner.IsDead && IsSuit(item) && owner.HasEquippedItem(item, InvSlotType.OuterClothes);
-
-    internal static bool CanShare(Item item, Character owner, Character npc)
+    // Run the native interaction
+    // only at contact, with a concrete target (never a tag search or a fallback item).
+    internal static bool Acquire(Character npc, Item item, bool equip = true, bool wear = false)
     {
-        if (owner.Removed || owner.Inventory == null || owner.Inventory.Locked || owner.CurrentHull == null ||
-            owner.CurrentHull.Submarine != npc.CurrentHull?.Submarine ||
-            !owner.IsDead && (!owner.IsHuman || npc.AIController is not HumanAIController ai ||
-                !ai.IsFriendly(owner) || !owner.IsOnFriendlyTeam(npc)) || item.NonInteractable || item.Removed ||
-            item.Condition <= 0 || !item.IsInteractable(npc)) { return false; }
-        if (IsSuit(item))
+        if (npc.AIController is not HumanAIController ai || !CanReachItem(npc, item)) { return false; }
+        var get = new AIObjectiveGetItem(npc, item, ai.ObjectiveManager, equip)
         {
-            return IsUsableSuit(item) && (!WornByLiving(item, owner) ||
-                owner.IsBot && !owner.IsPlayer && !owner.InWater && ThreatAvoidance.IsSafeFor(owner, owner.CurrentHull));
-        }
-        if (item.Prefab.Identifier == Crate || item.Prefab.Identifier == Tongs)
-        {
-            return item.OwnInventory != null && !item.OwnInventory.AllItems.Any();
-        }
-        return Decontamination.IsSprayer(item) || Decontamination.IsChargedTank(item) || GeigerCounter.IsCharged(item);
-    }
-
-    internal static bool ContainersAccessible(Item item, Character npc)
-    {
-        for (var inventory = item.ParentInventory; inventory?.Owner is Item container; inventory = container.ParentInventory)
-        {
-            if (inventory.Locked || container.Removed || container.NonInteractable ||
-                container.GetComponent<ItemContainer>() is not { Locked: false } || !container.IsInteractable(npc))
-            {
-                return false;
-            }
-        }
-        return true;
+            ItemFilter = candidate => candidate == item && IsAvailableTo(candidate, npc),
+            Wear = wear, EquipSlotType = wear ? InvSlotType.OuterClothes : null,
+            TakeWholeStack = false, StoreUnequipped = false
+        };
+        get.TryComplete(0);
+        return item.GetRootInventoryOwner() == npc && (!equip || npc.HasEquippedItem(item));
     }
 
     internal static bool IsAvailableTo(Item item, Character npc, bool allowDepleted = false) =>
-        CanAccess(item, npc, null, allowDepleted);
+        AccessRejection(item, npc, allowDepleted) == null;
 
-    // A worn suit requires the owner's personal threat history, even when unconscious.
-    internal static bool CanAccess(Item item, Character npc, ResponseTasks? tasks, bool allowDepleted = false)
+    internal static string? AccessRejection(Item item, Character npc, bool allowDepleted = false)
     {
-        if (item.Removed || !allowDepleted && item.Condition <= 0 || item.NonInteractable) { return false; }
+        if (item.Removed) { return "removed"; }
+        if (!allowDepleted && item.Condition <= 0) { return "broken"; }
+        if (item.NonInteractable) { return "non-interactable"; }
         if (item.GetRootInventoryOwner() is Character owner)
         {
-            return owner == npc || (owner.IsDead || owner.IsUnconscious) && CanShare(item, owner, npc) &&
-                (!WornByLiving(item, owner) || tasks?.CanSpareSuit(owner) == true) &&
-                ContainersAccessible(item, npc);
+            return owner == npc ? null : "other carrier";
         }
         for (Inventory? inventory = item.ParentInventory; inventory?.Owner is Item container;
              inventory = container.ParentInventory)
         {
-            if (!container.IsInteractable(npc) || container.GetComponent<ItemContainer>()?.Locked == true)
-            {
-                return false;
-            }
+            if (!container.IsInteractable(npc)) { return "storage inaccessible"; }
+            if (container.GetComponent<ItemContainer>()?.Locked == true) { return "storage locked"; }
         }
-        return item.IsInteractable(npc);
+        return item.IsInteractable(npc) ? null : "item inaccessible";
     }
 
-    internal static bool CanReachItem(Character npc, Item item, bool allowDepleted = false, ResponseTasks? tasks = null)
+    internal static bool CanReachItem(Character npc, Item item, bool allowDepleted = false)
     {
         if (item.GetRootInventoryOwner() is Character owner && owner != npc)
         {
             // Rod confiscation uses its own rules, including restrained carriers.
             if (allowDepleted) { return (owner.IsIncapacitated || owner.IsHandcuffed) && npc.CanAccessInventory(owner.Inventory); }
-            if (!CanAccess(item, npc, tasks) || !npc.CanAccessInventory(owner.Inventory)) { return false; }
-            for (var inventory = item.ParentInventory; inventory?.Owner is Item container; inventory = container.ParentInventory)
-            {
-                if (!npc.CanAccessInventory(inventory)) { return false; }
-            }
-            return true;
+            return false;
         }
         bool available = IsAvailableTo(item, npc, allowDepleted);
         bool? interact = null;
@@ -116,7 +83,7 @@ internal static class OutpostEquipment
         return reached;
     }
 
-    internal static bool HasPickupRoute(Character npc, Item item)
+    internal static bool CanApproach(Character npc, Item item)
     {
         var target = RadiationRoutePlanner.AccessPoint(item);
         if (npc.CurrentHull is not { } from || RadiationRoutePlanner.RoomOf(target) is not { } to ||
@@ -126,35 +93,11 @@ internal static class OutpostEquipment
             DebugTelemetry.RouteCheck(npc, item, "room or worker excluded", false);
             return false;
         }
-        bool allowed = from == to || !ai.PathSteering.PathFinder.FindPath(npc.SimPosition,
-            Submarine.GetRelativeSimPositionFromWorldPosition(target.WorldPosition, from.Submarine, to.Submarine),
-            from.Submarine, startHull: from, nodeFilter: node => node.Waypoint.CurrentHull is { } room &&
-                room.Submarine == from.Submarine && (room == from || !ai.UnsafeHulls.Contains(room)),
-            endNodeFilter: node => node.Waypoint.CurrentHull == to).Unreachable;
-        if (Diagnostics.Detailed) { DebugTelemetry.RouteCheck(npc, item, from == to ? "same room" : "path search", allowed); }
-        return allowed;
+        return true;
     }
 
     internal static bool HasSuit(Character npc) =>
         npc.Inventory?.AllItems.Any(item => IsUsableSuit(item) && npc.HasEquippedItem(item)) == true;
-
-    internal static bool EquipNearbySuit(Character npc, IEnumerable<Item> items, ProtectionGear protection, IEnumerable<Item> hazards)
-    {
-        if (HasSuit(npc)) { return true; }
-        var tasks = protection.Tasks;
-        foreach (var suit in FindSuits(items, npc, tasks))
-        {
-            if (tasks.IsReservedForOther(suit, npc)) { continue; }
-            if (SupplyTier(suit, npc) == 2 && suit.GetRootInventoryOwner() is Character donor)
-            {
-                if (donor.CurrentHull != npc.CurrentHull ||
-                    Vector2.DistanceSquared(npc.WorldPosition, donor.WorldPosition) > 100 * 100 ||
-                    !npc.CanSeeTarget(donor) || !tasks.RequestNearbySuit(npc, suit)) { continue; }
-            }
-            if (CanReachItem(npc, suit, tasks: tasks)) { return protection.Equip(npc, suit, hazards); }
-        }
-        return false;
-    }
 
     internal static void Stock(IReadOnlyList<Item> items, Submarine outpost)
     {

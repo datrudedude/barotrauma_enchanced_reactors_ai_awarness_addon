@@ -103,73 +103,24 @@ internal sealed partial class OutpostScenarios
 
     private void RadiationPlannerModel()
     {
-        var type = ModAssembly.GetType("EnhancedReactorAI.RadiationRoutePlanner", throwOnError: true)!;
-        const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
-        var combine = type.GetMethod("CombineThreat", flags)!;
-        var protection = type.GetMethod("ProtectionFactor", flags)!;
-        double Threat(double environment, double task, double tool) =>
-            (double)combine.Invoke(null, new object[] { environment, task, tool })!;
-        double factor = (double)protection.Invoke(null, new object[] { 0.6, 0.25, 0.6, 1.0 })!;
-        Check(Math.Abs(Threat(50, 100, 0.5) * factor - 75) < 0.00001,
-            "The example from the subjective threat specification did not produce 75.");
-        Check(Threat(50, 0, 1) == 50 && Threat(0, 100, 0) == 100 && Threat(0, 0, 0.5) == 0,
-            "A task tool reduced unrelated exposure or introduced exposure without a source.");
-
-        double Residual(double gear, double vulnerability) => Threat(0, 100, 0.95) *
-            (double)protection.Invoke(null, new object[] { gear, 0d, vulnerability, 1d })!;
-        Check(Residual(0.5, 0) < Residual(0, 0) && Residual(0, 0) < Residual(0, 0.5),
-            "Residual character exposure must reflect equipment and vulnerability.");
-
-        var source = SpawnItem(SpentRodId, 0);
-        var nearby = SpawnItem(SpentRodId, 20);
-        var second = SpawnItem(SpentRodId, 40);
-        var otherRoom = GetSubmarineRoom();
-        var distant = SpawnItem(SpentRodId, 0, otherRoom);
-        var threatType = ModAssembly.GetType("EnhancedReactorAI.RadiationThreat", throwOnError: true)!;
-        var keyType = ModAssembly.GetType("EnhancedReactorAI.ThreatKey", throwOnError: true)!;
-        var placeType = ModAssembly.GetType("EnhancedReactorAI.ThreatPlace", throwOnError: true)!;
-        var kindType = ModAssembly.GetType("EnhancedReactorAI.RadiationThreatKind", throwOnError: true)!;
-        var levelType = ModAssembly.GetType("EnhancedReactorAI.RadiationLevel", throwOnError: true)!;
-        var known = Array.CreateInstance(threatType, 4);
-        known.SetValue(NewThreat(source, room, "High"), 0);
-        known.SetValue(NewThreat(nearby, room, "Low"), 1);
-        known.SetValue(NewThreat(second, room, "Medium"), 2);
-        known.SetValue(NewThreat(distant, otherRoom, "Extreme"), 3);
-        var fieldType = type.GetNestedType("ThreatField", BindingFlags.NonPublic)!;
-        var field = Activator.CreateInstance(fieldType, BindingFlags.Instance | BindingFlags.NonPublic, null,
-            new object[] { known, source }, null);
-        var level = fieldType.GetMethod("Level", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        double LevelAt(Hull? location, bool carried = false, bool withTongs = false) =>
-            (double)level.Invoke(field, new object?[] { location, carried, withTongs })!;
-        Check(LevelAt(room) == 6 && LevelAt(otherRoom) == 8 && LevelAt(null) == 0,
-            "Threats were summed within an exposure category or counted outside their known compartment.");
-        Check(LevelAt(otherRoom, carried: true, withTongs: true) == 10 && LevelAt(null, carried: true, withTongs: true) == 2,
-            "A carried source was omitted from a new compartment or from the exterior.");
-
-        var patient = SpawnCharacter("assistant", 0);
-        var player = SpawnCharacter("assistant", 50, player: true);
-        var corpse = SpawnCharacter("assistant", -50, compartment: otherRoom);
-        corpse.Kill(CauseOfDeathType.Unknown, null);
-        known.SetValue(NewThreat(patient, room, "High"), 0);
-        known.SetValue(NewThreat(player, room, "Extreme"), 1);
-        known.SetValue(NewThreat(corpse, otherRoom, "High"), 3);
-        var profileType = ModAssembly.GetType("EnhancedReactorAI.RouteProfile", throwOnError: true)!;
-        foreach (string name in new[] { "Shower", "Spray" })
-        {
-            var profile = profileType.GetField(name, flags)!.GetValue(null)!;
-            field = Activator.CreateInstance(fieldType, BindingFlags.Instance | BindingFlags.NonPublic, null,
-                new object[] { known, patient, profile }, null);
-            Check(Math.Abs(LevelAt(room) - 2.4) < 1e-6 && Math.Abs(LevelAt(otherRoom) - 0.2) < 1e-6,
-                $"{name} should retain the medium rod and 5% of the strongest character in each room.");
-        }
-
-        object? NewThreat(Entity emitter, Hull location, string severity)
-        {
-            var key = Activator.CreateInstance(keyType, new object?[]
-                { Enum.Parse(kindType, emitter is Character ? "GeigerDetected" : "ExposedRod"), emitter, null, Point.Zero });
-            var place = Activator.CreateInstance(placeType, new object[] { location, Vector2.Zero });
-            return Activator.CreateInstance(threatType, new[] { key, place, 750f, Enum.Parse(levelType, severity) });
-        }
+        var engineer = SpawnCharacter("engineer", 0);
+        var primary = SpawnItem(SpentRodId, -10);
+        var other = SpawnItem(SpentRodId, 20);
+        var tongs = SpawnItem(TongsId, 0);
+        var point = Deck(room).MinBy(p => Vector2.DistanceSquared(p.WorldPosition, engineer.WorldPosition))!;
+        ReportFireAndRod(engineer, room, primary);
+        var field = PersonalField(engineer);
+        double first = NodeLevel(field, point);
+        ReportFireAndRod(engineer, room, other);
+        field = PersonalField(engineer);
+        double background = NodeLevel(field, point) - first;
+        double spent = 4 * Math.Sqrt(0.5 / 3);
+        Check(first > 0 && first < spent && background > 0 && background < spent,
+            "Both spent sources must contribute at their respective distances.");
+        Check(engineer.Inventory.TryPutItem(tongs, engineer, Hands) &&
+            tongs.OwnInventory.TryPutItem(primary, engineer), "Cannot hold the source in tongs.");
+        Check(Math.Abs(NodeLevel(field, point) - background - spent / 2) < 0.0001,
+            "The carried source was double-counted or the other source was attenuated.");
     }
 
     private void CharacterRadiationRoute(bool shower)
@@ -177,6 +128,7 @@ internal sealed partial class OutpostScenarios
         RemoveDecontaminationSupplies();
         RemoveEmergencyGear();
         var worker = SpawnCharacter("engineer", -75);
+        EquipProtection(worker);
         var patient = shower ? worker : SpawnCharacter("assistant", 65);
         HoldPosition(worker);
         if (!shower) { HoldPosition(patient); }
@@ -193,11 +145,9 @@ internal sealed partial class OutpostScenarios
         Until(() => Property(TreatmentOf(worker), "Tank") == tank, 5, "No treatment reserved the remote tank.");
         var job = TreatmentOf(worker);
         ReportCharacter(worker, bystander);
-        Until(() => Field(job, "approvedPlan") != null, 4, "The worker did not plan the tank trip.");
-        var previous = Field(job, "approvedPlan");
-        Until(() => Field(job, "approvedPlan") != previous, 3, "The route was not reviewed after the new report.");
-        Check(TreatmentOf(worker) == job && Property(Field(job, "approvedPlan"), "Exposure") is double exposure && exposure > 0 && double.IsFinite(exposure) &&
-            Knows(worker, bystander), "A contaminated bystander changed the assignment or left no residual exposure.");
+        Until(() => Field(job, "travel") is AIObjectiveGoTo, 4, "No native movement to supplies.");
+        Check(TreatmentOf(worker) == job && Knows(worker, bystander) && worker.Inventory.GetItemInLimbSlot(InvSlotType.OuterClothes) != null,
+            "The protected worker did not keep the assignment after a second report.");
         Until(() => ContaminationOf(patient) <= (shower ? 1 : 0) && TreatmentOf(worker) == null, 60,
             "The worker did not finish treatment after the second report.");
         Check(tank.Condition < tank.MaxCondition, "Treatment did not use the reserved tank.");
@@ -237,20 +187,21 @@ internal sealed partial class OutpostScenarios
         var hazard = SpawnItem(SpentRodId, 50);
         worker.TeleportTo(RoomCenter(room));
         HoldPosition(worker);
-        var coordinator = Field(ModUpdate.Target, "decontamination")!;
-        var gate = coordinator.GetType().GetMethod("RadiationBlocker", BindingFlags.NonPublic | BindingFlags.Instance)!;
-        bool Blocked() => gate.Invoke(coordinator, new object[] { worker, patient, true }) != null;
-        SeedPatientKnowledge(worker, patient, outpost, "Extreme");
-        SeedPatientKnowledge(worker, other, outpost, "High");
+        var planner = Property(Field(ModUpdate.Target, "avoidance"), "Planner")!;
+        float Risk()
+        {
+            planner.GetType().GetMethod("Invalidate", InternalInstance)!.Invoke(planner, new object[] { worker });
+            return (float)planner.GetType().GetMethod("AvoidancePriority", InternalInstance)!
+                .Invoke(planner, new object[] { worker, room, patient })!;
+        }
+        SeedPatientKnowledge(worker, patient, outpost, "Medium");
         hazard.AddTag(Active);
-        Check(!Knows(worker, hazard), "The worker already knew about the unreported rod.");
-        Check(!Blocked(), "A character or unknown source blocked treatment.");
-        SeedEmitter(worker, hazard, room, outpost, "Medium");
-        Check(!Blocked(), "Medium must remain eligible.");
+        float baseline = Risk();
+        Check(!Knows(worker, hazard) && baseline is > 20 and < 45, "Unknown radiation or a virtual treatment discount affected risk.");
         SeedEmitter(worker, hazard, room, outpost, "High");
-        Check(Blocked(), "High background did not block treatment.");
-        SeedEmitter(worker, hazard, room, outpost, "Extreme");
-        Check(Blocked(), "Extreme background did not block treatment.");
+        Check(Risk() > 45, "A reported source did not make this worker unsafe.");
+        EquipProtection(worker);
+        Check(Risk() < 45, "The former High cutoff ignored worn protection.");
     }
 
     private void ProtectedPassengerTreatment(bool withRod)
@@ -289,14 +240,6 @@ internal sealed partial class OutpostScenarios
         counter.Remove();
         ((HumanAIController)engineer.AIController).ObjectiveManager.ClearForcedOrder();
         ((HumanAIController)passenger.AIController).ObjectiveManager.ClearForcedOrder();
-        if (rod != null)
-        {
-            for (int i = 0; i < 5; i++) { RunPluginUpdate(); }
-            Check(TreatmentOf(passenger) == null && TreatmentOf(engineer) == null && tank.Condition == tank.MaxCondition,
-                "A known carried rod did not block treatment in the patient's compartment.");
-            rod.Remove();
-        }
-        // Retreat after the rod disappears can reverse the route costs before the first bid.
         void PositionCandidates()
         {
             if (TreatmentOf(passenger) != null || TreatmentOf(engineer) != null) { return; }
@@ -394,10 +337,10 @@ internal sealed partial class OutpostScenarios
         {
             var decon = Field(ModUpdate.Target, "decontamination")!;
             var getPlan = decon.GetType().GetMethod("FindPlan", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            var canAssign = decon.GetType().GetMethod("CanAssign", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var blocker = decon.GetType().GetMethod("AssignmentBlocker", BindingFlags.Static | BindingFlags.NonPublic)!;
             var canUseShower = decon.GetType().GetMethod("CanUseShower", BindingFlags.Static | BindingFlags.NonPublic)!;
             Check(false, $"The passenger did not reserve the tank while its route was safe. " +
-                $"Can assign={canAssign.Invoke(decon, new object[] { passenger })}, " +
+                $"Blocker={blocker.Invoke(decon, new object[] { passenger })}, " +
                 $"shower={canUseShower.Invoke(null, new object[] { passenger, shower })}, " +
                 $"plan={getPlan.Invoke(decon, new object?[] { passenger, passenger, true, null })}, " +
                 $"objective={ai.ObjectiveManager.CurrentObjective?.GetType().Name}, " +
@@ -408,13 +351,15 @@ internal sealed partial class OutpostScenarios
         var job = TreatmentOf(passenger);
         var path = FindPath(tankRoom);
         ai.PathSteering.SetPath(path.Nodes.Last().SimPosition, path);
-        var rod = SpawnItem(SpentRodId, 0, intermediate);
+        // Place the leak on the far side of the mandatory crossing, not on top of the local supply route.
+        float side = Math.Sign(intermediate.WorldPosition.X - start.WorldPosition.X);
+        var rod = SpawnItem(SpentRodId, side * (intermediate.WorldRect.Width / 2f - 35), intermediate);
         rod.AddTag(Active);
         Until(() => Knows(passenger, rod) && TreatmentOf(passenger) != job, 4,
             "Learning of a rod along the route did not release the unsafe shower assignment.");
         Check(passenger.CurrentHull != intermediate && tank.GetRootInventoryOwner() != passenger,
             "The passenger crossed the hazardous compartment to pick up the remote tank.");
-        var localTank = SpawnItem(DeconsolId, -45, start);
+        var localTank = SpawnItem(DeconsolId, 45, start);
         Until(() => ContaminationOf(passenger) <= 1, 25, "The passenger did not resume treatment using the safe supply.");
         Check(localTank.ParentInventory?.Owner == shower && tank.ParentInventory == null,
             "The shower did not use the tank with a safe route.");
@@ -433,6 +378,7 @@ internal sealed partial class OutpostScenarios
     {
         Hull compartment = GetSubmarineRoom();
         var passenger = SpawnCharacter("engineer", 115, compartment: compartment);
+        EquipProtection(passenger);
         var patient = SpawnCharacter("assistant", 60, compartment: compartment);
         var crew = SpawnCharacter("assistant", -55, compartment: compartment);
         foreach (var escorted in new[] { passenger, patient })
@@ -517,6 +463,7 @@ internal sealed partial class OutpostScenarios
             Until(() => SetDoor(gap.Open >= 0.99f), 3, "Door did not open.");
             float x = gap.WorldPosition.X - rooms[0].WorldPosition.X - 70;
             var worker = SpawnCharacter("engineer", x, compartment: rooms[0]);
+            EquipProtection(worker);
             HoldPosition(worker);
             var patient = SpawnCharacter("captain", gap.WorldPosition.X - rooms[1].WorldPosition.X + 65,
                 player: true, compartment: rooms[1]);
@@ -603,6 +550,7 @@ internal sealed partial class OutpostScenarios
         float x = body ? rung.WorldPosition.X - hull.WorldPosition.X : 50;
         float side = mode == PlayerCase.Right ? 1 : -1;
         var worker = SpawnCharacter("engineer", x + side * 135, compartment: hull);
+        if (mode is PlayerCase.Rod or PlayerCase.Tongs) { EquipProtection(worker); }
         HoldPosition(worker);
         var patient = SpawnCharacter("captain", x, player: true, compartment: hull);
         if (mode != PlayerCase.Visitor) { worker.TeamID = patient.TeamID; }
@@ -649,10 +597,10 @@ internal sealed partial class OutpostScenarios
                 (grip == rod || grip.OwnInventory.TryPutItem(rod, patient)), "Could not equip the patient's rod.");
             if (mode == PlayerCase.Rod) { ((HumanAIController)worker.AIController).ObjectiveManager.ClearForcedOrder(); }
             float charge = tank.Condition;
-            Advance(2);
-            Check(TreatmentOf(worker) == null && tank.Condition == charge, "The worker sprayed a rod carrier.");
+            float beforeDose = ContaminationOf(patient);
+            Until(() => Knows(worker, rod) && tank.Condition < charge && ContaminationOf(patient) < beforeDose, 6,
+                "A patient holding a rod still prevented a protected worker from treating them.");
             rod.Remove();
-            Until(() => tank.Condition < charge, 10, "Treatment did not resume after removing the rod.");
             return;
         }
         if (mode == PlayerCase.Visitor)

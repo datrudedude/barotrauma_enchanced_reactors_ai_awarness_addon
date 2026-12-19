@@ -6,7 +6,7 @@ using Barotrauma;
 namespace EnhancedReactorAI;
 
 internal sealed record DebugJob(Character Npc, ResponseTaskKind Kind, Entity? Target, string Step,
-    Entity[] Resources, RadiationPlan? Plan, TravelTimer? Timer, double? Remaining);
+    Entity[] Resources);
 
 internal sealed partial class DebugTelemetry
 {
@@ -30,7 +30,7 @@ internal sealed partial class DebugTelemetry
     {
         internal double? Rank;
         internal string Outcome = "ranked, not tried";
-        internal string Route = "";
+        internal string Assessment = "";
         internal Entity? Blocked;
     }
 
@@ -81,18 +81,6 @@ internal sealed partial class DebugTelemetry
         Log(null, source, $"{kind}: {reason}", repeat: true);
     }
 
-    internal void FireCandidate(Character npc, Hull room, bool ready, bool equipped, bool interrupted)
-    {
-        if (!ready) { Reject(npc, room, "no available suit"); return; }
-        if (!Diagnostics.Detailed || !Decisions.ContainsKey(room)) { return; }
-        Record("fire.candidate", npc, room, new { ready, equipped, interrupted,
-            engineer = npc.HasJob("engineer"), distance = Microsoft.Xna.Framework.Vector2.Distance(npc.WorldPosition, room.WorldPosition) });
-        var candidate = Decisions[room].For(npc);
-        candidate.Outcome = "lower priority";
-        candidate.Route = $"{(interrupted ? "interrupted, " : "")}{(npc.HasJob("engineer") ? "engineer, " : "")}" +
-            $"{(equipped ? "equipped" : "needs suit")}, distance {Microsoft.Xna.Framework.Vector2.Distance(npc.WorldPosition, room.WorldPosition):F0}";
-    }
-
     internal void Rank(Character npc, Entity source, double rank)
     {
         if (Diagnostics.Detailed) { Record("candidate.rank", npc, source, new { rank, tieBreaker = npc.ID }); }
@@ -112,25 +100,16 @@ internal sealed partial class DebugTelemetry
         Log(npc, source, $"Rejected: {why}", repeat: true);
     }
 
-    internal void Route(Character npc, Entity source, RadiationPlan? selected, RadiationPlan? overLimit,
-        double limit, Entity? blocked, string reason)
+    internal void Evaluated(Character npc, Entity target, float priority, double subjective, float avoidance, string outcome)
     {
-        RouteDecision(npc, source, selected, overLimit, limit, blocked, reason);
-        if (!Decisions.TryGetValue(source, out var job)) { return; }
-        // Preserve the comparison from dispatch. Live route changes are read from the active job.
-        if (job.Workers.Count != 0)
+        if (Decisions.TryGetValue(target, out var decision))
         {
-            if (selected == null)
-            {
-                Log(npc, source, overLimit == null ? reason : $"Replan: exposure {overLimit.Exposure:F1}/{limit}", true);
-            }
-            return;
+            var candidate = decision.For(npc);
+            candidate.Assessment = $"Risk {subjective:F2}   avoid {avoidance:F1} / work {priority:F1}";
+            candidate.Blocked = outcome == "ProtectionUnavailable" ? target : null;
+            candidate.Outcome = outcome;
         }
-        var candidate = job.For(npc);
-        var plan = selected ?? overLimit;
-        candidate.Route = plan == null ? "" : $"cost {plan.Cost:F1}   exposure {plan.Exposure:F1}/{limit}";
-        candidate.Blocked = selected == null ? overLimit?.Routes.LastOrDefault()?.Travel.Target as Entity ?? blocked : null;
-        if (selected == null) { Reject(npc, source, overLimit == null ? reason : "over exposure limit"); }
+        Record("target.evaluation", npc, target, new { priority, subjective, avoidance, outcome }, true, "Calculated");
     }
 
     internal void Assigned(Character npc, ResponseTaskKind kind, Entity target, string step)
@@ -138,11 +117,11 @@ internal sealed partial class DebugTelemetry
         if (Decisions.TryGetValue(target, out var job) && job.Kind == kind)
         {
             job.Workers.Add(npc);
-            job.For(npc).Outcome = "selected by remaining route cost";
+            job.For(npc).Outcome = "selected for local target";
         }
         StartAttempt(npc, target, kind, step);
         var selected = job?.Kind == kind ? job.Candidates.GetValueOrDefault(npc) : null;
-        string comparison = selected?.Rank is { } rank ? $" rank {rank:F3} {selected.Route}" : "";
+        string comparison = selected?.Rank is { } rank ? $" rank {rank:F3} {selected.Assessment}" : "";
         Log(npc, target, $"{kind} assigned: {step}{comparison}");
     }
 

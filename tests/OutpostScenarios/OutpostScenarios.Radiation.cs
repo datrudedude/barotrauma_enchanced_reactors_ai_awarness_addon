@@ -45,44 +45,29 @@ internal sealed partial class OutpostScenarios
     {
         var npc = SpawnCharacter("assistant", 0);
         HoldPosition(npc);
-        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
-        var type = ModAssembly.GetType("EnhancedReactorAI.RadiationRoutePlanner", true)!;
-        var planner = Activator.CreateInstance(type, flags | BindingFlags.Public, null, new[] { RadiationResponse }, null);
-        var choose = type.GetMethod("ChooseRefuge", flags)!;
-        object? Choose(params Hull[] candidates) => choose.Invoke(planner, new object[] { npc, room, candidates,
-            (Func<Hull, bool>)(h => h.Submarine == outpost) });
-        double Cost(object? plan) => (double)Property(Property(plan, "Route"), "Cost")!;
-        double Dose(object? plan) => (double)Property(Property(plan, "Route"), "Exposure")!;
-        var initialSource = SpawnCharacter("assistant", 10, player: true);
-        var options = room.GetConnectedHulls(includingThis: false, ignoreClosedGaps: true)
-            .Where(h => h.Submarine == outpost).Select(h => Choose(h)).OfType<object>().OrderBy(Cost).ToArray();
-        Check(options.Length >= 2, "Need two reachable alternatives.");
-        var near = (Hull)Property(options.First(), "Destination")!;
-        var far = (Hull)Property(options[1], "Destination")!;
-        var hold = Choose(far, near, room);
-        Check(Property(hold, "Destination") == room && Cost(hold) == 0 && Dose(hold) == 0, "No zero route.");
-        SeedPatientKnowledge(npc, initialSource, outpost, "Extreme");
-        var exit = Choose(far, room, near);
-        Check(Property(exit, "Destination") == near && Cost(exit) == Cost(options.First()) && Dose(exit) == 0,
-            "Equal safety did not favor the cheapest exit, or the initial dose counted.");
-        SeedPatientKnowledge(npc, SpawnCharacter("assistant", 0, player: true, compartment: near), outpost, "Medium");
-        var safe = Choose(room, near, far);
-        Check(Property(safe, "Destination") == far, "The safer room lost to the cheaper exit.");
-        var fallback = Choose(room, near);
-        Check(Property(fallback, "Destination") == near && Dose(fallback) > 0, "No improvement over Extreme.");
-        var profile = ModAssembly.GetType("EnhancedReactorAI.RouteProfile", true)!;
-        var cleanup = profile.GetProperty("Cleanup", BindingFlags.Static | BindingFlags.NonPublic)!;
-        var original = cleanup.GetValue(null);
-        try
-        {
-            Check(Dose(safe) > Dose(fallback), "The longer route must cross the intermediate hazard.");
-            cleanup.SetValue(null, Activator.CreateInstance(profile, 0.5d, Dose(fallback), false));
-            Check(Property(Choose(far, near, room), "Destination") == near,
-                "An over-budget safe destination prevented retreat to a safer intermediate room.");
-            cleanup.SetValue(null, Activator.CreateInstance(profile, 0.5d, 0d, false));
-            Check(Property(Choose(near, room), "Destination") == room, "Over-limit route accepted.");
-        }
-        finally { cleanup.SetValue(null, original); }
+        var first = SpawnCharacter("assistant", 10, player: true);
+        var rooms = room.GetConnectedHulls(includingThis: true, ignoreClosedGaps: true)
+            .Where(h => h.Submarine == outpost).ToArray();
+        var start = Deck(room).MinBy(p => Vector2.DistanceSquared(p.WorldPosition, npc.WorldPosition))!;
+        npc.TeleportTo(start.WorldPosition);
+        var points = rooms.SelectMany(Deck).OrderBy(p => Vector2.DistanceSquared(p.WorldPosition, start.WorldPosition))
+            .ThenBy(p => p.ID).ToArray();
+        var near = points.First(p => Vector2.Distance(p.WorldPosition, start.WorldPosition) >= 200);
+        var second = SpawnCharacter("assistant", 0, player: true, compartment: near.CurrentHull);
+        var path = ((HumanAIController)npc.AIController).PathSteering.CurrentPath;
+        Check(Property(SelectNode(npc, rooms), "Hold") is true, "Left a safe point.");
+        SeedPatientKnowledge(npc, first, outpost, "Extreme", start.WorldPosition - room.WorldPosition);
+        Check(Property(SelectNode(npc, rooms), "Anchor") == near, "Equal safety did not favor the nearest point.");
+        // The second emitter covers the first exit, not the worker. A second Extreme
+        // rules it out; Medium makes it an acceptable improvement again.
+        var offset = near.WorldPosition - second.CurrentHull.WorldPosition;
+        SeedPatientKnowledge(npc, second, outpost, "Extreme", offset);
+        var far = points.First(p => Vector2.Distance(p.WorldPosition, start.WorldPosition) >= 200 &&
+            Vector2.Distance(p.WorldPosition, near.WorldPosition) >= 200);
+        Check(Property(SelectNode(npc, rooms), "Anchor") == far, "A newly hazardous exit stayed selected.");
+        SeedPatientKnowledge(npc, second, outpost, "Medium", offset);
+        Check(Property(SelectNode(npc, rooms), "Anchor") == near, "Ignored the nearest sufficient improvement.");
+        Check(((HumanAIController)npc.AIController).PathSteering.CurrentPath == path, "Ranking changed the native path.");
     }
 
     private void GeigerStartup()
@@ -286,7 +271,7 @@ internal sealed partial class OutpostScenarios
         Until(() => Knows(crew, source), 3, "The crewmate did not learn about the source.");
         Check(KnownRoom(crew, source) == start, "The initial known position was incorrect.");
         var manager = ((HumanAIController)crew.AIController).ObjectiveManager;
-        Until(() => IsAvoidingThreat(manager.CurrentObjective, "Geiger") || crew.CurrentHull != start,
+        Until(() => IsAvoidingThreat(manager.CurrentObjective, "Withdrawal") || crew.CurrentHull != start,
             3, "The idle crewmate did not avoid the reported radiation.");
 
         var routine = HoldPosition(crew);
@@ -345,7 +330,7 @@ internal sealed partial class OutpostScenarios
         Check(!HasWait() && manager.ForcedOrder == holding, "The alert interrupted an existing order.");
         manager.SetForcedOrder(null);
         Until(HasWait, 3, "The contaminated NPC did not wait once free of other work.");
-        Check(!manager.Objectives.Any(goal => IsAvoidingThreat(goal, "Geiger")), "The source tried to flee its own radiation.");
+        Check(!manager.Objectives.Any(goal => IsAvoidingThreat(goal, "Withdrawal")), "The source tried to flee its own radiation.");
         var resumed = HoldPosition(source);
         Until(() => !HasWait() && manager.CurrentObjective == resumed, 2, "The new order did not take priority.");
         manager.SetForcedOrder(null);
@@ -488,7 +473,7 @@ internal sealed partial class OutpostScenarios
                 PositionAtBoundary();
             });
         Check(RadiationCount("Announcements") == announcements && ReferenceEquals(KnowledgeOf(source, source), knownOwnSource) &&
-            !HasResponse("Geiger") && !HasResponse("GeigerIdle"),
+            !HasResponse("Withdrawal") && !HasResponse("IdleDetour"),
             $"The second reading generated a new alert or made the source flee itself. " +
             $"Alerts added: {RadiationCount("Announcements") - announcements}. Waiting: {HasResponse("ContaminatedWait")}. " +
             $"Sources: {DescribeRadiationTracks()}.");
@@ -496,7 +481,7 @@ internal sealed partial class OutpostScenarios
         carrier.TeleportTo(new Vector2(source.WorldPosition.X + 40, floorY));
         // A waiting NPC can drift away from the room center during the previous approach.
         var independent = SpawnItem("irradiator".ToIdentifier(), carrier.WorldPosition.X - room.WorldPosition.X);
-        bool AvoidsIndependentSource() => Knows(source, independent) && HasResponse("Geiger");
+        bool AvoidsIndependentSource() => Knows(source, independent) && HasResponse("Withdrawal");
         Until(AvoidsIndependentSource, 5, null, KeepWorkerAvailable);
         TraceCounter("independent", source, carrier, counter, independent);
         Check(AvoidsIndependentSource(), "The infected NPC did not avoid the independent source after recognizing its own.");
@@ -541,25 +526,28 @@ internal sealed partial class OutpostScenarios
         var rodCarrier = SpawnCharacter("assistant", -40, player: true, compartment: start);
         var rod = SpawnItem(SpentRodId, -40, start);
         Check(rodCarrier.Inventory.TryPutItem(rod, rodCarrier, Hands), "Could not equip the test rod.");
-        var mode = onOutpost ? "OutpostRod" : "SubmarineRod";
+        const string mode = "Withdrawal";
         var manager = ((HumanAIController)crew.AIController).ObjectiveManager;
         rod.AddTag(Active);
         RunPluginUpdate();
-        var baseline = manager.Objectives.OfType<AIObjectiveGoTo>()
-            .SingleOrDefault(goal => IsAvoidingThreat(goal, mode))?.Target as Hull;
-        Check(baseline != null, "The crew member did not have a refuge with only a rod present.");
+        WayPoint? Refuge() => manager.Objectives.SelectMany(o => o.SubObjectives).OfType<AIObjectiveGoTo>()
+            .SingleOrDefault(goal => IsAvoidingThreat(goal, mode))?.Target as WayPoint;
+        Until(() => Refuge() != null, 2, "The crew member did not have a refuge with only a rod present.");
+        var baseline = Refuge()!;
 
         rod.RemoveTag(Active);
         RunPluginUpdate();
         var order = HoldPosition(crew);
-        var source = SpawnCharacter("assistant", 0, player: true, compartment: baseline);
-        var counterCarrier = SpawnCharacter("assistant", 25, player: true, compartment: baseline);
-        var reporter = SpawnCharacter("assistant", -25, compartment: baseline);
+        var destination = baseline.CurrentHull;
+        float x = baseline.WorldPosition.X - destination.WorldPosition.X;
+        var source = SpawnCharacter("assistant", x, player: true, compartment: destination);
+        var counterCarrier = SpawnCharacter("assistant", x, player: true, compartment: destination);
+        var reporter = SpawnCharacter("assistant", x, compartment: destination);
         HoldPosition(reporter);
         if (!onOutpost)
         {
             EquipRadio(crew, start, 17);
-            EquipRadio(reporter, baseline!, 17);
+            EquipRadio(reporter, destination, 17);
         }
         var counter = CarryCounter(counterCarrier);
         Contaminate(source, 45);
@@ -567,12 +555,16 @@ internal sealed partial class OutpostScenarios
         SetCounter(counter, false);
         Check(crew.CurrentHull == start && manager.ForcedOrder == order, "The test NPC left the starting compartment.");
 
+        manager.ClearForcedOrder();
         rod.AddTag(Active);
         RunPluginUpdate();
-        var tasks = manager.Objectives.OfType<AIObjectiveGoTo>()
-            .Where(goal => IsAvoidingThreat(goal, mode) || IsAvoidingThreat(goal, "Geiger")).ToArray();
-        Check(tasks.Length == 1 && IsAvoidingThreat(tasks[0], mode) && tasks[0].Target is Hull target &&
-            target != baseline && target != start,
+        var tasks = manager.Objectives.Where(o => o.Identifier == "enhancedreactorai.radiationavoidance".ToIdentifier()).ToArray();
+        var field = PersonalField(crew);
+        Check(NodeLevel(field, baseline) >= 2, "The newly reported emitter did not cover the old refuge.");
+        Check(tasks.Length == 1 && tasks[0].Identifier == "enhancedreactorai.radiationavoidance".ToIdentifier() &&
+            tasks[0].CurrentSubObjective is AIObjectiveGoTo { Target: WayPoint target } &&
+            target != baseline && NodeLevel(field, target) < NodeLevel(field, baseline) &&
+            Vector2.Distance(target.WorldPosition, source.WorldPosition) >= 200 && tasks[0].Priority > 0,
             "The NPC did not pick a single refuge that avoids both the rod and the known Geiger source.");
     }
 
@@ -639,7 +631,7 @@ internal sealed partial class OutpostScenarios
             "The previous route stayed blocked after the all-clear.");
 
         bool HasDetour(Character npc) => ((HumanAIController)npc.AIController).ObjectiveManager.Objectives
-            .Any(goal => IsAvoidingThreat(goal, "GeigerIdle"));
+            .Any(goal => IsAvoidingThreat(goal, "IdleDetour"));
         SteeringPath CopyRoute()
         {
             var copy = new SteeringPath();

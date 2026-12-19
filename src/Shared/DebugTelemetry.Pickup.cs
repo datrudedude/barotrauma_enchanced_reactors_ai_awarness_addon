@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Barotrauma;
 using Microsoft.Xna.Framework;
 
@@ -6,6 +7,63 @@ namespace EnhancedReactorAI;
 
 internal sealed partial class DebugTelemetry
 {
+    // Observe vanilla's own gear objective, including a switch from mask to suit.
+    // Never request gear or recalculate a path for the report.
+    internal static void ObserveDivingGear(AIObjectiveGoTo trip, AIObjectiveFindDivingGear gear)
+    {
+        if (Current is not { } log) { return; }
+        try
+        {
+            var npc = trip.character;
+            if (!log.active.TryGetValue(npc, out var attempt)) { return; }
+            var room = trip.GetTargetHull();
+            Trace("started");
+            gear.Completed += () => Trace("completed");
+            gear.Abandoned += () => Trace("abandoned");
+
+            void Trace(string action)
+            {
+                if (Current != log || !log.active.TryGetValue(npc, out var current) || current.Attempt != attempt.Attempt) { return; }
+                try
+                {
+                    log.Record("travel.gear", npc, trip.Target as Entity, new
+                    {
+                        action, gear = gear.DebugTag, room = room?.ID, room?.OxygenPercentage, room?.LethalPressure
+                    }, taskId: attempt.Task);
+                }
+                catch (Exception error) { Diagnostics.Fault(error); }
+            }
+        }
+        catch (Exception error) { Diagnostics.Fault(error); }
+    }
+
+    internal static void TravelAbandoned(AIObjectiveGoTo trip)
+    {
+        if (!Diagnostics.Enabled || Current is not { } log) { return; }
+        try
+        {
+            var npc = trip.character;
+            if (npc.Removed || npc.AIController is not HumanAIController ai ||
+                !log.active.TryGetValue(npc, out var attempt)) { return; }
+            var job = log.tasks.DebugJobs.FirstOrDefault(j => j.Npc == npc);
+            if (job == null) { return; }
+            var room = trip.GetTargetHull();
+            var path = ai.PathSteering.CurrentPath;
+            log.Record("travel.abandoned", npc, job.Target, new
+            {
+                kind = job.Kind.ToString(), job.Step, destination = (trip.Target as Entity)?.ID,
+                from = npc.CurrentHull?.ID, to = room?.ID, hasPath = path != null, path?.Unreachable,
+                unsafeTarget = room != null && ai.UnsafeHulls.Contains(room),
+                unreachableTarget = room != null && ai.UnreachableHulls.Contains(room),
+                child = trip.CurrentSubObjective?.Identifier.Value,
+                route = Diagnostics.Detailed ? path?.Nodes.Select(p => p.CurrentHull).OfType<Hull>()
+                    .Distinct().Select(h => new { h.ID, unsafeRoom = ai.UnsafeHulls.Contains(h),
+                        unreachable = ai.UnreachableHulls.Contains(h) }).ToArray() : null
+            }, taskId: attempt.Task);
+        }
+        catch (Exception error) { Diagnostics.Fault(error); }
+    }
+
     private static object Location(Character npc, Item item)
     {
         var target = RadiationRoutePlanner.AccessPoint(item);
@@ -22,17 +80,6 @@ internal sealed partial class DebugTelemetry
     {
         if (Current is not { } log) { return; }
         try { log.Record("pickup.approach", npc, target, new { reason }); }
-        catch (Exception error) { Diagnostics.Fault(error); }
-    }
-
-    internal static void SkipGear(Character npc, Item rod, Item item, string reason)
-    {
-        if (Current is not { } log) { return; }
-        try
-        {
-            log.Record("cleanup.gearSkipped", npc, rod, new { item = item.ID, reason },
-                planId: log.plans.TryGetValue((npc, rod), out var plan) ? plan.Id : null);
-        }
         catch (Exception error) { Diagnostics.Fault(error); }
     }
 
@@ -60,7 +107,7 @@ internal sealed partial class DebugTelemetry
         catch (Exception error) { Diagnostics.Fault(error); }
     }
 
-    internal static void CounterTravel(Character npc, Item item, AIObjectiveGoTo goal, double remaining,
+    internal static void CounterTravel(Character npc, Item item, AIObjectiveGoTo goal,
         string? stop)
     {
         if (Current is not { } log || stop == null && !Diagnostics.Detailed) { return; }
@@ -71,7 +118,7 @@ internal sealed partial class DebugTelemetry
             var ai = npc.AIController as HumanAIController;
             log.Record("pickup.travel", npc, item, new
             {
-                remaining, target = (goal.Target as Entity)?.ID, goal.Abandon, goal.IsCompleted,
+                target = (goal.Target as Entity)?.ID, goal.Abandon, goal.IsCompleted,
                 current = ai?.ObjectiveManager.CurrentObjective == goal,
                 location = Location(npc, item), room = npc.CurrentHull?.ID
             });
@@ -98,25 +145,4 @@ internal sealed partial class DebugTelemetry
         catch (Exception error) { Diagnostics.Fault(error); }
     }
 
-    internal static void ReasonForTimeout(Character npc, Item rod, double elapsed)
-    {
-        if (Current is not { } log) { return; }
-        try { log.Record("cleanup.timeout", npc, rod, new { elapsed }); }
-        catch (Exception error) { Diagnostics.Fault(error); }
-    }
-
-    internal static void Gear(Character npc, Item rod, Item? suit, Item? tongs, string stage)
-    {
-        if (Current is not { } log) { return; }
-        try
-        {
-            log.Record("cleanup.gear", npc, rod, new
-            {
-                stage, suit = suit?.ID, tongs = tongs?.ID,
-                suitEquipped = suit == null ? (bool?)null : npc.HasEquippedItem(suit),
-                tongsEquipped = tongs == null ? (bool?)null : npc.HasEquippedItem(tongs)
-            }, planId: log.plans.TryGetValue((npc, rod), out var plan) ? plan.Id : null);
-        }
-        catch (Exception error) { Diagnostics.Fault(error); }
-    }
 }

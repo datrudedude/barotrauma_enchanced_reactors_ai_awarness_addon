@@ -76,11 +76,24 @@ internal sealed partial class OutpostScenarios
         try
         {
             Free(worker);
-            // Sample supply selection with the fire present before vanilla firefighting
-            // can preempt treatment. Resume the normal simulation after removing it.
-            if (fire != null)
+            if (mode is not (Recovery.Stores or Recovery.Spare))
             {
-                for (int i = 0; i < 5 && TreatmentOf(worker) == null; i++) { RunPluginUpdate(); }
+                Until(() => false, 2, null, () =>
+                {
+                    KeepDown();
+                    Check(TreatmentOf(worker) == null && supply.GetRootInventoryOwner() == holder,
+                        "A responder planned with or took another character's equipment.");
+                });
+                if (mode == Recovery.Cancel) { HoldPosition(worker); }
+                if (mode is Recovery.Wake or Recovery.Player or Recovery.Cancel)
+                {
+                    holder.Oxygen = 100;
+                    Until(() => !holder.IsUnconscious, 1, "The holder did not wake.");
+                    Advance(0.1f);
+                    Check(supply.GetRootInventoryOwner() == holder, "Waking triggered a forced drop.");
+                }
+                if (mode != Recovery.Handoff) { return; }
+                ordinary = SpawnItem(DeconsolId, -150);
             }
             Until(() =>
             {
@@ -91,32 +104,8 @@ internal sealed partial class OutpostScenarios
         finally { fire?.Remove(); }
         var job = TreatmentOf(worker);
         Check(job != null && Property(job, "Tank") == (ordinary ?? tank) && Property(job, "Device") == (spare ?? sprayer) &&
-            TreatmentOf(holder) == null && (mode == Recovery.Donate ? supply.ParentInventory == null : supply.GetRootInventoryOwner() == holder),
+            TreatmentOf(holder) == null && supply.GetRootInventoryOwner() == holder,
             $"Could not assign the expected supplies. Owner {supply.GetRootInventoryOwner()}, unconscious {holder.IsUnconscious}.");
-        if (mode is Recovery.Cancel or Recovery.Wake or Recovery.Player)
-        {
-            if (mode == Recovery.Cancel)
-            {
-                HoldPosition(worker);
-                Until(() => TreatmentOf(worker) == null, 2, "The order did not release the equipment.");
-            }
-            // Keep both participants outside native inventory reach through the wake transition.
-            // Use the occupied deck height. The hull also contains space below the platform.
-            var deck = new Vector2(room.WorldPosition.X, patient.WorldPosition.Y);
-            holder.TeleportTo(deck + new Vector2(160, 0));
-            worker.TeleportTo(deck - new Vector2(170, 0));
-            holder.Oxygen = 100;
-            Until(() => !holder.IsUnconscious, 1, "The holder did not wake.");
-            Advance(0.1f);
-            if (mode != Recovery.Wake)
-            {
-                Check(supply.GetRootInventoryOwner() == holder && TreatmentOf(worker) != job,
-                    "An interrupted task or a waking player lost the reserved supply.");
-                return;
-            }
-            Check(sprayer.ParentInventory == null && tank.ParentInventory == sprayer.OwnInventory &&
-                TreatmentOf(worker) == job, "The awake NPC did not drop the intact sprayer for the same job.");
-        }
         Until(() =>
         {
             KeepDown();
@@ -155,6 +144,10 @@ internal sealed partial class OutpostScenarios
         var sprayer = SpawnItem(SprayerId, 0);
         var tank = SpawnItem(DeconsolId, 0);
         Check(sprayer.OwnInventory.TryPutItem(tank, null), "Could not load the shared sprayer.");
+        EquipProtection(worker);
+        // Do not let one patient's Extreme report displace the other patient's wait.
+        EquipProtection(first);
+        EquipProtection(second);
         ReportCharacter(worker, first);
         Until(() => TreatmentOf(worker) != null && sprayer.GetRootInventoryOwner() == worker, 6, "No first treatment.");
         var original = TreatmentOf(worker);
@@ -184,7 +177,7 @@ internal sealed partial class OutpostScenarios
         var tasks = Field(ModUpdate.Target, "tasks")!;
         bool Offered() => (bool)tasks.GetType().GetMethod("CanPlan", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(tasks, new object[] { suit, worker })!;
-        Check(Offered(), "Safe donor could not lend the suit.");
+        Check(!Offered(), "A worn suit entered the supply pool.");
         ReportCharacter(holder, distant);
         Check(!Offered(), "The owner ignored a known threat in another compartment.");
         holder.Oxygen = -40;
@@ -205,19 +198,18 @@ internal sealed partial class OutpostScenarios
         Check(holder.Inventory.TryPutItem(suit, holder, new[] { InvSlotType.OuterClothes }), "Could not equip donor.");
         var protection = Field(ModUpdate.Target, "protection")!;
         var tasks = Field(ModUpdate.Target, "tasks")!;
-        var equipment = ModAssembly.GetType("EnhancedReactorAI.OutpostEquipment", true)!;
-        var nearby = equipment.GetMethod("EquipNearbySuit", BindingFlags.Static | BindingFlags.NonPublic)!;
-        bool Request() => (bool)nearby.Invoke(null, new object[] { worker, new[] { suit }, protection, Array.Empty<Item>() })!;
+        var equip = protection.GetType().GetMethod("Equip", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        bool Request() => (bool)equip.Invoke(protection, new object[] { worker, suit })!;
         Check(!Request() && holder.HasEquippedItem(suit), "Merely searching made the donor remove the suit.");
         var kind = ModAssembly.GetType("EnhancedReactorAI.ResponseTaskKind", true)!;
         var start = tasks.GetType().GetMethod("TryStart", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        Check((bool)start.Invoke(tasks, new object?[] { worker, Enum.Parse(kind, "RodAvoidance"),
+        Check((bool)start.Invoke(tasks, new object?[] { worker, Enum.Parse(kind, "RadiationAvoidance"),
             new object(), (Action)(() => { }), null })!, "Could not start a response.");
-        Check(Request() && worker.HasEquippedItem(suit), "An active responder could not borrow nearby idle protection.");
+        Check(!Request() && holder.HasEquippedItem(suit), "An active responder stripped a nearby bot.");
+        suit.Drop(holder);
         var personal = SpawnItem(SuitId, 0);
         Check(holder.Inventory.TryPutItem(personal, holder, Hands), "Could not give the owner a personal suit.");
-        var equip = protection.GetType().GetMethod("Equip", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        Check((bool)equip.Invoke(protection, new object[] { holder, personal, Array.Empty<Item>() })! &&
+        Check((bool)equip.Invoke(protection, new object[] { holder, personal })! &&
             !((IDictionary)Field(protection, "loans")!).Contains(holder), "Personal gear was recorded as a loan.");
     }
 
@@ -232,22 +224,22 @@ internal sealed partial class OutpostScenarios
         bool Offered(Item item) => (bool)tasks.GetType().GetMethod("CanPlan", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(tasks, new object[] { item, worker })!;
         var tank = SpawnItem(DeconsolId, 0);
-        Check(holder.Inventory.TryPutItem(tank, holder, new[] { InvSlotType.Any }) && Offered(tank),
-            "An unrelated wait order blocked a voluntary handoff.");
+        Check(holder.Inventory.TryPutItem(tank, holder, new[] { InvSlotType.Any }) && !Offered(tank),
+            "An idle donor was exposed.");
         var manager = ((HumanAIController)holder.AIController).ObjectiveManager;
         manager.SetForcedOrder(new AIObjectiveGetItem(holder, tank, manager, true, 1f));
         Check(!Offered(tank) && tank.GetRootInventoryOwner() == holder, "The requested item was still needed by an order.");
         HoldPosition(holder);
         var suit = Wear(holder);
         var personal = Wear(player);
-        Check(Offered(suit) && !Offered(personal), "Incorrect permission to request worn protection.");
+        Check(!Offered(suit) && !Offered(personal), "Incorrect permission to request worn protection.");
         holder.Oxygen = player.Oxygen = -40;
         Until(() => holder.IsUnconscious && player.IsUnconscious, 2, "Both holders must pass out.");
-        Check(Offered(suit) && !Offered(personal), "The unconscious player's suit was exposed or the NPC suit was unavailable.");
+        Check(!Offered(suit) && !Offered(personal), "An unconscious character exposed a suit.");
         var protection = Field(ModUpdate.Target, "protection")!;
         var equip = protection.GetType().GetMethod("Equip", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        Check((bool)equip.Invoke(protection, new object[] { worker, suit, Array.Empty<Item>() })! &&
-            worker.HasEquippedItem(suit) && player.HasEquippedItem(personal), "The safe suit transfer failed.");
+        Check(!(bool)equip.Invoke(protection, new object[] { worker, suit })! &&
+            holder.HasEquippedItem(suit) && player.HasEquippedItem(personal), "The worker took a worn suit.");
 
         Item Wear(Character owner)
         {
@@ -290,7 +282,7 @@ internal sealed partial class OutpostScenarios
         cuffs.Drop(holder);
         holder.Oxygen = -40;
         Until(() => holder.IsUnconscious, 1, "The holder did not pass out.");
-        Check(CanUse(tank) && !CanUse(suit), "The worker could strip a live holder or could not get Deconsol.");
+        Check(!CanUse(tank) && !CanUse(suit), "The worker could strip a live holder.");
         holder.TeamID = CharacterTeamType.Team2;
         worker.TeamID = CharacterTeamType.Team1;
         Check(!CanUse(tank), "The worker could loot hostile equipment.");
@@ -304,9 +296,9 @@ internal sealed partial class OutpostScenarios
         bag.OwnInventory.Locked = true;
         Check(!CanUse(tank), "The worker could open a locked bag.");
         bag.OwnInventory.Locked = false;
-        Check(CanUse(tank), "Unlocking the bag did not restore access.");
+        Check(!CanUse(tank), "Unlocking a carried bag bypassed ownership.");
         holder.Kill(CauseOfDeathType.Unknown, null);
-        Check(CanUse(suit), "The dead holder's usable protection was excluded.");
+        Check(!CanUse(suit), "A dead holder exposed their protection.");
     }
 
     private void RecoverCounter()
@@ -326,9 +318,12 @@ internal sealed partial class OutpostScenarios
             holder.Oxygen = -40;
             Until(() => holder.IsUnconscious, 1, "The player did not pass out.");
             RunNpcCounters(searchNow: true);
+            Check(Pickups().Count == 0 && counter.GetRootInventoryOwner() == holder, "Counter taken from player.");
+            counter.Drop(holder);
+            RunNpcCounters(searchNow: true);
             Check(Pickups().Count == 1, "The crew did not share a single reservation.");
             Until(() => counter.ParentInventory?.Owner == first || counter.ParentInventory?.Owner == second,
-                5, "Neither crew member collected the unconscious player's counter.");
+                5, "Neither crew member collected the loose counter.");
 
             static bool Idle(Character npc) =>
                 ((HumanAIController)npc.AIController).ObjectiveManager.CurrentObjective is AIObjectiveIdle;
@@ -362,10 +357,11 @@ internal sealed partial class OutpostScenarios
             rod.Condition = 0;
             Check(rod.HasTag(Active), "The depleted rod was not active.");
             RunPluginUpdate();
-            Until(() => crate.GetRootInventoryOwner() == worker, 8,
-                "The engineer did not take the empty crate from the dead player.");
+            Advance(1);
+            Check(crate.GetRootInventoryOwner() == holder, "The worker took the corpse's crate.");
+            crate.Drop(holder);
             Until(() => rod.ParentInventory?.Owner == crate && crate.HasTag(Shielding), 20,
-                "The worker did not recover and use the dead player's crate.");
+                "The worker did not use the now loose crate.");
         }
         finally { foreach (var item in existing) { item.NonInteractable = false; } }
     }
@@ -392,11 +388,9 @@ internal sealed partial class OutpostScenarios
         RunPluginUpdate();
         var jobs = (IDictionary)Field(Field(ModUpdate.Target, "cleanup"), "jobs")!;
         Until(() => jobs.Contains(rod), 3, "No cleanup assignment for the exposed rod.");
-        Check(Property(jobs[rod], "Tongs") == tongs, "The planned grip did not use the dead responder's tongs.");
-        Until(() => rod.ParentInventory?.Owner == tongs && worker.HasEquippedItem(tongs), 10,
-            "The worker did not pick up the rod with the recovered tongs.");
+        Check(Property(jobs[rod], "Tongs") != tongs, "The planned grip used another character's tongs.");
         Until(() => rod.ParentInventory?.Owner == crate && crate.HasTag(Shielding), 20,
-            "The worker did not finish cleanup after collecting the tongs.");
-        Until(() => tongs.ParentInventory == null, 5, "The worker kept the borrowed empty tongs.");
+            "Cleanup did not finish without the unavailable tongs.");
+        Check(tongs.GetRootInventoryOwner() == holder, "The worker took the corpse's tongs.");
     }
 }

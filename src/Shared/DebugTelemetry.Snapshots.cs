@@ -31,6 +31,7 @@ internal sealed partial class DebugTelemetry
         var body = c.AnimController;
         return new
         {
+            exposure = Diagnostics.Level == LogLevel.Diagnostic ? tasks.Radiation.LastExposure(c) : null,
             actor = Identity(c), worldX = c.WorldPosition.X, worldY = c.WorldPosition.Y,
             localX = c.Position.X, localY = c.Position.Y, submarine = c.Submarine?.ID,
             room = hull?.ID, hull?.WaterPercentage, hull?.OxygenPercentage, hull?.LethalPressure,
@@ -42,6 +43,9 @@ internal sealed partial class DebugTelemetry
             radiationSickness = c.CharacterHealth?.GetAfflictionStrengthByIdentifier("radiationsickness".ToIdentifier()),
             contamination = RadiationSources.Contamination(c),
             objective = goal?.GetType().Name, priority = goal?.Priority, subObjective = goal?.CurrentSubObjective?.GetType().Name,
+            assignments = tasks.AssignmentDetails(c).ToArray(),
+            roots = manager?.Objectives.Select(o => new { type = o.Identifier.Value, o.Priority,
+                selected = o == goal, targets = (o as ResponseRoot)?.Targets.Select(a => a.Key.Target.ID).ToArray() }).ToArray(),
             order = manager?.CurrentOrder?.GetType().Name, forced = manager?.ForcedOrder?.GetType().Name,
             manager?.WaitTimer, ai?.SortTimer,
             path?.CurrentIndex, path?.Unreachable, nodes = path?.Nodes.Select(p => p.ID).ToArray(),
@@ -60,6 +64,7 @@ internal sealed partial class DebugTelemetry
     {
         var jobs = tasks.DebugJobs.ToArray();
         var actors = jobs.SelectMany(j => new[] { j.Npc, j.Target as Character }).OfType<Character>()
+            .Concat(tasks.AssignedWorkers)
             .Concat(follow.Keys)
             .Concat(full ? Decisions.Keys.OfType<Character>() : Enumerable.Empty<Character>())
             .Concat(full ? Decisions.Values.SelectMany(d => d.Candidates.Keys) : Enumerable.Empty<Character>())
@@ -69,17 +74,13 @@ internal sealed partial class DebugTelemetry
             foreach (var actor in actors) { follow[actor] = Now + 3; }
         }
         return new { time = Now - start, units = "display units, seconds",
+            nodeCache = Diagnostics.Level == LogLevel.Diagnostic ? new
+            {
+                tasks.Radiation.Nodes.Hits, tasks.Radiation.Nodes.Evaluations, tasks.Radiation.Nodes.Rays
+            } : null,
             actors = actors.Select(c => State(c, full)).ToArray(),
             tasks = jobs.Select(j => new { npc = j.Npc.ID, kind = j.Kind.ToString(), j.Step, target = j.Target?.ID,
                 taskId = active.GetValueOrDefault(j.Npc).Task, attemptId = active.GetValueOrDefault(j.Npc).Attempt,
-                transition = Diagnostics.Level == LogLevel.Diagnostic ? j.Timer?.Snapshot() : null,
-                assignmentRemaining = j.Remaining, queue = tasks.QueueDetails(j.Npc).ToArray(),
-                plannedPickups = Diagnostics.Level == LogLevel.Diagnostic
-                    ? j.Plan?.Routes.Where(r => r.Travel.Pickup).Select(r => new
-                    {
-                        target = (r.Travel.Target as Entity)?.ID, x = r.Arrival.X, y = r.Arrival.Y,
-                        distance = Microsoft.Xna.Framework.Vector2.Distance(j.Npc.WorldPosition, r.Arrival)
-                    }).ToArray() : null,
                 resources = j.Resources.OfType<Item>().Where(i => !i.Removed).Select(i => InventoryItem(i, j.Npc)).ToArray(),
                 pickupLocations = Diagnostics.Level == LogLevel.Diagnostic
                     ? j.Resources.OfType<Item>().Where(i => !i.Removed).Select(i => Location(j.Npc, i)).ToArray() : null }),
@@ -100,7 +101,6 @@ internal sealed partial class DebugTelemetry
                 pending.Remove(key.Item2);
                 jobs.Remove(key);
             }
-            foreach (var key in plans.Keys.Where(k => k.Item1.Removed || k.Item2.Removed).ToArray()) { plans.Remove(key); }
             foreach (var c in Character.CharacterList) { if (c.IsPlayer) { players.GetOrCreateValue(c); } }
             if (Diagnostics.Level == LogLevel.Diagnostic)
             {

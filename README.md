@@ -38,7 +38,7 @@ Close Barotrauma before installing a local build.
 
 In the Mods menu, enable Enhanced Reactors and the local addon, then approve the C# code when prompted. If you also subscribe to the Workshop version of the addon, disable that copy while testing. Press **F3** to check for `[Enhanced Reactor AI] Client: content loaded.`
 
-Most gameplay code lives in [`src/Shared/`](src/Shared), and package content lives in [`mod/`](mod). See the [implementation notes](docs/IMPLEMENTATION.md) for code entry points and the [test guide](docs/TEST.md) for coverage and troubleshooting.
+Most gameplay code lives in [`src/Shared/`](src/Shared), and package content lives in [`mod/`](mod). See the [implementation notes](docs/IMPLEMENTATION.md) for code entry points and the [test guide](docs/TEST.md) for coverage and troubleshooting. For an opt-in [crew drill](docs/TEST.md#end-to-end-crew-drills), set `ENHANCED_REACTOR_SCENARIO_FILTER=e2e:` before running the test script. Trials run in parallel by default and produce one offline timeline with a paired combat comparison. Set `ENHANCED_REACTOR_DRILL_WORKERS=1` to run them sequentially.
 
 ## Pull requests
 

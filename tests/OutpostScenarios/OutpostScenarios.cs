@@ -65,7 +65,11 @@ internal sealed partial class OutpostScenarios
             ("later reactor leak preserves a confirmed rod dose", LaterReactorLeak),
             ("crew avoid exposed rods aboard a submarine", CrewAvoidsRods),
             ("crew prioritize firefighting over rod avoidance", () => CrewPrioritizesFire(cleanup: false)),
-            ("engineer prioritizes deck cleanup and follows the gear plan", CrewCleansUpRod),
+            ("engineer prioritizes deck cleanup and uses available gear", CrewCleansUpRod),
+            ("radiation regression: Dugong armory crate", () => ArmoryCrate(false)),
+            ("radiation regression: fetch a loaded armory crate from another room", () => ArmoryCrate(true)),
+            ("radiation regression: prefer fourth worker with armory access", ArmoryOutsideShortlist),
+            ("radiation regression: temporary storage until a crate appears", TemporaryStorage),
             ("crew closes a floor crate after loading a depleted rod", () => CrewUsesCrate(onShelf: false)),
             ("crew retrieves and closes a stowed fuel rod crate", () => CrewUsesCrate(onShelf: true)),
             ("crew releases its assignment when the crate stays open", () => CrewUsesCrate(onShelf: false, closeTimesOut: true)),
@@ -73,20 +77,17 @@ internal sealed partial class OutpostScenarios
             ("engineer prioritizes firefighting over rod cleanup", () => CrewPrioritizesFire(cleanup: true)),
             ("the reactor room is excluded from idle destinations without disallowing orders", ReactorRoomIdle),
             ("scripted occupants are exempt from the reactor-room idle restriction", ReactorRoomAssignedOccupant),
-            ("engineer without a suit uses vanilla firefighting", () => FirefighterSelection("engineer")),
-            ("crew in a hazmat suit get the preferred firefighting task", () => FirefighterSelection("assistant")),
-            ("firefighting remains vanilla without a specialist", () => FirefighterSelection(null)),
-            ("shielded rod keeps ordinary firefighting", () => FirefighterSelection("assistant", shielded: true)),
-            ("active protected firefighter defers unprotected crew until the suit is removed",
-                () => FirefighterSelection("assistant", handoff: true)),
-            ("engineer equips protection before firefighting and cleans up after the fire",
-                () => EngineerPreparesForFire(onOutpost: false)),
+            ("scope: native fire has priority 85 even without radiation", () => NativeFirePriority("alone")),
+            ("scope: shielding a rod does not lower fire priority", () => NativeFirePriority("shielded")),
+            ("scope: a stronger fire bid is not reduced", () => NativeFirePriority("strong")),
+            ("scope: a loose rod in fire waits without extra dispatch", () => NativeFirePriority("loose")),
+            ("scope: no firefighter is dispatched on zero native priority", () => NativeFirePriority("zero")),
+            ("scope: outpost firefighting stays native", () => NativeFirePriority("station")),
             ("crew avoidance follows the engineer carrying the rod", () => CrewAvoidanceFollowsEngineer(onOutpost: false)),
-            ("outpost engineer suits up for the fire before cleanup", () => EngineerPreparesForFire(onOutpost: true)),
             ("outpost avoidance follows the engineer carrying the rod", () => CrewAvoidanceFollowsEngineer(onOutpost: true)),
-            ("outpost firefighting defers unprotected help and restores the target",
-                () => FirefighterSelection("assistant", handoff: true, onOutpost: true)),
-            ("merchant leaves the hazard and resumes the original trade post order", MerchantAvoidsRod),
+            ("scope: merchant leaves danger and resumes the original shop order", MerchantAvoidsRod),
+            ("scope: only a dangerous post or merchant suspends trade", MerchantPostRisk),
+            ("scope: a different forced order survives an evacuation", MerchantOrderReplacement),
             ("another resident cleans up without an outpost technician", () => FallbackCleanup(onOutpost: true)),
             ("another crew member cleans up without a submarine technician", () => FallbackCleanup(onOutpost: false)),
             ("outpost engineer disposes of a rod through an airlock without a suit", () => OceanCleanup(offerPressureSuit: false)),
@@ -97,14 +98,14 @@ internal sealed partial class OutpostScenarios
             ("submarine Geiger alarms use local speech and radio", SubmarineRadiationAlerts),
             ("submarine radiation memory follows observations and yields to work and fire", SubmarineRadiationMovement),
             ("task planning background travel yields to radiation", () => BackgroundRetreat(false)),
-            ("task planning background travel yields to rod", () => BackgroundRetreat(true)),
+            ("task planning stronger travel delays rod retreat", () => BackgroundRetreat(true)),
             ("task planning autonomous repair yields to rod", () => RoutineWorkRetreat(true)),
             ("task planning autonomous item cleanup yields to rod", () => RoutineWorkRetreat(false)),
             ("exposed rod observations reach multiple event reactions without assigning blame", RodObservationEvents),
-            ("refuge planning ranks rooms and excludes the starting dose", RefugePlanning),
+            ("refuge planning ranks local waypoints without route queries", RefugePlanning),
             ("outpost rod retreat avoids a known Geiger hazard", () => MixedThreatRefuge(onOutpost: true)),
             ("submarine rod retreat avoids a known Geiger hazard", () => MixedThreatRefuge(onOutpost: false)),
-            ("stalled submarine retreat switches to another refuge", StalledRodRetreat),
+            ("abandoned submarine retreat switches to another refuge", StalledRodRetreat),
             ("a reported contaminated NPC waits and yields to assigned work", ContaminatedNpcWaits),
             ("an unmatched Geiger pulse does not mask a real source", UnmatchedGeigerPulseIsIgnored),
             ("a repeated Geiger approach does not make the emitter flee itself", RepeatedGeigerApproach),
@@ -115,8 +116,6 @@ internal sealed partial class OutpostScenarios
             ("outpost floor reports keep the player carrier warning separate", () => RodReports(onOutpost: true)),
             ("outpost cleanup replaces an unconscious responder and reports only the successful transfer", () => CleanupHandoff(onOutpost: true)),
             ("submarine cleanup replaces an immobile responder without a false finish report", () => CleanupHandoff(onOutpost: false)),
-            ("outpost firefighting replaces a dead specialist", () => FirefighterHandoff(onOutpost: true)),
-            ("submarine firefighting replaces an arrested specialist", () => FirefighterHandoff(onOutpost: false)),
             ("a closer crate wins over a safe empty reactor", () => ReactorCleanup("closer crate")),
             ("reactor cleanup selects the closer safe empty reactor", () => ReactorCleanup("empty")),
             ("reactor cleanup retains spent fuel already in the reactor", () => ReactorCleanup("spent inside")),
@@ -132,7 +131,7 @@ internal sealed partial class OutpostScenarios
             ("NPC Geiger presentation leaves equipment and work orders alone", GeigerPresentation),
             ("decontamination shower fetches a separate tank and resumes after restocking", ShowerDecontamination),
             ("decontamination sprayer drops foreign and depleted tanks before resuming", SprayDecontamination),
-            ("decontamination environment threshold and personal knowledge", TreatmentEnvironment),
+            ("decontamination uses personal knowledge and worn protection", TreatmentEnvironment),
             ("decontamination player holding a rod", () => PlayerSpray(PlayerCase.Rod)),
             ("decontamination player picks up tongs mid-dose", () => PlayerSpray(PlayerCase.Tongs)),
             ("decontamination player teammate", () => PlayerSpray(PlayerCase.Awake)),
@@ -151,30 +150,30 @@ internal sealed partial class OutpostScenarios
             ("ladder treatment follows a moving patient", () => LadderTreatment(LadderCase.Moving)),
             ("ladder treatment defers when there is no landing", () => LadderTreatment(LadderCase.NoLanding)),
             ("equipment recovery replaces an unconscious worker carrying Deconsol", () => RecoverTreatment(Recovery.Handoff)),
-            ("equipment recovery takes a loaded sprayer from a corpse", () => RecoverTreatment(Recovery.Loaded)),
-            ("equipment recovery takes only the tank from a player's bag", () => RecoverTreatment(Recovery.Bag)),
-            ("equipment recovery keeps the assignment when an NPC wakes", () => RecoverTreatment(Recovery.Wake)),
+            ("equipment recovery excludes a loaded sprayer from a corpse", () => RecoverTreatment(Recovery.Loaded)),
+            ("equipment recovery excludes the tank from a player's bag", () => RecoverTreatment(Recovery.Bag)),
+            ("equipment recovery leaves a waking NPC in control", () => RecoverTreatment(Recovery.Wake)),
             ("equipment recovery leaves a waking player in control", () => RecoverTreatment(Recovery.Player)),
             ("equipment recovery cancels the drop when interrupted", () => RecoverTreatment(Recovery.Cancel)),
             ("equipment recovery prefers ordinary supplies", () => RecoverTreatment(Recovery.Stores)),
             ("equipment recovery skips an unsafe ordinary supply", () => RecoverTreatment(Recovery.Unsafe)),
-            ("equipment recovery replaces a wrong tank from an enemy corpse", () => RecoverTreatment(Recovery.Enemy)),
-            ("equipment recovery requests an idle sprayer and replaces its tank", () => RecoverTreatment(Recovery.Donate)),
+            ("equipment recovery excludes an enemy corpse", () => RecoverTreatment(Recovery.Enemy)),
+            ("equipment recovery does not request an idle sprayer", () => RecoverTreatment(Recovery.Donate)),
             ("equipment recovery leaves an idle sprayer when stores suffice", () => RecoverTreatment(Recovery.Spare)),
             ("equipment recovery retains the sprayer between patients", ConsecutiveTreatments),
             ("equipment recovery protects a suit owner aware of a distant threat", RemoteSuitThreat),
-            ("equipment recovery requests a nearby suit only for assigned work", NearbySuitTransfer),
+            ("equipment recovery never requests worn protection", NearbySuitTransfer),
             ("equipment recovery respects orders and worn suit safety", SharingRules),
             ("equipment recovery checks protection and inventory access", RecoveryAccess),
             ("equipment recovery shares one submarine counter", RecoverCounter),
-            ("equipment recovery collects a dead crew member's empty crate", RecoverCrate),
-            ("equipment recovery uses tongs from a dead responder", RecoverTongs),
-            ("decontamination shower reduces character radiation on the tank route", () => CharacterRadiationRoute(shower: true)),
-            ("decontamination spray reduces character radiation on the tank route", () => CharacterRadiationRoute(shower: false)),
+            ("equipment recovery waits until a carried crate is dropped", RecoverCrate),
+            ("equipment recovery excludes tongs from a dead responder", RecoverTongs),
+            ("decontamination shower uses actual protection on the tank trip", () => CharacterRadiationRoute(shower: true)),
+            ("decontamination spray uses actual protection on the tank trip", () => CharacterRadiationRoute(shower: false)),
             ("decontamination selects the lower-risk assistant and yields to orders and fire", DecontaminationHandoff),
             ("radiation planning applies task tools separately from environmental exposure", RadiationPlannerModel),
             ("an informed protected passenger can spray a contaminated NPC", () => ProtectedPassengerTreatment(withRod: false)),
-            ("decontamination waits in a compartment with a known carried rod", () => ProtectedPassengerTreatment(withRod: true)),
+            ("decontamination can proceed near a known rod with sufficient protection", () => ProtectedPassengerTreatment(withRod: true)),
             ("decontamination stocks the device and tank independently", DecontaminationStock),
             ("NPC Geiger scans discover sources and confirm quiet on their own", AutonomousGeiger),
             ("an informed escorted passenger cleans up a floor rod", PassengerRodResponse),
@@ -186,11 +185,11 @@ internal sealed partial class OutpostScenarios
             ("Geiger readings across a bulkhead leave no phantom hazard after shielding", BulkheadGeigerReading),
             ("response refactor: a cabinet reveals rods only while inspected", InspectRodCabinet),
             ("response refactor: a quiet report still updates a distant listener", QuietReportSharesKnowledge),
-            ("response refactor: a player order hands off a carried outpost rod", () => PlayerOrderHandsOffRod(onOutpost: true)),
-            ("response refactor: a player order hands off a rod carried in submarine tongs", () => PlayerOrderHandsOffRod(onOutpost: false)),
+            ("response refactor: a player order waits for a carried outpost rod", () => PlayerOrderDuringCarry(onOutpost: true)),
+            ("response refactor: a player order waits for a rod carried in submarine tongs", () => PlayerOrderDuringCarry(onOutpost: false)),
             ("response refactor: a stopped deconstructor keeps the rod alert until it processes the rod", DeconstructorConfirmation),
-            ("response refactor: a player order releases preferred firefighting until dismissed", PlayerOrderDefersFirefighting),
-            ("response refactor: a player order releases the guard without erasing the incident", PlayerOrderDefersArrest),
+            ("response refactor: a player order remains pending during native firefighting at a loose rod", PlayerOrderDuringFirefighting),
+            ("response refactor: a player order does not erase the arrest or incident", PlayerOrderDuringArrest),
             ("response refactor: a scene reset releases the rod and lets a new job start", ResetRodResponse),
             ("player presence: only conscious players block submarine pickup", PlayerConsciousnessDuringCleanup),
             ("player presence: entering before pickup cancels cleanup but carrying continues", PlayerEntersDuringCleanup),
@@ -207,23 +206,30 @@ internal sealed partial class OutpostScenarios
             ("pickup regression: counter from the Dugong reactor cabinet", () => PickupStudy("reactorcab", "card", "counter", regression: "collect")),
             ("pickup regression: retarget a moved counter", () => PickupStudy("reactorcab", "card", "counter", regression: "move")),
             ("pickup regression: release an unavailable counter", () => PickupStudy("reactorcab", "card", "counter", regression: "deny")),
-            ("pickup regression: compare on-path and detour geometry", PickupGeometry),
-            ("pickup regression: replan without the reserved suit", () => PickupStudy("reactorcab", "onpath", "suit", regression: "lose suit")),
-            ("travel timing: minimum, margin and independent clocks", TravelClockRules),
-            ("travel timing: movement through safe water, ladders and rooms", TravelSpeeds),
-            ("travel timing: minimum budgets and replacement", CleanupBudgetRules),
-            ("travel timing: remote suit and tongs before delivery", () => TimedCleanup("remote")),
-            ("travel timing: remote crate with one return leg", () => TimedCleanup("remote-crate")),
-            ("travel timing: separate tank and shower clocks", () => PickupStudy("floor", "local", "shower", regression: "timed")),
-            ("travel timing: remote spray equipment and return", () => PickupStudy("floor", "local", "spray", regression: "timed"))
+            ("hybrid: known path requires protection before crossing", () => CorridorProtection(true)),
+            ("hybrid: only the unsafe target is blocked and restored", () => CorridorProtection(false)),
+            ("hybrid: path penalty is personal and inherited", PersonalPenalty),
+            ("hybrid: a dangerous trip for protection does not recurse", () => CorridorProtection(true, unsafeApproach: true)),
+            ("hybrid: native repair loop retains its other target", RepairTargets),
+            ("hybrid: worsening sickness interrupts a carrier", SickCarrier),
+            ("hybrid: worn diving gear is not discarded", DivingConflict),
+            ("hybrid: a direct order keeps its identity across a hazard", BlockedOrder),
+            ("hybrid: unprotected firefighter uses an extinguisher", UnprotectedFirefighter),
+            ("hybrid: selection and equipment are not side effects of priority reads", AssignmentModel),
+            ("pickup regression: lost optional suit does not cancel cleanup", () => PickupStudy("reactorcab", "onpath", "suit", regression: "lose suit")),
+            ("native travel: distant equipment does not cause a detour", () => PickupStudy("floor", "carry", "both", regression: "remote")),
+            ("native travel: remote crate and delivery", () => PickupStudy("floor", "carry", "both", regression: "remote-crate")),
+            ("native travel: refill and shower", () => PickupStudy("floor", "local", "shower", regression: "timed")),
+            ("native travel: spray equipment and return", () => PickupStudy("floor", "local", "spray", regression: "timed"))
         };
         cases = cases.Concat(new (string Name, Action Run)[]
         {
             ("task planning fire report alone does not disclose radiation", UnknownFireRadiation),
             ("task planning two rods and a shared crate", RodSequence),
-            ("task planning sequence and cancellation model", AssignmentModel),
-            ("task planning carrier stops for a fire and resumes cleanup", InterruptCarrierWithFire),
-            ("task planning two firefighters and independent handoff", FireTeam),
+            ("task planning carrier stops for a fire and resumes cleanup", () => InterruptCarrierWithFire(repair: false)),
+            ("task planning resumes repair after cleanup and fire", () => InterruptCarrierWithFire(repair: true)),
+            ("task planning native fire preempts cleanup outside the source room", () => FireBeforeCleanup(false)),
+            ("task planning two native fire bids do not bounce a cleanup assignment", () => FireBeforeCleanup(true)),
             ("personal exposure: strict sickness thresholds and rolling window", SicknessThresholds),
             ("personal exposure: sickness at twenty seconds", () => SicknessWindow(false)),
             ("personal exposure: sickness after twenty seconds", () => SicknessWindow(true)),
@@ -248,26 +254,62 @@ internal sealed partial class OutpostScenarios
             ("ladder refuge: no waypoint requires descent", () => LadderRefuge(ExitCase.Descent)),
             ("ladder refuge: adjacent landing", () => LadderRefuge(ExitCase.Adjacent)),
             ("ladder refuge: avoid a hazardous adjacent landing", () => LadderRefuge(ExitCase.Unsafe)),
-            ("ladder refuge: outpost rod retreat", () => ReachLadderRefuge("OutpostRod")),
-            ("ladder refuge: submarine rod retreat", () => ReachLadderRefuge("SubmarineRod")),
-            ("ladder refuge: Geiger retreat", () => ReachLadderRefuge("Geiger")),
-            ("ladder refuge: blocked idle route", () => ReachLadderRefuge("GeigerIdle")),
+            ("ladder refuge: radiation withdrawal", () => ReachLadderRefuge("Withdrawal")),
+            ("ladder refuge: blocked idle route", () => ReachLadderRefuge("IdleDetour")),
             ("ladder refuge: an order interrupts the exit", () => LadderRefuge(ExitCase.Order)),
             ("ladder refuge: a grounded patient stays put", () => LadderRefuge(ExitCase.Grounded)),
             ("ER compatibility: rod profiles and exposure ranges", RodProfiles),
             ("ER compatibility: volatile rod accelerates the outpost penalty", VolatileCarrier),
             ("ER compatibility: reactor leak bands", ReactorLeakBands),
-            ("ER compatibility: cleanup at 60 percent reactor condition", () => ReactorCleanup("partly damaged"))
+            ("ER compatibility: cleanup at 60 percent reactor condition", () => ReactorCleanup("partly damaged")),
+            ("radiation regression: rescue waits for a safer corridor", BlockedRescueStaysBlocked),
+            ("radiation regression: unchanged repair remains blocked", BlockedRepairStaysBlocked),
+            ("radiation regression: changing sources retain one withdrawal", ContinuousWithdrawal),
+            ("node field: material strengths and additive reports", NodeSources),
+            ("node field: shared samples respect personal locations", SharedNodeCache),
+            ("node field: average edge cost and no intermediate ray", NodePenalty),
+            ("node field: tongs affect only the carried source", CarriedNodeExposure),
+            ("node field: local retreat and safe far end", LocalNodeRefuge),
+            ("node field: nearest improvement, retry and hold", NodeImprovement),
+            ("node field: opening a door, closing it and radial exposure", NodeDoor),
+            ("node field: intact, leaking and disabled structure", NodeWall),
+            ("incident: debug carrier gives a real ER dose", ManualCarryExposure),
+            ("incident: holding position leaves optional gear alone", HoldWithoutPickup),
+            ("incident: preserve loaded tongs and active rods", IncidentHands),
+            ("incident: full inventory and sprayer", IncidentSprayer),
+            ("incident: firefighter stows two tools before use", IncidentExtinguisher),
+            ("scope: ordinary fire does not start an air trip", NativeAir),
+            ("scope: interruption releases a loaded crate and borrowed tongs", () => InterruptedGear(false)),
+            ("scope: interruption stows personal tongs and preserves unrelated gear", () => InterruptedGear(true)),
+            ("incident: another worker can reach the same shelf", IncidentHandoff),
+            ("incident: cleanup in four percent oxygen", IncidentCleanupAir),
+            ("incident: fire then loaded armory crate with full pockets", FireThenCrate),
+            ("scope: open leak keeps its native priority", () => NativeLeak(false)),
+            ("scope: tiny leak keeps its native cutoff", () => NativeLeak(true)),
+            ("scope: native welder pickup is untouched", NativeWelder),
+            ("occupancy: prefer a free worker over a combatant", () => CombatAssignment(interrupt: false)),
+            ("occupancy: hand off cleanup when combat starts", () => CombatAssignment(interrupt: true)),
+            ("occupancy: wait and resume when both workers are busy", () => CombatAssignment(interrupt: true, busyBackup: true)),
+            ("occupancy: stronger autonomous travel", () => TravelAssignment(81)),
+            ("occupancy: equal autonomous travel", () => TravelAssignment(80)),
+            ("occupancy: weaker autonomous travel", () => TravelAssignment(79)),
+            ("protection: wait until the suit room has air", () => CleanupProtection(SuitRecovery.Ventilate)),
+            ("protection: a second suit outside the hazard restores cleanup", () => CleanupProtection(SuitRecovery.Spare)),
+            ("protection: a low tank must be refilled before assignment", () => CleanupProtection(SuitRecovery.Refill)),
+            ("protection: pressure must be survivable in the chosen suit", () => CleanupProtection(SuitRecovery.Pressure)),
+            ("protection: an existing air trip cooldown blocks reassignment", () => CleanupProtection(SuitRecovery.Cooldown)),
+            ("protection: worn protection needs no second trip", () => CleanupBreathingGear(true)),
+            ("protection: air alone can use native diving gear", () => CleanupBreathingGear(false)),
+            ("travel: native mask for a low oxygen destination", () => NativeBreathing(false)),
+            ("travel: native suit for a pressurized destination", () => NativeBreathing(true)),
+            ("travel: failed mask and suit searches end the trip", NativeGearUnavailable),
+            ("travel: a known unsafe rod room delays crate pickup", () => CrateRoomBlocked(false)),
+            ("travel: newly unreachable rod room stops crate pickup", () => CrateRoomBlocked(true)),
+            ("travel: failed crate delivery leaves another choice", () => CrateDeliveryFailure(false)),
+            ("travel: another worker can deliver the same crate", () => CrateDeliveryFailure(true)),
+            ("travel: unsafe sprayer can be reconsidered", SprayerRoomBlocked)
         }).ToArray();
         string? filter = Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER");
-        if (filter?.StartsWith("travel study", StringComparison.OrdinalIgnoreCase) == true)
-        {
-            cases = TimeCases().ToArray();
-        }
-        if (filter?.StartsWith("route balance", StringComparison.OrdinalIgnoreCase) == true)
-        {
-            cases = BalanceCases().ToArray();
-        }
         if (filter?.StartsWith("pickup study", StringComparison.OrdinalIgnoreCase) == true)
         {
             cases = PickupStudyCases().ToArray();
@@ -305,8 +347,16 @@ internal sealed partial class OutpostScenarios
                 if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_RESPONSE_TRACE") == "1") { Console.Error.WriteLine(exception.StackTrace); }
                 foreach (Character npc in characters)
                 {
-                    var goal = (npc.AIController as HumanAIController)?.ObjectiveManager.CurrentObjective;
-                    Console.Error.WriteLine($"  {npc.Name} id={npc.ID}: room={npc.CurrentHull?.ID}, position={npc.WorldPosition}, goal={goal?.DebugTag}, removed={npc.Removed}, incapacitated={npc.IsIncapacitated}, inventory={string.Join(",", npc.Inventory.AllItems.Select(item => item.Prefab.Identifier))}");
+                    var manager = (npc.AIController as HumanAIController)?.ObjectiveManager;
+                    var goal = manager?.CurrentObjective;
+                    Console.Error.WriteLine($"  {npc.Name} id={npc.ID}: room={npc.CurrentHull?.ID}, position={npc.WorldPosition}, " +
+                        $"goal={goal?.DebugTag}, priority={goal?.Priority}, destination={(goal?.CurrentSubObjective as AIObjectiveGoTo)?.Target?.WorldPosition}, " +
+                        $"removed={npc.Removed}, incapacitated={npc.IsIncapacitated}, inventory={string.Join(",", npc.Inventory.AllItems.Select(item => item.Prefab.Identifier))}");
+                    if (manager != null)
+                    {
+                        Console.Error.WriteLine("    bids: " + string.Join(", ", manager.Objectives.Where(o => o.Priority > 0)
+                            .Select(o => $"{o.Identifier}={o.Priority:F2}")));
+                    }
                 }
                 foreach (Item item in items)
                 {
@@ -413,25 +463,24 @@ internal sealed partial class OutpostScenarios
         SpawnCharacter("engineer", 165);
         Item rod = SpawnItem(SpentRodId, -175);
         Check(rod.HasTag(Active), "The spent fuel rod did not emit radiation.");
-        CheckPlannedPickup(rod, suit, tongs);
+        CheckActualPickup(rod, suit, tongs);
         Until(() => rod.ParentInventory?.Owner == crate && crate.HasTag(Shielding),
             25, "The assigned worker did not leave the rod in a closed crate.");
         Check(reputation.Value == before, "An unattended rod changed reputation.");
     }
 
-    private void CheckPlannedPickup(Item rod, Item? suit, Item? tongs)
+    private void CheckActualPickup(Item rod, Item? suit, Item? tongs)
     {
         var jobs = (System.Collections.IDictionary)Field(Field(ModUpdate.Target, "cleanup"), "jobs")!;
         Until(() => rod.GetRootInventoryOwner() is Character, 20, "No worker picked up the loose rod.");
         var worker = (Character)rod.GetRootInventoryOwner();
         var job = jobs[rod];
         Check(Property(job, "Responder") == worker, "Someone other than the assigned worker collected the rod.");
-        Check(Property(Property(job, "Route"), "Exposure") is double exposure && exposure is >= 0 and <= 45,
-            "The pickup plan exceeded the cleanup exposure budget.");
-        if (Property(job, "Suit") is Item plannedSuit)
+        Check(((HumanAIController)worker.AIController).ObjectiveManager.CurrentObjective.Priority == 80,
+            "Pickup did not run at the fixed cleanup priority.");
+        if (suit != null && worker.HasEquippedItem(suit))
         {
-            Check(plannedSuit == suit && worker.HasEquippedItem(plannedSuit, InvSlotType.OuterClothes),
-                "The worker collected the rod without the planned suit.");
+            Check(worker.HasEquippedItem(suit, InvSlotType.OuterClothes), "Suit was held but not worn.");
         }
         if (Property(job, "Tongs") is Item grip)
         {
@@ -480,9 +529,9 @@ internal sealed partial class OutpostScenarios
         const BindingFlags privateInstance = BindingFlags.NonPublic | BindingFlags.Instance;
         double now = Timing.TotalTimeUnpaused;
         var choice = Activator.CreateInstance(type.GetNestedType("Choice", BindingFlags.NonPublic)!,
-            new object?[] { crate, null, null, tongs });
+            new object?[] { crate, null });
         var job = Activator.CreateInstance(type, privateInstance, binder: null,
-            new[] { worker, rod, outpost, choice, now }, culture: null);
+            new[] { worker, rod, outpost, choice }, culture: null);
         Check(job != null, "Could not reserve the test tongs and destination.");
         var advance = type.GetMethod("Continue", privateInstance)!;
         // Isolate pickup and transport from crate placement to control the loss of the grip.
@@ -683,7 +732,7 @@ internal sealed partial class OutpostScenarios
         shielded.AddTag(Shielding);
         Check(shielded.OwnInventory.TryPutItem(rod, user: null), "Could not shield the test rod.");
         Advance(0.5f);
-        Check(RodAvoidance(crew) == null, "The closed crate caused avoidance.");
+        Check(Withdrawal(crew) == null, "The closed crate caused avoidance.");
 
         // Idle crew may already have wandered out while the rod was safely stored.
         crew.TeleportTo(RoomCenter(compartment) + new Vector2(25, 0));
@@ -691,27 +740,27 @@ internal sealed partial class OutpostScenarios
         Advance(Step);
         Check(carrier.Inventory.TryPutItem(rod, carrier, Hands), "Could not carry the exposed rod.");
         RunPluginUpdate();
-        Check(RodAvoidance(crew) != null, "The crew ignored a hand-held rod.");
-        Check(RodAvoidance(mechanic) != null, "The hired mechanic ignored a hand-held rod.");
+        Check(Withdrawal(crew) != null, "The crew ignored a hand-held rod.");
+        Check(Withdrawal(mechanic) != null, "The hired mechanic ignored a hand-held rod.");
         Check(CleanupObjective(mechanic) == null, "The mechanic tried to take the rod from the carrier.");
 
         var tongs = SpawnItem(TongsId, 0, compartment);
         Check(tongs.OwnInventory.TryPutItem(rod, user: null), "Could not transfer the rod into tongs.");
         Check(carrier.Inventory.TryPutItem(tongs, carrier, Hands), "Could not carry the filled tongs.");
         Advance(0.5f);
-        Check(RodAvoidance(crew) != null, "The tongs blocked avoidance.");
+        Check(Withdrawal(crew) != null, "The tongs blocked avoidance.");
 
         var openCrate = SpawnItem(CrateId, 60, compartment);
         Check(openCrate.OwnInventory.TryPutItem(rod, user: null), "Could not transfer the rod into the open crate.");
         // The crate controller clears the shielding tag while the lid is open.
         openCrate.Tags = string.Empty;
         Advance(0.5f);
-        Check(RodAvoidance(crew) != null, "An open crate with no carrier blocked avoidance.");
+        Check(Withdrawal(crew) != null, "An open crate with no carrier blocked avoidance.");
         Until(() => crew.CurrentHull != compartment && crew.CurrentHull?.Submarine == compartment.Submarine,
             18, "The crew member did not reach another compartment.");
 
         Check(shielded.OwnInventory.TryPutItem(rod, user: null), "Could not contain the rod again.");
-        Until(() => RodAvoidance(crew) == null, 2, "The crew still avoided the room after the rod was shielded.");
+        Until(() => Withdrawal(crew) == null, 2, "The crew still avoided the room after the rod was shielded.");
     }
 
     private void CrewCleansUpRod()
@@ -740,10 +789,10 @@ internal sealed partial class OutpostScenarios
         var reactor = SpawnItem("reactor1".ToIdentifier(), 0, compartment);
         Until(() => compartment.TemporaryAvoidStayingTime > 0 && reactor.CurrentHull == compartment, 2,
             "The deck cleanup test room was not marked as a reactor compartment.");
-        Until(() => manager.CurrentObjective == CleanupObjective(engineer) &&
+        Until(() => manager.CurrentObjective?.CurrentSubObjective == CleanupObjective(engineer) &&
             manager.CurrentObjective?.Priority > routine.Priority, 3,
             "Rod cleanup did not preempt a routine task at order priority.");
-        CheckPlannedPickup(rod, suit, tongs);
+        CheckActualPickup(rod, suit, tongs);
         Until(() => rod.ParentInventory?.Owner == crate && crate.HasTag(Shielding), 25,
             "The engineer did not put the loose rod in a closed crate aboard the submarine.");
         Until(() => manager.CurrentObjective == routine, 3, "The routine task did not resume after cleanup.");
@@ -763,7 +812,7 @@ internal sealed partial class OutpostScenarios
         crew.GodMode = true;
         var rod = SpawnItem(SpentRodId, 75, compartment);
         Check(rod.HasTag(Active), "The firefighting scenario rod was inactive.");
-        Until(() => (cleanup ? CleanupObjective(crew) : RodAvoidance(crew)) != null, 2,
+        Until(() => (cleanup ? CleanupObjective(crew) : Withdrawal(crew)) != null, 2,
             "The submarine rod response objective was missing.");
         crew.TeleportTo(RoomCenter(compartment));
         var fire = new FireSource(RoomCenter(fireRoom), fireRoom)
@@ -785,9 +834,9 @@ internal sealed partial class OutpostScenarios
         }
     }
 
-    private static AIObjective? RodAvoidance(Character crew) =>
-        ((HumanAIController)crew.AIController).ObjectiveManager.Objectives
-            .FirstOrDefault(goal => IsAvoidingThreat(goal, "SubmarineRod"));
+    private static AIObjective? Withdrawal(Character crew) =>
+        ((HumanAIController)crew.AIController).ObjectiveManager.Objectives.SelectMany(o => o.SubObjectives)
+            .FirstOrDefault(goal => IsAvoidingThreat(goal, "Withdrawal"));
 
     private void StalledRodRetreat()
     {
@@ -799,27 +848,26 @@ internal sealed partial class OutpostScenarios
         Vector2 hold = RoomCenter(compartment);
         crew.TeleportTo(hold);
         var manager = ((HumanAIController)crew.AIController).ObjectiveManager;
-        Until(() => manager.CurrentObjective == RodAvoidance(crew) && RodAvoidance(crew) != null, 1,
+        Until(() => manager.CurrentObjective?.CurrentSubObjective == Withdrawal(crew) && Withdrawal(crew) != null, 1,
             "The crew member did not start retreating.");
-        var first = (AIObjectiveGoTo)RodAvoidance(crew)!;
-        Until(() =>
-        {
-            if (RodAvoidance(crew) is AIObjectiveGoTo replacement && replacement.Target != first.Target) { return true; }
-            crew.TeleportTo(hold);
-            return false;
-        }, 8, "The crew member kept trying the same refuge while unable to move.");
-        var replacement = RodAvoidance(crew)!;
+        var first = (AIObjectiveGoTo)Withdrawal(crew)!;
+        Advance(0.3f);
+        first.Abandon = true;
+        Until(() => Withdrawal(crew) is AIObjectiveGoTo next && next.Target != first.Target, 4,
+            "The rejected refuge was selected again after native abandonment.");
+        var replacement = Withdrawal(crew)!;
         crew.Remove();
         RunPluginUpdate();
         Check(!replacement.Abandon, "Removing the responder invoked GoTo.OnAbandon against a removed character.");
     }
 
     private static bool IsAvoidingThreat(AIObjective? goal, string mode) =>
+        goal?.GetType().Name == "ResponseRoot" ? IsAvoidingThreat(goal.CurrentSubObjective, mode) :
         goal is { Abandon: false } && goal.GetType().Name == "ThreatAvoidanceMovement" &&
         Property(goal, "Mode")?.ToString() == mode;
 
     private static AIObjective? CleanupObjective(Character crew) =>
-        ((HumanAIController)crew.AIController).ObjectiveManager.Objectives
+        ((HumanAIController)crew.AIController).ObjectiveManager.Objectives.SelectMany(o => o.SubObjectives)
             .FirstOrDefault(goal => !goal.Abandon && goal.Identifier == "enhancedreactorai.cleanuprod".ToIdentifier());
 
     private void ReactorRoomIdle()
@@ -861,134 +909,6 @@ internal sealed partial class OutpostScenarios
             "The mod refreshed its idle restriction for the scripted occupant's assigned room.");
     }
 
-    private void FirefighterSelection(string? specialistJob, bool shielded = false, bool handoff = false, bool onOutpost = false)
-    {
-        if (onOutpost) { RemoveEmergencyGear(); }
-        Hull startRoom = onOutpost ? room : GetSubmarineRoom();
-        Hull fireRoom = handoff ? startRoom : startRoom.GetConnectedHulls(includingThis: false, ignoreClosedGaps: true)
-            .Where(hull => hull.Submarine == startRoom.Submarine && hull.WaterPercentage < 5)
-            .OrderBy(hull => Vector2.DistanceSquared(hull.WorldPosition, startRoom.WorldPosition))
-            .First();
-        var crew = SpawnCharacter("captain", 35, compartment: startRoom);
-        var specialist = specialistJob == null ? null : SpawnCharacter(specialistJob, -35, compartment: startRoom);
-        Item? suit = null;
-        if (specialistJob == "assistant" && specialist != null)
-        {
-            suit = SpawnItem(SuitId, -35, startRoom);
-            if (!suit.OwnInventory.AllItems.Any())
-            {
-                Entity.Spawner.AddItemToSpawnQueue(ItemPrefab.Prefabs["oxygentank".ToIdentifier()],
-                    suit.OwnInventory, spawnIfInventoryFull: false);
-                Entity.Spawner.Update(createNetworkEvents: false);
-            }
-            Check(specialist.Inventory.TryPutItem(suit, specialist, new[] { InvSlotType.OuterClothes }),
-                "Could not equip the test radiation suit.");
-        }
-        foreach (var firefighter in characters.Where(npc => npc == crew || npc == specialist))
-        {
-            var extinguisher = SpawnItem("extinguisher".ToIdentifier(), 0, startRoom);
-            Check(firefighter.Inventory.TryPutItem(extinguisher, firefighter, Hands),
-                "Could not equip the test extinguisher.");
-        }
-
-        Item? crate = shielded ? SpawnItem(CrateId, 20, fireRoom) : null;
-        Item rod = SpawnItem(RodId, 20, fireRoom);
-        rod.AddTag(Active);
-        if (crate != null)
-        {
-            Check(crate.OwnInventory.TryPutItem(rod, user: null), "Could not shield the test rod.");
-            Check(crate.HasTag(Shielding), "The test crate was open.");
-        }
-        if (handoff)
-        {
-            var manager = ((HumanAIController)specialist!.AIController).ObjectiveManager;
-            // Keep the protected fixture on firefighting so native fire evacuation does not mask the handoff.
-            if (manager.GetObjective<AIObjectiveFindSafety>() is { } safety) { safety.Abandon = true; }
-        }
-        Vector2 firePosition = handoff ? specialist!.WorldPosition + new Vector2(30, 0) : RoomCenter(fireRoom);
-        var fire = new FireSource(firePosition, fireRoom)
-        {
-            DamagesCharacters = false,
-            DamagesItems = false
-        };
-        if (handoff) { fire.Size = new Vector2(60, 30); }
-        try
-        {
-            Check(fireRoom.FireSources.Contains(fire), "Could not start the reactor hazard test fire.");
-            var crewManager = ((HumanAIController)crew.AIController).ObjectiveManager;
-            var vanilla = crewManager.GetObjective<AIObjectiveExtinguishFires>();
-            if (vanilla == null)
-            {
-                vanilla = new AIObjectiveExtinguishFires(crew, crewManager);
-                crewManager.AddObjective(vanilla);
-            }
-            vanilla.AddTarget(fireRoom);
-            if (!handoff && !shielded && specialist != null && suit != null)
-            {
-                ReportFireAndRod(specialist, fireRoom, rod);
-                RunPluginUpdate();
-            }
-
-            var preferredId = "enhancedreactorai.preferredfirefighter".ToIdentifier();
-            if (handoff)
-            {
-                var specialistManager = ((HumanAIController)specialist!.AIController).ObjectiveManager;
-                var updateTargets = typeof(AIObjectiveExtinguishFires).BaseType!.GetMethod("UpdateTargets",
-                    BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!;
-                updateTargets.Invoke(vanilla, null);
-                Check(vanilla.Objectives.ContainsKey(fireRoom), "The ordinary firefighter did not acquire the fire.");
-                RunPluginUpdate();
-                // Use vanilla objective selection while keeping NPCs in the arranged fire positions.
-                var getCurrentObjective = typeof(AIObjectiveManager).GetMethod("GetCurrentObjective",
-                    BindingFlags.Instance | BindingFlags.NonPublic)!;
-                Check(getCurrentObjective.Invoke(specialistManager, null) is AIObjective active &&
-                    active.Identifier == preferredId,
-                    "The protected firefighter did not activate the firefighting task inside the room.");
-                RunPluginUpdate();
-                Check(!vanilla.ReportedTargets.Contains(fireRoom) && !vanilla.Objectives.ContainsKey(fireRoom),
-                    "Unprotected crew kept the target while a protected firefighter was in the room.");
-                Check(!fire.Removed && specialist!.CurrentHull == fireRoom,
-                    "The test fire or protected responder left before the handoff.");
-                suit!.Drop(specialist);
-                RunPluginUpdate();
-                updateTargets.Invoke(vanilla, null);
-                Check(vanilla.ReportedTargets.Contains(fireRoom) && vanilla.Objectives.ContainsKey(fireRoom),
-                    "The vanilla target was not restored after the firefighter lost protection.");
-                return;
-            }
-            CheckSpecialist();
-            Check(crewManager.Objectives.All(goal => goal.Identifier != preferredId),
-                "The ordinary crew member received the preferred firefighting objective.");
-
-            void CheckSpecialist()
-            {
-                if (specialist != null && suit != null && !shielded)
-                {
-                    var manager = ((HumanAIController)specialist.AIController).ObjectiveManager;
-                    Until(() => manager.CurrentObjective?.Identifier == preferredId, 3,
-                        "The protected crew member did not take priority for the fire.");
-                }
-                else
-                {
-                    RunPluginUpdate();
-                    var updateTargets = typeof(AIObjectiveExtinguishFires).BaseType!.GetMethod("UpdateTargets",
-                        BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!;
-                    updateTargets.Invoke(vanilla, null);
-                    Check(vanilla.Objectives.ContainsKey(fireRoom), "Vanilla firefighting did not pick up the fire.");
-                    if (specialist?.AIController is HumanAIController ai)
-                    {
-                        Check(ai.ObjectiveManager.Objectives.All(goal => goal.Identifier != preferredId),
-                            "A shielded rod or an unprotected engineer triggered preferred firefighting.");
-                    }
-                }
-            }
-        }
-        finally
-        {
-            if (!fire.Removed) { fire.Remove(); }
-        }
-    }
-
     private static Hull GetSubmarineRoom() =>
         Hull.HullList.Where(hull => hull.Submarine == Submarine.MainSub && hull.WorldRect.Width > 200 &&
                 hull.OxygenPercentage > 50 && hull.WaterPercentage < 5)
@@ -997,93 +917,19 @@ internal sealed partial class OutpostScenarios
             .OrderByDescending(hull => hull.WorldRect.Width)
             .First();
 
-    private void EngineerPreparesForFire(bool onOutpost)
-    {
-        if (onOutpost) { RemoveEmergencyGear(); }
-        Hull compartment = onOutpost ? room : GetSubmarineRoom();
-        Hull fireRoom = compartment.GetConnectedHulls(includingThis: false, ignoreClosedGaps: true)
-            .Where(hull => hull.Submarine == compartment.Submarine && hull.WaterPercentage < 5 && hull.WorldRect.Width > 100)
-            .OrderBy(hull => Vector2.DistanceSquared(hull.WorldPosition, compartment.WorldPosition))
-            .First();
-        var engineer = SpawnCharacter("engineer", -35, compartment: compartment);
-        var crew = SpawnCharacter("captain", 35, compartment: compartment);
-        Item engineerSuit = SpawnSuit(-35);
-        Item crewSuit = SpawnSuit(35);
-        Check(crew.Inventory.TryPutItem(crewSuit, crew, new[] { InvSlotType.OuterClothes }),
-            "Could not suit up the other crew member.");
-        Item crate = SpawnItem(CrateId, 35, fireRoom);
-        engineer.TeleportTo(engineerSuit.WorldPosition + new Vector2(0, 15));
-        Advance(Step);
-        var manager = ((HumanAIController)engineer.AIController).ObjectiveManager;
-        if (manager.GetObjective<AIObjectiveFindSafety>() is { } safety) { safety.Abandon = true; }
-        Check(fireRoom.FireSources.Count == 0, "A fire from an earlier scenario remained in the test room.");
-        var fire = new FireSource(RoomCenter(fireRoom), fireRoom)
-        {
-            DamagesCharacters = false,
-            DamagesItems = false
-        };
-        try
-        {
-            Check(fireRoom.FireSources.Contains(fire), "Could not start the engineer's test fire.");
-            Item rod = SpawnItem(SpentRodId, -25, fireRoom);
-            Check(rod.HasTag(Active), "The engineer's firefighting scenario rod was inactive.");
-            if (!onOutpost) { ReportFireAndRod(engineer, fireRoom, rod); }
-            RunPluginUpdate();
-            var getCurrentObjective = typeof(AIObjectiveManager).GetMethod("GetCurrentObjective",
-                BindingFlags.Instance | BindingFlags.NonPublic)!;
-            Check(getCurrentObjective.Invoke(manager, null) is AIObjectiveExtinguishFire,
-                "The protected crew member took precedence over the engineer with a suit available.");
-            Check(CleanupObjective(engineer) == null && rod.ParentInventory == null,
-                "The engineer started cleaning up the rod while its compartment was on fire.");
-            manager.CurrentObjective.TryComplete(Step);
-            Check(engineer.HasEquippedItem(engineerSuit), "The engineer did not equip the suit before firefighting.");
-            fire.Remove();
-            // Simulate the engineer reaching the fire before the fixture removes it.
-            engineer.TeleportTo(RoomCenter(fireRoom) + new Vector2(-25, 0));
-            if (onOutpost)
-            {
-                Until(() => rod.ParentInventory?.Owner == crate && crate.HasTag(Shielding), 15,
-                    "The protected outpost engineer did not put away the rod after the fire.");
-            }
-            else
-            {
-                Until(() => engineer.HasEquippedItem(engineerSuit) &&
-                    (CleanupObjective(engineer) != null || rod.ParentInventory?.Owner == crate), 5, null);
-                Check(engineer.HasEquippedItem(engineerSuit) &&
-                    (CleanupObjective(engineer) != null || rod.ParentInventory?.Owner == crate),
-                    $"The protected engineer did not take the cleanup task after the fire. Fires: {fireRoom.FireSources.Count}, " +
-                    $"suit: {engineer.HasEquippedItem(engineerSuit)}, rod active: {rod.HasTag(Active)}, " +
-                    $"crate room: {crate.CurrentHull?.ID}, fire room: {fireRoom.ID}.");
-            }
-        }
-        finally
-        {
-            if (!fire.Removed) { fire.Remove(); }
-        }
-
-        Item SpawnSuit(float offset)
-        {
-            Item suit = SpawnItem(SuitId, offset, compartment);
-            if (!suit.OwnInventory.AllItems.Any())
-            {
-                Entity.Spawner.AddItemToSpawnQueue(ItemPrefab.Prefabs["oxygentank".ToIdentifier()],
-                    suit.OwnInventory, spawnIfInventoryFull: false);
-                Entity.Spawner.Update(createNetworkEvents: false);
-            }
-            return suit;
-        }
-    }
-
     private void CrewAvoidanceFollowsEngineer(bool onOutpost)
     {
         if (onOutpost) { RemoveEmergencyGear(); }
         Hull initial = onOutpost ? room : GetSubmarineRoom();
+        // A docking connection can create a temporary hull above the airlock.
+        // Characters placed there fall into another room before the one-second review.
         Hull next = initial.GetConnectedHulls(includingThis: false, ignoreClosedGaps: true)
-            .Where(hull => hull.Submarine == initial.Submarine && hull.WaterPercentage < 5 && hull.WorldRect.Width > 100)
+            .Where(hull => hull.Submarine == initial.Submarine && hull.WaterPercentage < 5 &&
+                hull.WorldRect.Width > 100 && Deck(hull).Length > 0)
             .OrderBy(hull => Vector2.DistanceSquared(hull.WorldPosition, initial.WorldPosition))
             .First();
-        var firstCrew = SpawnCharacter("captain", 30, compartment: initial);
-        var nextCrew = SpawnCharacter("captain", 0, compartment: next);
+        var firstCrew = SpawnCharacter("assistant", 30, compartment: initial);
+        var nextCrew = SpawnCharacter("assistant", 0, compartment: next);
         var engineer = SpawnCharacter("engineer", -30, compartment: initial);
         HoldPosition(firstCrew);
         HoldPosition(nextCrew);
@@ -1095,14 +941,21 @@ internal sealed partial class OutpostScenarios
             engineer.Inventory.TryPutItem(tongs, engineer, Hands), "Could not equip the engineer's tongs.");
         rod.AddTag(Active);
         RunPluginUpdate();
-        Check(IsAvoiding(firstCrew) && !IsAvoiding(nextCrew),
-            "Only the compartment where the engineer is carrying the rod should be avoided.");
+        float initialBid = Bid(firstCrew), adjacentBid = Bid(nextCrew);
+        Check(initialBid > 3 && adjacentBid < initialBid, "Moving-rod control: expected stronger exposure near the carrier.");
+        bool informed = Knows(nextCrew, rod);
+        Check(informed || adjacentBid == 0, "An uninformed neighbor received a retreat bid.");
 
         for (int i = 0; i < 3; i++)
         {
             engineer.TeleportTo(RoomCenter(next) + new Vector2(-25, 0));
             Advance(0.35f);
-            Check(!IsAvoiding(nextCrew), "A brief crossing changed the exposed compartment.");
+            Check(Bid(nextCrew) > adjacentBid, "An observed approach did not raise the neighboring worker's risk.");
+            if (informed)
+            {
+                Check(Property(Property(KnowledgeOf(nextCrew, rod), "PlanningPlace"), "Room") == initial,
+                    "A brief crossing switched the stabilized deck label.");
+            }
             engineer.TeleportTo(RoomCenter(initial) + new Vector2(-30, 0));
             Advance(0.35f);
         }
@@ -1110,17 +963,22 @@ internal sealed partial class OutpostScenarios
         Advance(0.35f);
         Check(engineer.CurrentHull == next && rod.GetRootInventoryOwner() == engineer,
             "The engineer did not carry the rod to the next compartment.");
-        Until(() => !IsAvoiding(firstCrew) && IsAvoiding(nextCrew), 2.5f,
-            "Crew avoidance did not move with the engineer after a sustained crossing.");
+        // Compare simultaneous bids: illness can raise both workers' absolute urgency during the test.
+        bool Shifted() => Bid(nextCrew) > Bid(firstCrew) && Bid(nextCrew) > adjacentBid &&
+            Property(Property(KnowledgeOf(nextCrew, rod), "PlanningPlace"), "Room") == next;
+        Until(Shifted, 2.5f, null);
+        Check(Shifted(), $"Expected the larger bid to follow the rod: before {initialBid}/{adjacentBid}, " +
+            $"after {Bid(firstCrew)}/{Bid(nextCrew)}, planned " +
+            $"{(Property(Property(KnowledgeOf(nextCrew, rod), "PlanningPlace"), "Room") as Hull)?.ID}, expected {next.ID}.");
         if (onOutpost)
         {
             CheckReputation(reputationBefore, "An outpost engineer carrying the rod changed reputation.");
         }
 
-        bool IsAvoiding(Character npc) => onOutpost
-            ? ((HumanAIController)npc.AIController).ObjectiveManager.Objectives
-                .Any(goal => IsAvoidingThreat(goal, "OutpostRod"))
-            : RodAvoidance(npc) != null;
+        // The bid remains observable even when a stronger hold order wins.
+        float Bid(Character npc) => ((HumanAIController)npc.AIController).ObjectiveManager.Objectives
+            .SingleOrDefault(goal => goal.Identifier == "enhancedreactorai.radiationavoidance".ToIdentifier() &&
+                Property(goal, "Refuge") is Hull)?.Priority ?? 0;
     }
 
     private void ReturnsBorrowedSuit()
@@ -1142,7 +1000,7 @@ internal sealed partial class OutpostScenarios
         var rod = SpawnItem(SpentRodId, -20);
         var protection = Field(ModUpdate.Target, "protection")!;
         var equip = protection.GetType().GetMethod("Equip", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        Check(equip.Invoke(protection, new object[] { npc, suit, new[] { rod } }) is true, "Could not lend the test suit.");
+        Check(equip.Invoke(protection, new object[] { npc, suit }) is true, "Could not lend the test suit.");
         Check(carrier.Inventory.TryPutItem(rod, carrier, Hands), "Could not hold the hazard during the test.");
         Advance(6);
         Check(npc.HasEquippedItem(suit, InvSlotType.OuterClothes), "The NPC removed protection during an active incident.");
@@ -1153,7 +1011,7 @@ internal sealed partial class OutpostScenarios
         Until(() => suit.ParentInventory?.Owner == locker, 9, "The NPC did not return the borrowed suit to its locker.");
         Check(alreadySuited.HasEquippedItem(personal, InvSlotType.OuterClothes), "The addon removed a suit it never lent.");
 
-        Check(equip.Invoke(protection, new object[] { npc, suit, Array.Empty<Item>() }) is true, "Could not borrow again.");
+        Check(equip.Invoke(protection, new object[] { npc, suit }) is true, "Could not borrow again.");
         var storage = Item.ItemList.Where(item => item.CurrentHull == room && item.OwnInventory != null &&
             !item.NonInteractable).ToArray();
         try
@@ -1216,15 +1074,17 @@ internal sealed partial class OutpostScenarios
         Check(carrier.Inventory.TryPutItem(rod, carrier, Hands), "Could not equip the merchant scenario rod.");
         rod.AddTag(Active);
         RunPluginUpdate();
-        Check(manager.ForcedOrder == null && manager.Objectives.Any(goal =>
-                IsAvoidingThreat(goal, "OutpostRod")),
-            "The merchant did not suspend the shop order to avoid the rod.");
+        Check(manager.ForcedOrder == shopOrder && shopOrder.Priority == 0 &&
+            IsAvoidingThreat(manager.CurrentObjective, "Withdrawal") && !((HumanAIController)merchant.AIController).AllowCampaignInteraction(),
+            "The shop order was removed, blocked withdrawal or allowed trade during evacuation.");
         Until(() => merchant.CurrentHull is { } other && other != room && other.Submarine == outpost,
             18, "The merchant did not leave the exposed shop.");
 
         rod.Remove();
         RunPluginUpdate();
-        Check(manager.ForcedOrder == shopOrder && merchant.CampaignInteractionType == CampaignMode.InteractionType.Store,
+        Check(manager.ForcedOrder == shopOrder && shopOrder.Priority > 0 && manager.CurrentObjective == shopOrder &&
+            ((HumanAIController)merchant.AIController).AllowCampaignInteraction() &&
+            merchant.CampaignInteractionType == CampaignMode.InteractionType.Store,
             "The merchant did not regain the original shop order and trading interaction.");
     }
 
@@ -1257,6 +1117,7 @@ internal sealed partial class OutpostScenarios
         {
             foreach (var entry in deconstructors) { entry.Item.Condition = 0; }
             var worker = SpawnCharacter("engineer", 30, compartment: airlock);
+            worker.GodMode = true;
             Item? ordinary = null;
             if (offerPressureSuit)
             {
@@ -1367,14 +1228,20 @@ internal sealed partial class OutpostScenarios
             {
                 npc.Remove();
             }
-            Timing.TotalTime += Step;
-            Timing.TotalTimeUnpaused += Step;
-            GameMain.GameScreen.Update(Step);
-            Entity.Spawner.Update(createNetworkEvents: false);
-            CoroutineManager.Update(paused: false, Step);
-            foreach (var hook in postUpdate) { hook(Step); }
+            AdvanceFrame();
         }
         if (failure != null) { Check(condition(), failure); }
+    }
+
+    // Crew drills use the same simulation clock without the single-case NPC cleanup.
+    private void AdvanceFrame()
+    {
+        Timing.TotalTime += Step;
+        Timing.TotalTimeUnpaused += Step;
+        GameMain.GameScreen.Update(Step);
+        Entity.Spawner.Update(createNetworkEvents: false);
+        CoroutineManager.Update(paused: false, Step);
+        foreach (var hook in postUpdate) { hook(Step); }
     }
 
     private static void Check(bool condition, string failure)

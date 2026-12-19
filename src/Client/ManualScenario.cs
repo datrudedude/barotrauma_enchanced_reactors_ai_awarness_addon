@@ -81,7 +81,8 @@ internal sealed class ManualScenario
                 {
                     throw new InvalidOperationException("Choose a wider room for rod-floor gear so the crate and rod can start apart.");
                 }
-                FloorRod = SpawnRod(Room, "emptyfuelrod", Options.Gear ? 185 : 0);
+                FloorRod = SpawnItem(Room, "emptyfuelrod", Options.Gear ? 185 : 0);
+                FloorRod.AddTag("activefuelrod".ToIdentifier());
                 if (Options.SpawnNpcs)
                 {
                     SpawnNpc(Room, "engineer", "ERA Engineer", -85);
@@ -138,7 +139,9 @@ internal sealed class ManualScenario
             ItemPrefab.Prefabs.Find(p => p.Tags.Contains("fuelrod".ToIdentifier()) &&
                 p.Tags.Contains("fuelroditem".ToIdentifier()))?.Identifier.Value ??
             throw new InvalidOperationException("Missing Enhanced Reactors uranium rod.");
-        if (tongs.OwnInventory?.TryPutItem(SpawnRod(Room, uranium, 0), user: null) != true)
+        var rod = SpawnItem(Room, uranium, 0);
+        ManualRod.Activate(rod, items.Add);
+        if (tongs.OwnInventory?.TryPutItem(rod, user: null) != true)
         {
             throw new InvalidOperationException("The active rod could not be placed in the tongs.");
         }
@@ -242,13 +245,6 @@ internal sealed class ManualScenario
         float margin = Math.Max(0, room.WorldRect.Width / 2f - 35);
         return new Vector2(room.WorldPosition.X + Math.Clamp(offset, -margin, margin),
             room.WorldRect.Y - room.WorldRect.Height + Math.Min(65, room.WorldRect.Height / 2f));
-    }
-
-    private Item SpawnRod(Hull room, string identifier, float offset)
-    {
-        var rod = SpawnItem(room, identifier, offset);
-        rod.AddTag("activefuelrod".ToIdentifier());
-        return rod;
     }
 
     private Item SpawnSuit(Hull room, float offset)

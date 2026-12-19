@@ -9,8 +9,12 @@ namespace EnhancedReactorAI;
 
 internal sealed class DebugSnapshot
 {
-    internal sealed record Bot(Character Npc, HumanAIController AI, string[] Objectives, string Order,
-        DebugJob? Job, RadiationThreat[] Known, double Risk, string Equipment);
+    internal sealed record Bot(Character Npc, HumanAIController AI, string[] Objectives, string[] Roots, string Order,
+        DebugJob? Job, RadiationThreat[] Known, double Risk, string Equipment)
+    {
+        internal readonly Dictionary<WayPoint, RadiationRoutePlanner.Danger> Nodes = new();
+        internal WayPoint? Current, Refuge;
+    }
 
     internal sealed record Marker(ThreatKey Key, RadiationThreat? Detection, float Radius,
         bool Physical, bool Cleared, Bot[] Witnesses)
@@ -29,12 +33,14 @@ internal sealed class DebugSnapshot
     internal readonly DebugJob[] Jobs;
     internal readonly EngineerCleanup[] Confirming;
 
-    internal DebugSnapshot(ResponseTasks tasks, IndirectRadiationResponse radiation, DebugTelemetry trace, CleanupAssignments cleanup)
+    internal DebugSnapshot(ResponseTasks tasks, IndirectRadiationResponse radiation, DebugTelemetry trace, CleanupAssignments cleanup,
+        bool paths, Character? preview)
     {
         trace.Prune();
         Confirming = cleanup.DebugConfirming.ToArray();
         Jobs = tasks.DebugJobs.ToArray();
         var bots = new List<Bot>();
+        var nodes = new RadiationNodeField(tasks.Radiation.Nodes);
         foreach (var npc in Character.CharacterList)
         {
             if (!npc.IsBot || npc.Removed || npc.IsDead || npc.AIController is not HumanAIController ai) { continue; }
@@ -48,8 +54,32 @@ internal sealed class DebugSnapshot
             var order = manager.CurrentOrder is { } current ? ShortName(current) : "none";
             var equipment = string.Join(", ", npc.Inventory.AllItems.Where(item => npc.HasEquippedItem(item))
                 .Select(item => item.Prefab.Identifier.Value));
-            bots.Add(new(npc, ai, chain.ToArray(), order, Jobs.FirstOrDefault(j => j.Npc == npc),
-                radiation.PlanningKnowledge(npc, null), RadiationRoutePlanner.DebugRisk(npc), equipment));
+            var roots = manager.Objectives.Where(o => o is ResponseRoot || o.Priority > 0)
+                .Select(o => $"{ShortName(o)} {o.Priority:F1}").ToArray();
+            var bot = new Bot(npc, ai, chain.ToArray(), roots, order, Jobs.FirstOrDefault(j => j.Npc == npc),
+                radiation.PlanningKnowledge(npc, null), RadiationRoutePlanner.DebugRisk(npc), equipment);
+            bots.Add(bot);
+            if (npc != preview && (!paths || bot.Known.Length == 0)) { continue; }
+            var field = new RadiationRoutePlanner.Field(npc, bot.Known, nodes, bot.Risk);
+            if (npc == preview && npc.CurrentHull is { } room)
+            {
+                bot.Current = nodes.Nearest(room, npc.WorldPosition);
+                bot.Refuge = (ResponseObjectives.Executor(manager) as ThreatAvoidanceMovement)?.Plan?.Anchor;
+                foreach (var node in WayPoint.WayPointList)
+                {
+                    if (node.CurrentHull?.Submarine == room.Submarine && RadiationNodeField.Usable(node))
+                    {
+                        bot.Nodes[node] = field.At(node);
+                    }
+                }
+            }
+            else if (paths && ai.PathSteering?.CurrentPath is { } path)
+            {
+                foreach (var node in path.Nodes.Skip(Math.Max(0, path.CurrentIndex)))
+                {
+                    if (!node.Removed) { bot.Nodes[node] = field.At(node); }
+                }
+            }
         }
         Bots = bots.ToArray();
 
@@ -58,7 +88,6 @@ internal sealed class DebugSnapshot
         var sources = RadiationSources.Capture(rods, recordLeaks: false).GroupBy(source => new ThreatKey(
             source.IsRod ? RadiationThreatKind.ExposedRod : RadiationThreatKind.GeigerDetected, source.Entity))
             .ToDictionary(group => group.Key, group => group.Max(source => source.Range));
-        foreach (var rod in rods.Values) { sources[rod.Description.Key] = rod.Description.Range; }
         foreach (var npc in Character.CharacterList)
         {
             if (!npc.Removed && !npc.IsDead && RadiationSources.Contamination(npc) >= RadiationSources.AlertDose)
@@ -75,13 +104,14 @@ internal sealed class DebugSnapshot
             bool cleared = !physical && threat == null;
             if (cleared) { threat = trace.Cleared[key].Threat; }
             if (!physical && key.Entity is Character { IsDead: false } && threat?.Level == RadiationLevel.Quiet) { continue; }
-            if (!physical && key.Entity is not Character { IsDead: false }) { range = threat?.Range ?? 0; }
+            if (!physical && key.Entity is not Character { IsDead: false }) { range = threat?.Profile.Radius ?? 0; }
             markers.Add(new(key, threat, range, physical, cleared,
                 Bots.Where(bot => bot.Known.Any(t => t.Key == key)).ToArray()));
         }
         Markers = markers.ToArray();
     }
 
-    private static string ShortName(AIObjective objective) => objective.GetType().Name.Replace("AIObjective", "");
+    private static string ShortName(AIObjective objective) => objective is ResponseRoot root
+        ? $"{root.Kind} ({root.Targets.Length})" : objective.GetType().Name.Replace("AIObjective", "");
 }
 #endif
