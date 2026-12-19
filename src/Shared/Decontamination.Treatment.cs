@@ -276,12 +276,7 @@ internal sealed partial class Decontamination
             bool stored = OutpostEquipment.Acquire(character, tank, equip: false);
             DebugTelemetry.Received(character, tank, "carry tank", stored);
             if (stored && tank.ParentInventory == character.Inventory) { return true; }
-            // A carried sprayer occupies both hands. Put it down while fetching a refill if the pockets are full.
-            if (!Shower && Device.GetRootInventoryOwner() == character && character.HeldItems.Contains(Device))
-            {
-                Device.Drop(character);
-            }
-            bool held = character.Inventory.TryPutItem(tank, character, new[] { InvSlotType.LeftHand, InvSlotType.RightHand });
+            bool held = ResponseHands.Equip(character, tank, Device);
             DebugTelemetry.Received(character, tank, "hold tank", held);
             return held && character.HeldItems.Contains(tank);
         }
@@ -314,7 +309,7 @@ internal sealed partial class Decontamination
             }
             if (!character.HeldItems.Contains(Device))
             {
-                bool equipped = OutpostEquipment.Acquire(character, Device);
+                bool equipped = ResponseHands.Equip(character, Device, Tank);
                 DebugTelemetry.Received(character, Device, "sprayer", equipped);
                 if (!equipped || !character.HeldItems.Contains(Device))
                 {
@@ -578,7 +573,8 @@ internal sealed partial class Decontamination
                 }
                 var selected = landing != null && IsSuitable(landing) ? landing :
                     WayPoint.WayPointList.Where(IsSuitable)
-                        .MinBy(point => Vector2.DistanceSquared(character.WorldPosition, point.WorldPosition));
+                        .OrderBy(point => coordinator.planner.For(character).NeedsProtection(point, ResponseTaskKind.Treatment))
+                        .ThenBy(point => Vector2.DistanceSquared(character.WorldPosition, point.WorldPosition)).FirstOrDefault();
                 if (selected == null)
                 {
                     // The native path's start node can change as the worker grabs the ladder.

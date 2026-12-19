@@ -46,22 +46,25 @@ internal static class OutpostEquipment
         return item.GetRootInventoryOwner() == npc && (!equip || npc.HasEquippedItem(item));
     }
 
-    internal static bool IsAvailableTo(Item item, Character npc, bool allowDepleted = false)
+    internal static bool IsAvailableTo(Item item, Character npc, bool allowDepleted = false) =>
+        AccessRejection(item, npc, allowDepleted) == null;
+
+    internal static string? AccessRejection(Item item, Character npc, bool allowDepleted = false)
     {
-        if (item.Removed || !allowDepleted && item.Condition <= 0 || item.NonInteractable) { return false; }
+        if (item.Removed) { return "removed"; }
+        if (!allowDepleted && item.Condition <= 0) { return "broken"; }
+        if (item.NonInteractable) { return "non-interactable"; }
         if (item.GetRootInventoryOwner() is Character owner)
         {
-            return owner == npc;
+            return owner == npc ? null : "other carrier";
         }
         for (Inventory? inventory = item.ParentInventory; inventory?.Owner is Item container;
              inventory = container.ParentInventory)
         {
-            if (!container.IsInteractable(npc) || container.GetComponent<ItemContainer>()?.Locked == true)
-            {
-                return false;
-            }
+            if (!container.IsInteractable(npc)) { return "storage inaccessible"; }
+            if (container.GetComponent<ItemContainer>()?.Locked == true) { return "storage locked"; }
         }
-        return item.IsInteractable(npc);
+        return item.IsInteractable(npc) ? null : "item inaccessible";
     }
 
     internal static bool CanReachItem(Character npc, Item item, bool allowDepleted = false)

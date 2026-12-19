@@ -12,8 +12,8 @@ namespace EnhancedReactorAI;
 
 internal sealed partial class DebugOverlay : IDisposable
 {
-    private const string Help = "erai_debug [full|npc|paths|threats|tasks|history|save|focus <id>|focus clear|help]";
-    private static readonly string[] Layers = { "npc", "paths", "threats", "tasks", "history" };
+    private const string Help = "erai_debug [full|npc|paths|nodes|threats|tasks|history|save|focus <id>|focus clear|help]";
+    private static readonly string[] Layers = { "npc", "paths", "nodes", "threats", "tasks", "history" };
     private readonly HashSet<string> layers = new();
     private bool full;
     private readonly IDebugConsole console;
@@ -82,6 +82,7 @@ internal sealed partial class DebugOverlay : IDisposable
         if (trace != null) { return; }
         layers.UnionWith(Layers);
         layers.Remove("history");
+        layers.Remove("nodes");
         full = false;
         StartRecording();
     }
@@ -126,7 +127,8 @@ internal sealed partial class DebugOverlay : IDisposable
             Timing.TotalTimeUnpaused < nextCapture) { return; }
         try
         {
-            snapshot = new(tasks, radiation, trace, cleanup);
+            snapshot = new(tasks, radiation, trace, cleanup, layers.Contains("paths"),
+                layers.Contains("nodes") ? (pinned ?? hover) as Character : null);
             nextCapture = Timing.TotalTimeUnpaused + 0.25;
             if (pinned is Character npc && !snapshot.Bots.Any(bot => bot.Npc == npc) ||
                 pinned is ThreatKey key && !snapshot.Markers.Any(m => m.Key == key) ||

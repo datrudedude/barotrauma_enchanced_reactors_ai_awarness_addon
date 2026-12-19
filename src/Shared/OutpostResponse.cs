@@ -116,7 +116,7 @@ internal sealed class OutpostResponse
             }
         }
         if (activeRods.Length == 0 && suspects.Count == 0 && arrests.Count == 0 && !cleanupAssignments.In(station).Any() &&
-            !avoidance.HasTasks(AvoidanceMode.OutpostRod))
+            !avoidance.HasTasks(AvoidanceMode.Withdrawal))
         {
             firefighterPreference.Reset(FireScope.Outpost);
             RestoreMerchantOrders(Array.Empty<Character>());
@@ -157,25 +157,9 @@ internal sealed class OutpostResponse
         var addressedSuspects = new HashSet<Character>();
         foreach (Character npc in staff)
         {
-            if (firefighterPreference.HasFireWork(npc))
-            {
-                Retreat(npc, now);
-                SuspendMerchantOrder(npc);
-                continue;
-            }
-            if (cleanupAssignments.IsResponding(npc))
-            {
-                Retreat(npc, now);
-                SuspendMerchantOrder(npc);
-                continue;
-            }
-            if (npc.IsSecurity) { RespondAsGuard(npc, addressedSuspects, now); }
-            Retreat(npc, now);
-        }
-        foreach (Character npc in avoidance.Responders(AvoidanceMode.OutpostRod)
-            .Where(npc => !staff.Contains(npc)).ToArray())
-        {
-            StopTask(npc);
+            bool occupied = firefighterPreference.HasFireWork(npc) || cleanupAssignments.IsResponding(npc);
+            if (!occupied && npc.IsSecurity) { RespondAsGuard(npc, addressedSuspects, now); }
+            if (occupied || IsMerchant(npc) && avoidance.NeedsRetreat(npc)) { SuspendMerchantOrder(npc); }
         }
         pendingRestoration = staff;
     }
@@ -185,7 +169,6 @@ internal sealed class OutpostResponse
         pendingRestoration = null;
         foreach (var npc in arrests.Keys.ToArray()) { StopArrest(npc); }
         foreach (var cleanup in cleanupAssignments.InOutposts(true).ToArray()) { cleanup.Cancel(); }
-        avoidance.Reset(AvoidanceMode.OutpostRod);
         foreach (var suspect in suspects.Values) { suspect.Expires = 0; }
         incidents.Clear();
         suspects.Clear();
@@ -235,7 +218,7 @@ internal sealed class OutpostResponse
         foreach (var (npc, order) in merchantOrders.ToArray())
         {
             if (staff.Contains(npc) &&
-                (avoidance.Get(npc, AvoidanceMode.OutpostRod) is { Goal.Abandon: false } ||
+                (avoidance.Get(npc, AvoidanceMode.Withdrawal) is { Goal.Abandon: false } ||
                  cleanupAssignments.IsResponding(npc) || firefighterPreference.HasFireWork(npc)))
             {
                 continue;
@@ -433,44 +416,6 @@ internal sealed class OutpostResponse
         if (guard.AIController is HumanAIController ai) { ai.ObjectiveManager.Objectives.Remove(goal); }
     }
 
-    private void Retreat(Character npc, double now)
-    {
-        var knownRods = radiation.KnownRods(npc).ToArray();
-        Item? nearby = knownRods.FirstOrDefault(rod => IsKnownNearby(npc, rod));
-        if (nearby == null)
-        {
-            if (avoidance.Get(npc, AvoidanceMode.OutpostRod) is { SourceRoom: { } hazardRoom } oldTask &&
-                (now < oldTask.Until || oldTask.Goal.ExitingLadder) &&
-                knownRods.Any(rod => radiation.KnownRodRoom(npc, rod) == hazardRoom) &&
-                avoidance.ValidRefuge(npc, oldTask)) { return; }
-            StopTask(npc);
-            return;
-        }
-        if (npc.CurrentHull is not { } room) { return; }
-        var sourceRoom = radiation.KnownRodRoom(npc, nearby);
-        var previous = avoidance.Get(npc, AvoidanceMode.OutpostRod);
-        if (previous != null && avoidance.ValidRefuge(npc, previous))
-        {
-            avoidance.Move(npc, previous.Refuge, sourceRoom, previous.Mode, now + 4, hold: previous.Hold);
-            return;
-        }
-        var plan = avoidance.FindRefuge(npc, room, ignoreClosedGaps: true);
-        if ((plan == null || plan.Destination == room) && IsMerchant(npc))
-        {
-            plan = avoidance.FindRefuge(npc, room) ?? plan;
-        }
-        if (plan == null) { StopTask(npc); return; }
-        SuspendMerchantOrder(npc);
-        avoidance.Move(npc, plan.Destination, sourceRoom, AvoidanceMode.OutpostRod, now + 4,
-            hold: plan.Destination == room, plan: plan);
-    }
-
-    private bool IsKnownNearby(Character npc, Item rod)
-    {
-        if (radiation.KnownRodPlace(npc, rod) is not { } place) { return false; }
-        return place.Room == npc.CurrentHull || rod.GetRootInventoryOwner() == npc;
-    }
-
     private void AssignEngineers(Item[] rods, Character[] staff, Submarine station, double now)
     {
         foreach (var objective in cleanupAssignments.In(station).ToArray())
@@ -521,8 +466,6 @@ internal sealed class OutpostResponse
                 prepare: SuspendMerchantOrder);
         }
     }
-
-    private void StopTask(Character npc) => avoidance.Stop(npc, AvoidanceMode.OutpostRod);
 
     private sealed class Incident(ThreatIncident responsibility)
     {

@@ -6,7 +6,7 @@ using Barotrauma;
 namespace EnhancedReactorAI;
 
 // Kind identifies behaviour for diagnostics. Providers own priorities.
-internal enum ResponseTaskKind { CounterPickup, GeigerAvoidance, RodAvoidance, Treatment, RodCleanup, Arrest, Firefighting }
+internal enum ResponseTaskKind { CounterPickup, RadiationAvoidance, Treatment, RodCleanup, Arrest, Firefighting }
 
 internal sealed partial class ResponseTasks
 {

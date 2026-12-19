@@ -31,6 +31,7 @@ internal sealed partial class DebugTelemetry
         var body = c.AnimController;
         return new
         {
+            exposure = Diagnostics.Level == LogLevel.Diagnostic ? tasks.Radiation.LastExposure(c) : null,
             actor = Identity(c), worldX = c.WorldPosition.X, worldY = c.WorldPosition.Y,
             localX = c.Position.X, localY = c.Position.Y, submarine = c.Submarine?.ID,
             room = hull?.ID, hull?.WaterPercentage, hull?.OxygenPercentage, hull?.LethalPressure,
@@ -73,6 +74,10 @@ internal sealed partial class DebugTelemetry
             foreach (var actor in actors) { follow[actor] = Now + 3; }
         }
         return new { time = Now - start, units = "display units, seconds",
+            nodeCache = Diagnostics.Level == LogLevel.Diagnostic ? new
+            {
+                tasks.Radiation.Nodes.Hits, tasks.Radiation.Nodes.Evaluations, tasks.Radiation.Nodes.Rays
+            } : null,
             actors = actors.Select(c => State(c, full)).ToArray(),
             tasks = jobs.Select(j => new { npc = j.Npc.ID, kind = j.Kind.ToString(), j.Step, target = j.Target?.ID,
                 taskId = active.GetValueOrDefault(j.Npc).Task, attemptId = active.GetValueOrDefault(j.Npc).Attempt,

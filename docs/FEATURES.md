@@ -28,10 +28,12 @@ The witness must see three continuous seconds of exposure to one Medium or stron
 - A counter can identify sources within emission range even through a bulkhead. NPCs mark each source in its own compartment. Shielding one rod clears its alert while other sources remain known. A pulse without an identifiable source creates no warning or avoidance area.
 - Outpost residents share alerts and all-clears across the station. Submarine NPCs share them over local speech or compatible equipped radios. Each witness learns independently and a report updates the recipients' last known location. NPCs can share updates during a chat cooldown and while following player orders.
 - A player order competes with the other work. An urgent cleanup, an assigned fire response or a sufficiently strong radiation threat can interrupt it. The order stays on the list until the player or the game changes it.
-- A retreating bot chooses a safer compartment from local information. Among equally safe options it prefers the nearest and stays put if it cannot improve on its current room. The game finds a path to the selected destination. A failed trip can lead to another destination.
+- NPCs judge the nearest navigation point, not the whole compartment. A rod by an open doorway can threaten both sides. Closed doors and solid walls greatly reduce its effects. A damaged, leaking wall offers less protection. Nearby contaminated characters and minerals use range alone.
+- Known sources add together. Spent fuel is less threatening than fresh active uranium. The intensity of an identified source is independent of how loud another source made the same counter pulse.
+- A retreating bot heads for the nearest suitable ground point that is safe or reduces exposure by at least a quarter. This can be in the same room. After arrival the bot can move again. If no point improves conditions enough, it stays put and checks again. Only the selected destination gets a native route. A failed attempt rules out that point temporarily, not the entire room.
 - A bot leaves danger with its current gear rather than delaying escape to collect a suit. Only sources it has learned about affect these decisions. An unseen rod can still cause real damage and symptoms.
-- After reaching safety, NPCs can keep wandering along safe routes. If the idle route crosses a compartment with a known source, they take a safe detour or wait away from the ladder or stairs. Orders and emergency work normally outrank this idle detour.
-- Brief movements of a portable source across a hatch or ladder do not reverse the retreat. A sustained move changes the danger compartment. Fire, flooding, low oxygen, lethal pressure, and visible hostiles invalidate a refuge, and higher-priority emergency work can interrupt withdrawal.
+- After reaching safety, NPCs can keep wandering along safe routes. If a point on the idle route is hazardous, they take a safe detour or wait away from the ladder or stairs. Orders and emergency work normally outrank this idle detour.
+- Rods, leaks and contaminated people share one retreat. A change in the dominant source alone does not interrupt it. A source moving within a room or a door opening can make a destination unsafe. Crossing a room boundary by itself does not end a retreat. Fire, flooding, low oxygen, lethal pressure, and visible hostiles invalidate a refuge, and higher-priority emergency work can interrupt withdrawal.
 - NPCs who learn they are the source of contamination announce it and look for a usable decontamination shower. If a shower is unavailable, they wait where they are when idle and safe. An all-clear resumes normal idling.
 - When a counter briefly loses and regains contact with a known contaminated character, NPCs keep treating that character as the source. A contaminated NPC can still retreat from a separate radiation source.
 - Three seconds of confirmed silence near the source or measurement point clears that alert. A weak signal still interrupts the silence check. Silence at a moved source's old location only clears that point. An all-clear leaves other alerts in the same compartment intact. A new medium reading from a cleared source raises a fresh alert immediately.
@@ -65,7 +67,7 @@ An available item is not a promise that a bot can reach it. The active job claim
 
 ## Outposts
 
-- Civilians look for a safe compartment without detouring for a suit while fleeing. Merchants can leave their posts and return once the hazard is resolved.
+- Civilians look for safer ground without detouring for a suit while fleeing. Merchants can leave their posts and return once the hazard is resolved.
 - A resident who sees a member of the player's team holding an exposed rod uses one of several warning lines. If the hazard persists, security attempts a vanilla arrest even if there is no suit nearby. Dropping the rod after a warning does not immediately clear responsibility.
 - A confirmed incident costs 5 reputation points. Each local NPC death attributable to exposure from the player's rod costs another 5 points, subject to the vanilla limit. An unattended rod with no identified culprit still prompts a response and carries no reputation penalty on its own.
 - Attributing a death requires a significant dose from the rod. If a faulty reactor or another known source could account for an increase in exposure, that increase is excluded. A new source does not erase a dose already attributed to the rod. Treatment reduces the remaining attributed dose.
@@ -74,7 +76,7 @@ An available item is not a promise that a bot can reach it. The active job claim
 
 ## Submarines
 
-- Friendly NPCs try to leave compartments with known radiation. Illness or injury can make escape more urgent. Suitable protection reduces the perceived threat.
+- Friendly NPCs try to move out of known radiation fields. Illness or injury can make escape more urgent. Suitable protection reduces the perceived threat.
 - Mission passengers can report and avoid radiation, receive treatment, and take cleanup or spray assignments. Their role makes a given hazard count more heavily when the addon compares workers. Preferred firefighting retains separate crew rules.
 - Cleaning up a rod on the floor has high priority and can interrupt routine work. An accessible reactor with a free slot and adequate shielding is one option for a rod with usable fuel. With Enhanced Reactors 1.0.37, crew avoid loading a standard reactor below 75% condition: even one active uranium rod could cause a leak. Spent rods already inside stay in place.
 - NPCs leave a loose rod alone while any living, conscious player is in its compartment. Entering or waking up there cancels cleanup before pickup. Once an NPC has the rod, the NPC can finish delivery even if a player enters. Warnings and evacuation continue throughout.
@@ -87,15 +89,21 @@ The addon assigns informed workers to cleanup, treatment and coordinated firefig
 | Activity | Priority |
 | --- | ---: |
 | Treatment | 45 |
-| Autonomous leak repair | Up to 59 |
+| Autonomous leak repair | Up to 59; at least 22 for a positive open-gap bid during radiation response |
 | Standard player orders | 60–70 |
 | Rod cleanup | 80 |
-| Radiation avoidance | 0–81, based on personal risk and proximity |
+| Radiation avoidance | 0–81, based on local intensity and personal risk |
 | Assigned firefighting | 85 |
 
-For example, an engineer can finish putting a rod away before following a wait order. If their avoidance priority rises above 80, they can instead release the rod for another worker and retreat. Ties follow the game's normal selection rules.
+Bots doing higher-priority work are considered busy, whether they chose it themselves or received an order. For example, a free assistant can take over rod cleanup from an engineer in combat. Without a suitable replacement the assignment waits. This does not predict whether the assistant will also enter combat.
 
-Normal travel favors lower-risk routes. Critical work, including rod cleanup, firefighting, rescue, combat, escape and leak repair, uses the original movement cost. Both still check the chosen route. A known hazard off that route does not require a suit. If a trip needs protection, the worker can fetch it before entering the unsafe area and resume from the pickup point. Without a suitable suit, only that target is temporarily unavailable to this worker. A changed report, protection, health or location can put the target back in contention.
+An engineer can finish putting a rod away before following a wait order. If their avoidance priority rises above 80, they can instead release the rod for another worker and retreat. Ties follow the game's normal selection rules.
+
+A mechanic with a welder can finish even a small leak that the game would round down to zero priority. An idle bystander without a welder does not get that extra assignment. A competing responder, a stronger radiation risk or a higher-priority order can still take precedence.
+
+A bot considers retreat above priority 3 and can stop at 2 or below. This lets it tolerate weak residual exposure behind cover. These values predict urgency, not the dose applied by Enhanced Reactors.
+
+Normal travel favors lower-risk routes. Critical work, including rod cleanup, firefighting, rescue, combat, escape and leak repair, uses the original movement cost. Both still check the chosen route. The check uses the current and remaining path points. A narrow exposed stretch between points can be missed. If a trip needs protection, the worker can fetch it before entering the unsafe area and resume from the pickup point. Without a suitable suit, only that target is temporarily unavailable to this worker. The bot checks the unsafe point again. It does not restart the same dangerous job just because it took a step away or heard about an unrelated source. A safer target or route, usable protection or a different supply can put the job back in contention.
 
 ## Cleanup and firefighting
 
@@ -103,7 +111,9 @@ Each exposed rod has its own assignment. One worker can collect several rods in 
 
 Travel ends on native arrival, failure or interruption. There is no addon deadline based on estimated travel time. The worker still checks the actual outcome of a transfer or treatment.
 
-If the tongs reject a rod or lose it in transit, the NPC tries picking the rod up directly. Another NPC can take over if pickup or movement fails.
+For a required tool, bots free only the hands it needs. They put other items in ordinary inventory first, then set them down if necessary. A two-handed extinguisher can be put down to retrieve a crate. A live rod, loaded tongs and equipment needed for the same operation are not discarded to make space. Optional Geiger scans do not displace equipment.
+
+If the tongs reject a rod or lose it in transit, the NPC tries picking the rod up directly. Another NPC can take over if pickup or movement fails. One worker failing to retrieve a crate does not disqualify the shelf for another.
 
 The assigned worker announces the start and confirmed completion of cleanup. Confirmation clears that rod's alert for the NPCs who knew about it. Other sources and readings without a known source retain their independent alerts.
 
@@ -111,9 +121,11 @@ NPCs remove protection the addon equipped after the hazard is resolved and they 
 
 Workers prefer a nearby compatible receptacle: a shielded crate, a deconstructor or an eligible submarine reactor. If none is available at an outpost, they can use a suitable airlock from inside. An unavailable destination does not remove the hazard.
 
+On a submarine, another worker with access to a crate takes precedence over a temporary move. If nobody can contain a loose rod, a bot can move it to safer ground nearby. The move must reduce the highest projected exposure of other people or a damaged reactor's work area by at least a quarter without appreciably worsening anyone else's exposure. This is not disposal: the rod still irradiates the area, the alert stays active, and a newly available crate can still be used. Bots do not keep moving the same rod from one floor spot to another.
+
 Crate disposal succeeds after the lid closes and the crate shields the rod. Deconstructor disposal succeeds when the machine processes the rod. If the deconstructor stops while the rod is inside, the alert stays active. Reactor storage succeeds after transfer into a reactor that can contain the rod's radiation. Airlock disposal succeeds once the rod is outside, and the worker closes any hatch they opened. If a chosen destination becomes unusable, a responder can try another one when available.
 
-Fire in the source compartment suspends cleanup. An NPC needs independent knowledge of both the fire and the exposed rod to join the coordinated response. Engineers have preference, and up to two workers can be assigned. A firefighter can start and continue without a hazmat suit. An incapacitated responder can be replaced. Only informed bots' duplicate automatic targets for that room are deferred; explicit orders and unrelated fires remain available. A fire report alone reveals nothing about radiation.
+Fire in the source compartment suspends cleanup. An NPC needs independent knowledge of both the fire and the exposed rod to join the coordinated response. Engineers have preference, and up to two workers can be assigned. A firefighter can start and continue without a hazmat suit in breathable air. When the destination lacks oxygen, is flooded or needs pressure protection, a responder can fetch breathing equipment before firefighting, rod pickup or leak repair. A failed firefighter waits up to 12 seconds before another automatic attempt at the same fire. New equipment or restored air can allow an earlier retry. Other informed workers need not wait. An incapacitated responder can be replaced. Only informed bots' duplicate automatic targets for that room are deferred; explicit orders and unrelated fires remain available. A fire report alone reveals nothing about radiation.
 
 ## Deferred ideas
 

@@ -15,7 +15,7 @@ internal sealed partial class DebugOverlay
 
     private static string TaskName(ResponseTaskKind kind) => kind switch
     {
-        ResponseTaskKind.GeigerAvoidance or ResponseTaskKind.RodAvoidance => "Avoid radiation",
+        ResponseTaskKind.RadiationAvoidance => "Avoid radiation",
         ResponseTaskKind.RodCleanup => "Collect rod",
         ResponseTaskKind.CounterPickup => "Get counter",
         ResponseTaskKind.Treatment => "Decontaminate",
@@ -76,11 +76,15 @@ internal sealed partial class DebugOverlay
                 foreach (var resource in job.Resources) { Add($"Reserved  {Name(resource)}", Dim); }
             }
             Add("Gear  " + bot.Equipment, Dim);
+            if (bot.Current is { } point && bot.Nodes.TryGetValue(point, out var exposure))
+            {
+                Add($"Node #{point.ID}   Intensity {exposure.Level:F2}   Avoid {exposure.Priority(bot.Risk):F1}", Cyan);
+                if (bot.Refuge is { } refuge) { Add($"Refuge #{refuge.ID}", Green); }
+            }
             Add($"KNOWN THREATS    {bot.Known.Length}", Cyan);
             foreach (var known in bot.Known)
             {
-                double level = known.Level == RadiationLevel.Quiet ? 0 : 1 << ((int)known.Level - 1);
-                Add($"{Name(known.Key.Entity)}  {known.Level} x risk = {level * bot.Risk:F2} / {known.Place?.Room.DisplayName.Value}", Amber, known.Key);
+                Add($"{Name(known.Key.Entity)}  {known.Level} / base {known.Profile.Intensity:F2} / {known.Place?.Room.DisplayName.Value}", Amber, known.Key);
                 Add(Observation(log, bot.Npc, known.Key), Dim, known.Key);
             }
         }

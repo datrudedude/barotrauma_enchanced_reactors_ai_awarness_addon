@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dugong · Crew drills</title>
+<style>
+:root{color-scheme:dark;--line:#324758;--muted:#aabec9;--accent:#73e0ca}
+*{box-sizing:border-box}
+body{margin:0;background:#0c161f;color:#edf5f8;font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1280px;margin:auto;padding:30px clamp(12px,3vw,38px)}
+header,.row,#events,#legend{display:flex;flex-wrap:wrap;gap:10px 20px;align-items:center}
+header,.row{justify-content:space-between}
+section{margin-top:20px;background:#13232f;border:1px solid var(--line);border-radius:12px;padding:18px}
+h1,h2,p{margin:0} h1{font-size:clamp(23px,4vw,34px);letter-spacing:-.025em} h2{font-size:19px}
+p,small,th,#meta{color:var(--muted)} p,#legend,#events{margin-top:10px}
+small{font-size:12px;letter-spacing:.06em;font-weight:600}
+a,.pass,output{color:var(--accent)} .partial{color:#ffc574} .fail{color:#fa8c89}
+.scroll{overflow:auto} table{border-collapse:collapse;width:100%;font-size:14px;text-align:right;white-space:nowrap}
+th{font-size:12px} th,td{padding:9px 8px;border-bottom:1px solid var(--line)}
+th:first-child,td:first-child{text-align:left;padding-left:0}
+button,select{font:inherit;color:inherit;cursor:pointer;background:#203847;border:1px solid #3d5969;padding:7px 10px;border-radius:6px}
+button:hover,button:focus,select:hover{border-color:var(--accent)}
+#events{gap:6px} #events button{font-size:13px} #events b{color:var(--accent);font-weight:550}
+#legend{font-size:13px;color:var(--muted)} #legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:5px}
+#tracks{min-width:760px;position:relative;--cursor:0%}
+.track{display:grid;align-items:center;grid-template-columns:190px minmax(200px,1fr) 156px 66px 75px 64px;gap:12px;min-height:34px;font-size:13px}
+.track :nth-child(n+4){text-align:right} .track>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.strip{position:relative;height:21px;overflow:hidden;border-radius:3px;background:#293d49;cursor:crosshair}
+.strip span{height:100%;position:absolute;border-right:1px solid #0a1a2770}
+.strip:after{position:absolute;content:"";inset:0 auto 0 clamp(0px,var(--cursor),100% - 2px);background:white;width:2px;pointer-events:none}
+input{accent-color:var(--accent);width:100%;margin:0;cursor:ew-resize}
+output{font-weight:bold} #reading{font-size:14px;background:#0c1923;padding:10px 12px;border-radius:5px}
+#stats{color:#d4e4ea} #log{margin-left:15px}
+details{margin-top:18px} summary{cursor:pointer;color:var(--accent)}
+input[type=file]{margin:10px 0;width:auto;max-width:100%;cursor:pointer} #compare{color:var(--muted)}
+@media(max-width:930px){
+  main{padding:18px 10px} section{padding:12px} #tracks{min-width:572px}
+  .track{grid-template-columns:148px minmax(140px,1fr) 118px 56px 54px 56px;gap:6px;font-size:12px}
+  .row{gap:10px} #legend{gap:6px 12px} #meta{font-size:13px}
+}
+</style>
+<main>
+<header><div><small>ENHANCED REACTORS &nbsp; / &nbsp; NPC AWARENESS</small><h1>Dugong · Crew drills</h1></div>
+<a href="results.json">Batch JSON</a></header>
+<section>
+<div class="row"><h2>Outcomes across trials</h2><span id="totals"></span></div>
+<div class="scroll"><table>
+<thead><tr><th>Scenario</th><th>Resolved</th><th>Partial</th><th>Failed</th><th>Ship rod</th><th>Station rod</th><th>Uranium</th><th>Fire clear</th><th>Leak sealed</th><th>Intruders down</th><th>Peak sickness</th></tr></thead>
+<tbody id="summary"></tbody></table></div>
+<p>Medians show completed observations and their counts. Fire and combat times start the last clear period through the end of the run. Missing results are never counted as zero. Peak sickness is the median of crew peaks. Failed trials are shown separately.</p>
+<div class="scroll" id="pairs"></div>
+<details>
+<summary>Compare with an earlier batch</summary>
+<label>Earlier results.json <input type="file" id="baseline" accept=".json"></label>
+<div class="scroll" id="compare" aria-live="polite"></div>
+</details>
+</section>
+<section>
+<div class="row"><select id="pick" aria-label="Select trial"></select><div><span id="meta"></span><a id="log">Server ZIP</a></div></div>
+<p id="outcome"></p><p id="stats"></p>
+<div id="detail">
+<div id="legend"></div>
+<div class="scroll"><div id="tracks"></div></div>
+<p id="reading"></p>
+<p>Drag the time slider, select an event or click a duty. Each segment shows the selected root objective, not proof of success. Hover for the room and priority at selection. Changes include idle and incapacitation. A quick return is A → B → A with B lasting at most two seconds.</p>
+<div id="events"></div>
+</div>
+</section>
+</main>
+<script id="data" type="application/json">/*DRILL_DATA*/</script>
+<script>
+'use strict';
+const runs=JSON.parse(document.querySelector('#data').textContent);
+const $=id=>document.getElementById(id);
+function add(parent,tag,text='',cls=''){
+  const node=document.createElement(tag);
+  node.textContent=text; node.className=cls; parent.append(node); return node;
+}
+const median=values=>{
+  if(!values.length)return '—';
+  const sorted=values.sort((a,b)=>a-b), m=(values.length-1)/2;
+  return ((sorted[Math.floor(m)]+sorted[Math.ceil(m)])/2).toFixed(1);
+};
+const milestones=[r=>r.seconds['ship contained'],r=>r.seconds['station contained'],r=>r.seconds['uranium contained'],
+                  r=>r.fireClearSince,r=>r.seconds['leak sealed'],r=>r.intrudersDownSince];
+$('totals').textContent=runs.length+(runs.length===1?' independent round':' independent rounds');
+for(const name of new Set(runs.map(r=>r.scenario))){
+  const all=runs.filter(r=>r.scenario===name), valid=all.filter(r=>r.status!=='FAIL');
+  const row=add($('summary'),'tr');
+  add(row,'td',name);
+  for(const status of ['PASS','PARTIAL','FAIL'])add(row,'td',all.filter(r=>r.status===status).length,status.toLowerCase());
+  for(const metric of milestones){
+    const values=valid.map(metric).filter(Number.isFinite);
+    add(row,'td',values.length?median(values)+'s · '+values.length+'/'+valid.length:'—');
+  }
+  add(row,'td',median(valid.map(r=>r.peakSickness)));
+}
+const controls=new Map(runs.filter(r=>r.scenario==='control'&&r.status!=='FAIL').map(r=>[r.seed,r]));
+const paired=runs.filter(r=>r.scenario==='combat'&&r.status!=='FAIL'&&controls.has(r.seed));
+if(paired.length){
+  add($('pairs'),'p','Matched seeds · control → combat with a spent rod. Compare outcomes, not deterministic replays.');
+  const table=add($('pairs'),'table'), head=add(table,'tr');
+  for(const label of ['Seed','Intruders down','Crew available','Hits by crew','Peak sickness','Task changes','Quick returns'])add(head,'th',label);
+  for(const r of paired){
+    const row=add(table,'tr'); add(row,'td',r.seed);
+    for(const f of [x=>x.intrudersDownSince!=null?x.intrudersDownSince+'s':'open',x=>x.available,x=>x.crewHits,x=>x.peakSickness.toFixed(1),x=>x.switches,x=>x.quickReturns])
+      add(row,'td',f(controls.get(r.seed))+' → '+f(r));
+  }
+}
+// Only pair identical fixtures, game and ER versions, and seeds. Keep non-completions visible.
+$('baseline').onchange=async event=>{
+  const file=event.target.files[0], out=$('compare');
+  out.replaceChildren();
+  if(!file)return;
+  try{
+    const older=JSON.parse(await file.text());
+    const key=r=>JSON.stringify([r.fixture,r.scenario,r.duration,r.gameVersion,r.enhancedReactors,r.seed]);
+    const previous=new Map(older.map(r=>[key(r),r]));
+    const matches=runs.filter(r=>previous.has(key(r)));
+    if(!matches.length){out.textContent='No matching scenario, seed and version.';return;}
+    const first=matches[0], before=previous.get(key(first));
+    add(out,'p','Earlier → current · '+before.serverBuild.slice(0,8)+' → '+first.serverBuild.slice(0,8)+
+      ' · '+matches.length+' matching runs. “Open” means no resolution by the end of that trial.');
+    const table=add(out,'table'), head=add(table,'tr');
+    for(const title of ['Scenario · seed','Result','Ship rod','Fire clear','Leak','Intruders','Deaths','Peak sickness','Quick returns'])add(head,'th',title);
+    for(const r of matches){
+      const prev=previous.get(key(r)),row=add(table,'tr');
+      add(row,'td',r.scenario+' · '+r.seed);
+      add(row,'td',prev.status+' → '+r.status);
+      const time=x=>x==null?'open':x.toFixed(1)+'s';
+      for(const fn of [x=>x.scenario==='control'?'—':time(x.seconds['ship contained']),
+        x=>x.scenario==='chaos'||x.scenario==='docked'?time(x.fireClearSince):'—',
+        x=>x.scenario==='chaos'||x.scenario==='docked'?time(x.seconds['leak sealed']):'—',
+        x=>x.intruders?time(x.intrudersDownSince):'—',x=>x.dead,x=>x.peakSickness.toFixed(1),x=>x.quickReturns]){
+        const metric=x=>x.samples.length?fn(x):'n/a';
+        add(row,'td',metric(prev)+' → '+metric(r));
+      }
+    }
+  }catch{out.textContent='Could not read the earlier results. Select a crew drill results.json file.';}
+};
+const palette={'Rod cleanup':'#4ed3b1','Avoidance':'#d8bf60','Combat':'#f37679','Fire':'#f39e58','Leaks':'#68b2ee','Rescue / treatment':'#b4a1ff','Safety':'#cadce4','Idle':'#344b5b','Other':'#668598','Down':'#80384b'};
+const labels={rodcleanup:'Rod cleanup',radiationavoidance:'Avoidance',combat:'Combat',fightintruders:'Combat',firefighting:'Fire',extinguishfires:'Fire',fixleaks:'Leaks',fixleak:'Leaks',treatment:'Rescue / treatment',rescue:'Rescue / treatment',findsafety:'Safety',idle:'Idle',dead:'Down',incapacitated:'Down',removed:'Down'};
+function label(name){return name.replace(/^enhancedreactorai\./i,'');}
+function color(task){return palette[labels[label(task).toLowerCase().replaceAll(' ','')]||'Other'];}
+for(const [name,tint] of Object.entries(palette)){
+  const key=add($('legend'),'span');add(key,'i').style.background=tint;add(key,'span',name);
+}
+runs.forEach((r,i)=>add($('pick'),'option',r.scenario+' · seed '+r.seed+' · '+r.status).value=i);
+function show(r){
+  $('outcome').className=r.status.toLowerCase();
+  $('outcome').textContent=[r.status,...r.failures,...r.unresolved].join(' · ');
+  $('meta').textContent='Game '+r.gameVersion+' · ER '+r.enhancedReactors+' · '+r.diagnostics+' · '+r.serverBuild.slice(0,8);
+  $('meta').title=r.serverBuild;
+  $('log').hidden=!r.log;
+  if(r.log)$('log').href='../../EnhancedReactorAI/Logs/'+encodeURIComponent(r.log);
+  $('detail').hidden=!r.samples.length; $('stats').textContent='';
+  if(!r.samples.length)return;
+  $('stats').textContent='Crew available '+r.available+'/6 · Deaths '+r.dead+' · Hits by crew / hostiles '+r.crewHits+' / '+r.hostileHits+
+    ' · Combat with known rod '+r.combatWithKnownRodSeconds+'s · Cleanup starts '+r.cleanupAttempts+' · Quick returns '+r.quickReturns;
+  if(r.scenario==='docked'||r.scenario==='chaos')$('stats').textContent+=' · Peak water below gap '+r.peakFloodingBelow.toFixed(1)+'%';
+  const tracks=$('tracks');tracks.replaceChildren();$('events').replaceChildren();
+  const head=add(tracks,'div','','track'), clock=add(head,'output'), slider=add(head,'input');
+  slider.type='range';slider.min=0;slider.max=r.duration;slider.step='any';slider.setAttribute('aria-label','Elapsed simulation seconds');
+  for(const name of ['Selected task','Min HP %','Peak rad','Changes'])add(head,'span',name);
+  const rows=r.actors.map(a=>{
+    const row=add(tracks,'div','','track');
+    add(row,'span',(a.station?'Station · ':'')+a.role+' #'+a.id).title=a.endState+(a.causeOfDeath?' · '+a.causeOfDeath:'');
+    const bar=add(row,'div','','strip');
+    bar.onclick=e=>seek((e.clientX-bar.getBoundingClientRect().left)/bar.clientWidth*r.duration);
+    a.duties.forEach((d,i)=>{
+      const end=a.duties[i+1]?.at??r.duration, piece=add(bar,'span');
+      piece.style.left=d.at/r.duration*100+'%';piece.style.width=(end-d.at)/r.duration*100+'%';piece.style.background=color(d.task);
+      piece.title=d.at+'–'+end+'s · '+label(d.task)+' · room '+(d.room??'outside')+' · priority '+d.priority.toFixed(1);
+    });
+    const task=add(row,'span');
+    add(row,'span',a.minVitality.toFixed(1)).title='Final vitality: '+a.finalVitality.toFixed(1)+'%';
+    add(row,'span',a.peakSickness.toFixed(1)).title='Peak contamination: '+a.peakContamination.toFixed(1);
+    add(row,'span',a.switches).title='Quick returns: '+a.quickReturns;
+    return {task,duties:a.duties};
+  });
+  function seek(at){
+    slider.value=at;
+    const t=Number(slider.value), sample=r.samples[Math.floor(t)];
+    clock.value=t.toFixed(2)+' / '+r.duration+'s';tracks.style.setProperty('--cursor',t/r.duration*100+'%');
+    for(const row of rows)row.task.textContent=label(row.duties.findLast(d=>d.at<=t).task);
+    $('reading').textContent='At '+sample.at+'s · Crew active '+sample.activeCrew+' · Unresolved rods '+sample.exposedRods+
+      ' · Intruders '+sample.consciousIntruders+' · Fire width '+sample.fireWidth.toFixed(0)+' · Gap '+(sample.gapOpen*100).toFixed(0)+
+      '% · Water above / below '+sample.waterAbove.toFixed(0)+' / '+sample.waterBelow.toFixed(0)+'% · Hub O₂ '+sample.oxygen.toFixed(0)+'% · Max sickness '+sample.peakCrewSickness.toFixed(1);
+  }
+  slider.oninput=()=>seek(slider.value);
+  for(const ev of r.events){
+    const b=add($('events'),'button');add(b,'b',ev.at+'s ');add(b,'span',ev.action+(ev.actor?' · #'+ev.actor:''));
+    b.onclick=()=>seek(ev.at);
+  }
+  seek(r.duration);
+}
+$('pick').onchange=()=>show(runs[$('pick').value]);
+show(runs[0]);
+</script>
+</html>

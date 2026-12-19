@@ -15,17 +15,22 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
     private static readonly Identifier Sickness = "radiationsickness".ToIdentifier();
     internal const float MaximumAvoidance = 81;
     private const double TongsProtection = 0.5;
-    internal readonly record struct Danger(double Level, double Proximity)
+    internal const float StartWithdrawal = 3, Safe = 2;
+    private const double Improvement = 0.25;
+    internal readonly RadiationNodeField Nodes = new();
+
+    internal readonly record struct Danger(double Level, WayPoint? Node)
     {
-        internal double Weight => (18 + 4 * Proximity) * Level;
-        internal float Priority(double risk) => (float)Math.Min(MaximumAvoidance, Weight * risk);
+        internal float Priority(double risk) => (float)Math.Min(MaximumAvoidance, 22 * Level * risk);
     }
 
-    internal sealed class Field(Character npc, RadiationThreat[] known)
+    internal sealed class Field(Character npc, RadiationThreat[] known, RadiationNodeField nodes, double? previewRisk = null)
     {
         internal readonly RadiationThreat[] Known = known;
         internal readonly Item? Worn = npc.Inventory.GetItemInLimbSlot(InvSlotType.OuterClothes);
-        internal readonly double RiskFactor = Risk(npc, null);
+        internal readonly double RiskFactor = previewRisk ?? Risk(npc, null);
+        internal Danger? LastCurrent { get; private set; }
+        private bool traced;
 
         internal ThreatPlace? Place(Entity? source)
         {
@@ -36,69 +41,69 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
             return null;
         }
 
-        // Only the rod actually in our own hands follows us between rooms.
-        internal Danger At(Entity? source, Hull? room, Vector2 point, Vector2? end = null)
+        internal Danger Current()
         {
-            double task = 0, environment = 0, taskNear = 0, envNear = 0;
+            bool trace = Diagnostics.Detailed && !traced;
+            var result = Evaluate(nodes.Nearest(npc.CurrentHull, npc.WorldPosition), npc.WorldPosition, trace);
+            LastCurrent = result;
+            traced |= trace;
+            return result;
+        }
+
+        internal Danger At(WayPoint node) => Evaluate(node, node.WorldPosition);
+        internal Danger Near(Hull? room, Vector2 point) => Evaluate(nodes.Nearest(room, point), point);
+
+        private Danger Evaluate(WayPoint? node, Vector2 point, bool trace = false)
+        {
+            double sum = 0;
             foreach (var threat in Known)
             {
                 if (threat.Place is not { } place || threat.Key.Entity == npc ||
-                    threat.Level == RadiationLevel.Quiet) { continue; }
-                bool carried = threat.Key.Kind == RadiationThreatKind.ExposedRod &&
-                    threat.Key.Entity is Item rod && rod.GetRootInventoryOwner() == npc;
-                if (!carried && place.Room != room) { continue; }
-                double level = 1 << ((int)threat.Level - 1);
-                double near = carried ? 1 : Proximity(place.WorldPosition, threat.Range, point, end ?? point);
-                if (carried && threat.Key.Entity is Item { ParentInventory.Owner: Item grip } &&
+                    threat.Level == RadiationLevel.Quiet || place.Room.Removed) { continue; }
+                var item = threat.Key.Kind == RadiationThreatKind.ExposedRod ? threat.Key.Entity as Item : null;
+                bool carried = item != null && item.GetRootInventoryOwner() == npc;
+                var sample = carried ? new RadiationNodeField.Sample(0, 1, threat.Profile.Intensity) :
+                    node == null ? nodes.Uncovered(threat, place, point) : nodes.Read(threat, place, node);
+                double value = sample.Intensity;
+                if (carried && item!.ParentInventory?.Owner is Item grip &&
                     grip.Prefab.Identifier == OutpostEquipment.Tongs && npc.HasEquippedItem(grip))
                 {
-                    level *= 1 - TongsProtection;
+                    value *= 1 - TongsProtection;
                 }
-                if (threat.Key.Entity == source && source != null)
+                sum += value;
+                if (trace)
                 {
-                    Include(ref task, ref taskNear, level, near);
+                    try { DebugTelemetry.Current?.NodeContribution(npc, node, threat, sample, carried, value); }
+                    catch (Exception error) { Diagnostics.Fault(error); }
                 }
-                else { Include(ref environment, ref envNear, level, near); }
             }
-            return new(task + environment, Math.Max(taskNear, envNear));
-
-            static void Include(ref double max, ref double closest, double level, double near)
-            {
-                if (level < max) { return; }
-                closest = level == max ? Math.Max(near, closest) : near;
-                max = level;
-            }
+            return new(sum, node);
         }
 
-        private static double Proximity(Vector2 source, float range, Vector2 a, Vector2 b)
+        internal Danger Target(Entity target)
         {
-            if (range <= 0) { return 0; }
-            Vector2 delta = b - a;
-            float t = a == b ? 0 : Math.Clamp(Vector2.Dot(source - a, delta) / delta.LengthSquared(), 0, 1);
-            return 1 - Math.Min(1, Vector2.Distance(source, a + delta * t) / range);
+            if (target is WayPoint node) { return At(node); }
+            if (target == npc || target is Item held && held.GetRootInventoryOwner() == npc) { return Current(); }
+            if (Place(target) is { } place) { return Near(place.Room, place.WorldPosition); }
+            var access = target is Item item ? AccessPoint(item) : target;
+            return Near(RoomOf(access), access.WorldPosition);
         }
 
-        internal Danger Target(Entity target, Entity? source)
-        {
-            var place = Place(target);
-            return At(source, place?.Room ?? RoomOf(target), place?.WorldPosition ?? target.WorldPosition);
-        }
+        internal bool NeedsProtection(Entity target, ResponseTaskKind kind) =>
+            Known.Length > 0 && Target(target).Priority(RiskFactor) > ResponseObjectives.Priority(kind);
 
-        internal double Penalty(Entity? source, WayPoint first, WayPoint second)
+        internal double Penalty(WayPoint first, WayPoint second)
         {
-            Vector2 a = first.WorldPosition, b = second.WorldPosition;
-            double length = ConvertUnits.ToSimUnits(Vector2.Distance(a, b));
-            double penalty = 0;
+            double sum = At(first).Level + At(second).Level;
+            if (sum == 0) { return 0; }
+            double length = ConvertUnits.ToSimUnits(Vector2.Distance(first.WorldPosition, second.WorldPosition));
             bool ladder = first.Ladders != null || second.Ladders != null;
-            foreach (var (room, start, end) in Split(a, b, first.CurrentHull, second.CurrentHull))
-            {
-                double level = At(source, room, a).Level;
-                if (level == 0) { continue; }
-                float speed = room == null || room.WaterPercentage >= 50 ? npc.AnimController.GetSpeed(AnimationType.SwimSlow) :
-                    ladder ? npc.AnimController.WalkParams.ClimbSpeed : npc.AnimController.GetSpeed(AnimationType.Walk);
-                penalty += RiskFactor * level * length * (end - start) / Math.Max(0.1, speed);
-            }
-            return penalty;
+            double seconds = length * 0.5 * (1 / Speed(first.CurrentHull) + 1 / Speed(second.CurrentHull));
+            return RiskFactor * sum * 0.5 * seconds;
+
+            double Speed(Hull? room) => Math.Max(0.1, room == null || room.WaterPercentage >= 50 ?
+                npc.AnimController.GetSpeed(AnimationType.SwimSlow) : ladder ?
+                npc.AnimController.WalkParams.ClimbSpeed : npc.AnimController.GetSpeed(AnimationType.Walk));
         }
     }
 
@@ -111,17 +116,26 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
     {
         if (Timing.TotalTimeUnpaused < nextSample) { return; }
         fields.Clear();
+        Nodes.Refresh();
+        if (failed.Count > 0)
+        {
+            foreach (var key in failed.Keys.Where(k => k.Npc.Removed || k.Node.Removed || failed[k] <= Timing.TotalTimeUnpaused).ToArray())
+            {
+                failed.Remove(key);
+            }
+        }
         nextSample = Timing.TotalTimeUnpaused + 0.25;
     }
 
-    internal void Reset() { fields.Clear(); nextSample = 0; }
+    internal void Reset() { fields.Clear(); Nodes.Reset(); failed.Clear(); nextSample = 0; }
+    internal Field? LastField(Character npc) => fields.GetValueOrDefault(npc);
     internal void Invalidate(Character npc) => fields.Remove(npc);
 
     internal Field For(Character npc)
     {
         if (!fields.TryGetValue(npc, out var field) || field.Worn != npc.Inventory.GetItemInLimbSlot(InvSlotType.OuterClothes))
         {
-            fields[npc] = field = new(npc, knowledge.PlanningKnowledge(npc, npc.CurrentHull?.Submarine));
+            fields[npc] = field = new(npc, knowledge.PlanningKnowledge(npc, npc.CurrentHull?.Submarine), Nodes);
         }
         return field;
     }
@@ -133,7 +147,7 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
     internal float AvoidancePriority(Character npc, Hull? room, Entity? source)
     {
         var field = For(npc);
-        var danger = field.At(source, room, npc.WorldPosition);
+        var danger = field.Current();
         float priority = danger.Priority(field.RiskFactor);
         if (Diagnostics.Detailed)
         {
@@ -141,7 +155,7 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
             {
                 DebugTelemetry.Current?.Record("avoidance.priority", npc, room, new
                 {
-                    source = source?.ID, danger.Level, danger.Proximity,
+                    source = source?.ID, danger.Level, node = danger.Node?.ID,
                     subjective = danger.Level * field.RiskFactor, priority
                 }, true, "Calculated");
             }
@@ -153,7 +167,7 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
     internal double Rank(Character npc, Entity source)
     {
         var field = For(npc);
-        double rank = field.RiskFactor * field.Target(source, source).Level;
+        double rank = field.RiskFactor * field.Target(source).Level;
         if (Diagnostics.Detailed)
         {
             try { DebugTelemetry.Current?.Rank(npc, source, rank); }
@@ -162,25 +176,68 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
         return rank;
     }
 
-    internal sealed record RefugePlan(Hull Start, Hull Destination, double Level, RadiationThreat[] Threats);
-
-    internal bool KnowledgeChanged(Character npc, RefugePlan plan)
+    internal sealed record RefugePlan(Hull Start, Hull Destination, WayPoint? Anchor, double Level, double Initial)
     {
-        var current = knowledge.PlanningKnowledge(npc, plan.Start.Submarine);
-        return current.Length != plan.Threats.Length || current.Where((t, i) =>
-            t.Key != plan.Threats[i].Key || t.Level != plan.Threats[i].Level ||
-            t.Place?.Room != plan.Threats[i].Place?.Room).Any();
+        internal bool Hold => Anchor == null;
+    }
+
+    private readonly Dictionary<(Character Npc, WayPoint Node), double> failed = new();
+
+    internal void Reject(Character npc, WayPoint node) => failed[(npc, node)] = Timing.TotalTimeUnpaused + 12;
+
+    internal bool Rejected(Character npc, WayPoint node) =>
+        failed.TryGetValue((npc, node), out double until) && until > Timing.TotalTimeUnpaused;
+
+    internal bool Valid(Character npc, RefugePlan plan)
+    {
+        var field = For(npc);
+        var current = field.Current();
+        if (plan.Anchor is not { } anchor)
+        {
+            return npc.CurrentHull == plan.Start && current.Level >= plan.Initial * (1 - Improvement) &&
+                current.Level <= plan.Initial * (1 + Improvement);
+        }
+        if (!RadiationNodeField.Usable(anchor) || anchor.CurrentHull != plan.Destination || Rejected(npc, anchor)) { return false; }
+        var destination = field.At(anchor);
+        // Do not discard an improving waypoint just because we are now closer to it.
+        return destination.Priority(field.RiskFactor) <= Safe ||
+            destination.Level <= plan.Initial * (1 - Improvement) && destination.Level <= current.Level;
     }
 
     internal RefugePlan? ChooseRefuge(Character npc, Hull start, IEnumerable<Hull> rooms, Func<Hull, bool> canEnter)
     {
         var field = For(npc);
-        var best = rooms.Where(canEnter)
-            .Select(room => (Room: room, Level: field.At(null, room, room.WorldPosition).Level))
-            .OrderBy(candidate => candidate.Level)
-            .ThenBy(candidate => candidate.Room == start ? 0 : Vector2.DistanceSquared(npc.WorldPosition, candidate.Room.WorldPosition))
-            .ThenBy(candidate => candidate.Room.ID).FirstOrDefault();
-        return best.Room == null ? null : new(start, best.Room, best.Level, field.Known);
+        var current = field.Current();
+        bool stay = false;
+        WayPoint? best = null;
+        double bestLevel = 0;
+        float closest = float.PositiveInfinity;
+        foreach (var room in rooms)
+        {
+            if (!canEnter(room)) { continue; }
+            if (room == start)
+            {
+                stay = true;
+                if (current.Priority(field.RiskFactor) <= Safe) { break; }
+            }
+            foreach (var node in Nodes.In(room))
+            {
+                if (node == current.Node || !ThreatAvoidance.IsRefugePoint(node) ||
+                    node.CurrentHull != room || Rejected(npc, node)) { continue; }
+                float distance = Vector2.DistanceSquared(npc.WorldPosition, node.WorldPosition);
+                if (distance > closest || distance == closest && node.ID >= best?.ID) { continue; }
+                var value = field.At(node);
+                if (value.Priority(field.RiskFactor) > Safe && value.Level > current.Level * (1 - Improvement)) { continue; }
+                best = node;
+                closest = distance;
+                bestLevel = value.Level;
+            }
+        }
+        if (stay && (best == null || current.Priority(field.RiskFactor) <= Safe))
+        {
+            return new(start, start, null, current.Level, current.Level);
+        }
+        return best == null ? null : new(start, best.CurrentHull, best, bestLevel, current.Level);
     }
 
     internal static Hull? RoomOf(ISpatialEntity target) => target switch
@@ -195,43 +252,6 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
 
     internal static ISpatialEntity AccessPoint(Item item) =>
         item.GetRootInventoryOwner() as Character ?? (ISpatialEntity)(item.RootContainer ?? item);
-
-    internal static IEnumerable<(Hull? Room, float Start, float End)> Split(Vector2 a, Vector2 b, Hull? from, Hull? to)
-    {
-        // Compartments are convex rectangles. The common case needs no world scan.
-        if (from != null && from == to)
-        {
-            yield return (from, 0, 1);
-            yield break;
-        }
-        var bounds = new SortedSet<float> { 0, 1 };
-        foreach (var hull in Hull.HullList)
-        {
-            var rect = hull.WorldRect;
-            float start = 0, end = 1;
-            if (Clip(a.X, b.X - a.X, rect.Left, rect.Right, ref start, ref end) &&
-                Clip(a.Y, b.Y - a.Y, rect.Y - rect.Height, rect.Y, ref start, ref end))
-            {
-                bounds.Add(start);
-                bounds.Add(end);
-            }
-        }
-        float previous = 0;
-        foreach (float next in bounds.Skip(1))
-        {
-            yield return (Hull.FindHull(Vector2.Lerp(a, b, (previous + next) / 2)), previous, next);
-            previous = next;
-        }
-    }
-
-    private static bool Clip(float origin, float delta, float lower, float upper, ref float start, ref float end)
-    {
-        if (delta == 0) { return origin >= lower && origin <= upper; }
-        float first = (lower - origin) / delta, second = (upper - origin) / delta;
-        start = Math.Max(start, Math.Min(first, second));
-        end = Math.Min(end, Math.Max(first, second));
-        return start < end;
-    }
 
     internal static double DebugRisk(Character npc) => Risk(npc, null, record: false);
 

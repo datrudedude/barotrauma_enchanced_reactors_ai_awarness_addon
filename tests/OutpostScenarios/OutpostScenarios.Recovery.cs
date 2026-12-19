@@ -203,7 +203,7 @@ internal sealed partial class OutpostScenarios
         Check(!Request() && holder.HasEquippedItem(suit), "Merely searching made the donor remove the suit.");
         var kind = ModAssembly.GetType("EnhancedReactorAI.ResponseTaskKind", true)!;
         var start = tasks.GetType().GetMethod("TryStart", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        Check((bool)start.Invoke(tasks, new object?[] { worker, Enum.Parse(kind, "RodAvoidance"),
+        Check((bool)start.Invoke(tasks, new object?[] { worker, Enum.Parse(kind, "RadiationAvoidance"),
             new object(), (Action)(() => { }), null })!, "Could not start a response.");
         Check(!Request() && holder.HasEquippedItem(suit), "An active responder stripped a nearby bot.");
         suit.Drop(holder);

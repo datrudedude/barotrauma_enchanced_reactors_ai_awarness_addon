@@ -90,6 +90,18 @@ internal sealed partial class DebugTelemetry
         catch (Exception error) { Diagnostics.Fault(error); }
     }
 
+    internal void CleanupDestination(Character npc, Item rod, Item item, ISpatialEntity access, Hull room, string? rejection)
+    {
+        Record("cleanup.destination", npc, rod, new
+        {
+            destination = item.ID, type = item.Prefab.Identifier.Value, item.ConditionPercentage,
+            room = room.ID, itemRoom = item.CurrentHull?.ID, access = (access as Entity)?.ID,
+            storage = item.Container?.ID, storageType = item.Container?.Prefab.Identifier.Value,
+            contents = item.OwnInventory?.AllItems.Count(), capacity = item.OwnInventory?.Capacity,
+            rejection
+        }, true, "Calculated", response: ResponseTaskKind.RodCleanup);
+    }
+
     internal static void ReactorRejected(Character worker, Item rod, Item reactor)
     {
         try
@@ -102,7 +114,7 @@ internal sealed partial class DebugTelemetry
         catch (Exception error) { Diagnostics.Fault(error); }
     }
 
-    internal static void Transfer(Character worker, Item rod, Item? device, string action, bool success)
+    internal static void Transfer(Character worker, Item rod, Entity? device, string action, bool success)
     {
         if (Current is not { } log) { return; }
         try
@@ -261,6 +273,19 @@ internal sealed partial class DebugTelemetry
             outcome, level = level.ToString(), cause = cause.Entity?.ID, room = place?.Room.ID, delayed,
             causeThreatId = threats.TryGetValue(cause, out int id) ? id : (int?)null
         }, confidence: "Inferred", threatId: ThreatId(patient));
+    }
+
+    internal void NodeContribution(Character npc, WayPoint? node, RadiationThreat threat,
+        RadiationNodeField.Sample sample, bool carried, double contribution)
+    {
+        Record("radiation.node", npc, threat.Key.Entity, new
+        {
+            node = node?.ID, carried, threat.Profile.Radius, threat.Profile.Intensity,
+            propagation = threat.Profile.Propagation.ToString(),
+            distance = sample.Cover > 0 ? (float?)sample.Distance : null,
+            cover = sample.Cover > 0 && !carried && node != null && threat.Profile.Propagation == RadiationPropagation.Explosion
+                ? (float?)sample.Cover : null, contribution
+        }, true, "Calculated", threatId: ThreatId(threat.Key));
     }
 
     private int ThreatId(ThreatKey key)

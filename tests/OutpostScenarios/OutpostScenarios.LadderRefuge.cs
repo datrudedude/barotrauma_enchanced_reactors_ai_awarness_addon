@@ -21,7 +21,7 @@ internal sealed partial class OutpostScenarios
         Check(rung.Ladders.Select(npc) && npc.IsClimbing, "Could not start a retreat on the ladder.");
         var goal = (AIObjectiveGoTo)Activator.CreateInstance(TimingType("ThreatAvoidanceMovement"), InternalInstance,
             null, new object?[] { rung.CurrentHull, npc, manager, Enum.Parse(TimingType("AvoidanceMode"), mode),
-                null, null, mode == "GeigerIdle", (Func<Hull, bool>)(_ => true) }, null)!;
+                null, null, mode == "IdleDetour", (Func<Hull, bool>)(_ => true) }, null)!;
         goal.OverridePriority = AIObjectiveManager.HighestOrderPriority;
         manager.AddObjective(goal);
         manager.SortObjectives();

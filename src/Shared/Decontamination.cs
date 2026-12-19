@@ -189,6 +189,8 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
             }
             return null;
         }
+        var field = planner.For(npc);
+        bool NeedsGear(Item item) => field.NeedsProtection(item, ResponseTaskKind.Treatment);
         var supplies = Item.ItemList.Where(item => (IsChargedTank(item) || (shower ?
                  item.Prefab.Identifier == ShowerId : item.Prefab.Identifier == SprayerId)) && !IsReserved(item, current) &&
             tasks.CanPlan(item, npc)).ToArray();
@@ -197,9 +199,9 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
             OutpostEquipment.CanApproach(npc, item)).ToArray();
         var devices = supplies.Where(item => !retries.ContainsKey((npc, item)) &&
             (shower ? CanUseShower(npc, item) : IsSprayer(item)) &&
-            (LoadedTank(item) is not { } installed || !IsReserved(installed, current))).OrderBy(item =>
+            (LoadedTank(item) is not { } installed || !IsReserved(installed, current))).OrderBy(NeedsGear).ThenBy(item =>
             Vector2.DistanceSquared(AccessPoint(item).WorldPosition, npc.WorldPosition)).ThenBy(item => item.ID);
-        var spare = tanks.OrderBy(tank => Vector2.DistanceSquared(AccessPoint(tank).WorldPosition, npc.WorldPosition))
+        var spare = tanks.OrderBy(NeedsGear).ThenBy(tank => Vector2.DistanceSquared(AccessPoint(tank).WorldPosition, npc.WorldPosition))
             .ThenBy(tank => tank.ID).FirstOrDefault();
         foreach (var device in devices)
         {
@@ -246,7 +248,8 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
     private Item? FindRefill(Treatment job) => Item.ItemList
         .Where(item => IsChargedTank(item) && IsLooseTank(item) && !IsReserved(item, job) &&
             tasks.CanPlan(item, job.Worker) && Room(AccessPoint(item)) is { } room && ThreatAvoidance.IsSafeFor(job.Worker, room))
-        .OrderBy(item => Vector2.DistanceSquared(AccessPoint(item).WorldPosition, job.Worker.WorldPosition))
+        .OrderBy(item => planner.For(job.Worker).NeedsProtection(item, ResponseTaskKind.Treatment))
+        .ThenBy(item => Vector2.DistanceSquared(AccessPoint(item).WorldPosition, job.Worker.WorldPosition))
         .ThenBy(item => item.ID).FirstOrDefault();
 
     private bool IsReserved(Item item, Treatment? except = null) => tasks.IsReserved(item, except);

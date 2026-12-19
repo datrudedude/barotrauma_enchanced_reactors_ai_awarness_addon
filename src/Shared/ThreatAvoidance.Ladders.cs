@@ -17,6 +17,7 @@ internal sealed partial class ThreatAvoidanceMovement
     private double nextSearch;
     private double nextSafetyCheck;
     private bool descend;
+    internal Func<WayPoint, bool>? LandingSafe { get; init; }
     internal bool ExitingLadder { get; private set; }
 
     // Keep the original personal objective and its priority during the last few steps.
@@ -24,10 +25,25 @@ internal sealed partial class ThreatAvoidanceMovement
     {
         if (!ExitingLadder && (!character.IsClimbing || character.CurrentHull != destination))
         {
-            if (Plan != null && character.CurrentHull == destination)
+            if (Plan != null && character.CurrentHull == destination && (Plan.Hold || AtAnchor))
             {
                 PathSteering.ResetPath();
                 SteeringManager.Reset();
+                return;
+            }
+            // Native steering may finish on the near side of a doorway. Close the
+            // last few steps on clear, level ground; never force a blocked crossing.
+            if (anchorPoint is { Removed: false } point &&
+                PathSteering.CurrentPath is { Finished: true, Unreachable: false } path &&
+                path.Nodes.Count > 0 && path.Nodes[^1] == point && !character.IsClimbing && !AtAnchor)
+            {
+                Vector2 delta = point.WorldPosition - character.WorldPosition;
+                if (Math.Abs(delta.X) is > 1 and < 110 && Math.Abs(delta.Y) < 45 &&
+                    Submarine.CheckVisibility(character.SimPosition, point.SimPosition) == null)
+                {
+                    SteeringManager.SteeringManual(deltaTime, new Vector2(Math.Sign(delta.X), 0));
+                }
+                else { Abandon = true; }
                 return;
             }
             base.Act(deltaTime);
@@ -115,13 +131,13 @@ internal sealed partial class ThreatAvoidanceMovement
         !HumanAIController.UnreachableHulls.Contains(room) && Safe(room) && allowed?.Invoke(point) != false;
 
     private bool Usable(WayPoint point) => !point.Removed && ThreatAvoidance.IsGroundWaypoint(point) &&
-        UsableRoute(point);
+        UsableRoute(point) && LandingSafe?.Invoke(point) != false;
 
     private WayPoint? FindLanding(Hull from, double now)
     {
-        return WayPoint.WayPointList.Where(p => p.SpawnType == SpawnType.Path &&
+        return WayPoint.WayPointList.Where(p => RadiationNodeField.Usable(p) &&
             p.Submarine == from.Submarine && missed.GetValueOrDefault(p) <= now && Usable(p))
-            .OrderBy(p => p.CurrentHull != from)
+            .OrderBy(p => p != anchorPoint).ThenBy(p => p.CurrentHull != from)
             .ThenBy(p => Vector2.DistanceSquared(character.WorldPosition, p.WorldPosition)).FirstOrDefault();
     }
 

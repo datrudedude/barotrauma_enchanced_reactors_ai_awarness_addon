@@ -8,6 +8,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="CrewDrills.html" LogicalName="CrewDrills.html" />
+    <Compile Include="../../src/Client/ManualRod.cs" Link="ManualRod.cs" />
     <Reference Include="DedicatedServer" HintPath="$(BarotraumaDir)/DedicatedServer.dll" Private="false" />
     <Reference Include="BarotraumaCore" HintPath="$(BarotraumaDir)/BarotraumaCore.dll" Private="false" />
     <Reference Include="XNATypes" HintPath="$(BarotraumaDir)/XNATypes.dll" Private="false" />

@@ -156,7 +156,7 @@ internal sealed partial class OutpostScenarios
         var illness = AfflictionPrefab.Prefabs[RadiationSickness];
         worker.CharacterHealth.ApplyAffliction(null, illness.Instantiate(illness.MaxStrength * 0.35f));
         RunPluginUpdate();
-        Check(manager.CurrentObjective.Priority == 81 && RodAvoidance(worker) != null &&
+        Check(manager.CurrentObjective.Priority == 81 && Withdrawal(worker) != null &&
             rod.ParentInventory == null && CleanupObjective(worker) == null, "Avoidance did not safely interrupt the carry.");
         RunPluginUpdate();
         Check(CleanupObjective(worker) == null, "The still-unsafe assignment restarted.");
@@ -252,12 +252,13 @@ internal sealed partial class OutpostScenarios
         var npc = SpawnCharacter("engineer", 0);
         var ai = (HumanAIController)npc.AIController;
         var order = HoldPosition(npc);
-        var points = WayPoint.WayPointList.Where(w => w.SpawnType == SpawnType.Path && w.CurrentHull == room)
-            .OrderBy(w => w.WorldPosition.X).ToArray();
-        var first = new PathNode(points.First());
-        var last = new PathNode(points.Last());
-        float? Penalty() => ai.PathSteering.PathFinder.GetNodePenalty(first, last);
         var source = SpawnItem("irradiator".ToIdentifier(), 0);
+        var point = Deck(room).MinBy(p => Vector2.DistanceSquared(p.WorldPosition, source.WorldPosition))!;
+        var neighbor = point.linkedTo.OfType<WayPoint>().First(p => p.CurrentHull == room);
+        Check(Vector2.Distance(point.WorldPosition, source.WorldPosition) < 200, "No exposed endpoint.");
+        var first = new PathNode(point);
+        var last = new PathNode(neighbor);
+        float? Penalty() => ai.PathSteering.PathFinder.GetNodePenalty(first, last);
         var original = Penalty();
         Check(!Knows(npc, source) && original.HasValue, "Unusable control edge.");
         SeedEmitter(npc, source, room, outpost, "Medium");

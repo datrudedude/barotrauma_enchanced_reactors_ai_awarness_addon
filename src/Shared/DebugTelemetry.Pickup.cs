@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Barotrauma;
 using Microsoft.Xna.Framework;
 
@@ -6,6 +7,26 @@ namespace EnhancedReactorAI;
 
 internal sealed partial class DebugTelemetry
 {
+    internal void LeakStep(Character npc, Gap leak, AIObjective root, float priority)
+    {
+        var ai = (HumanAIController)npc.AIController;
+        var tool = npc.Inventory.FindItemByTag(ResponseHands.WeldingEquipment, recursive: true);
+        var fuel = tool?.OwnInventory?.AllItems.FirstOrDefault(i => i.HasTag(Tags.WeldingFuel));
+        var hull = leak.FlowTargetHull;
+        Record("leak.step", npc, leak, new
+        {
+            priority, severity = AIObjectiveFixLeaks.GetLeakSeverity(leak), leak.Open, outer = !leak.IsRoomToRoom, wall = leak.ConnectedWall?.ID,
+            room = hull?.ID, hull?.WaterPercentage, hull?.OxygenPercentage, hull?.LethalPressure,
+            workerRoom = npc.CurrentHull?.ID, active = root.GetActiveObjective().GetType().Name,
+            distance = Vector2.Distance(npc.AnimController.AimSourceWorldPos, leak.WorldPosition),
+            pathFailed = ai.PathSteering.CurrentPath?.Unreachable,
+            unsafeRoom = hull != null && ai.UnsafeHulls.Contains(hull),
+            unreachable = hull != null && ai.UnreachableHulls.Contains(hull),
+            tool = tool?.ID, equipped = tool != null && npc.HasEquippedItem(tool),
+            fuel = fuel?.ID, charge = fuel?.Condition, npc.IsClimbing, npc.InWater
+        }, true);
+    }
+
     private static object Location(Character npc, Item item)
     {
         var target = RadiationRoutePlanner.AccessPoint(item);

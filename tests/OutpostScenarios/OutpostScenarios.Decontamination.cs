@@ -107,20 +107,20 @@ internal sealed partial class OutpostScenarios
         var primary = SpawnItem(SpentRodId, -10);
         var other = SpawnItem(SpentRodId, 20);
         var tongs = SpawnItem(TongsId, 0);
-        var planner = Property(Field(ModUpdate.Target, "avoidance"), "Planner")!;
+        var point = Deck(room).MinBy(p => Vector2.DistanceSquared(p.WorldPosition, engineer.WorldPosition))!;
         ReportFireAndRod(engineer, room, primary);
+        var field = PersonalField(engineer);
+        double first = NodeLevel(field, point);
         ReportFireAndRod(engineer, room, other);
-        double Level(Hull? location)
-        {
-            var field = planner.GetType().GetMethod("For", InternalInstance)!.Invoke(planner, new object[] { engineer })!;
-            var danger = field.GetType().GetMethod("At", InternalInstance)!.Invoke(field,
-                new object?[] { primary, location, engineer.WorldPosition, null });
-            return (double)Property(danger, "Level")!;
-        }
-        Check(Level(room) == 8 && Level(null) == 0, "Known sources escaped their rooms.");
+        field = PersonalField(engineer);
+        double background = NodeLevel(field, point) - first;
+        double spent = 4 * Math.Sqrt(0.5 / 3);
+        Check(first > 0 && first < spent && background > 0 && background < spent,
+            "Both spent sources must contribute at their respective distances.");
         Check(engineer.Inventory.TryPutItem(tongs, engineer, Hands) &&
             tongs.OwnInventory.TryPutItem(primary, engineer), "Cannot hold the source in tongs.");
-        Check(Level(room) == 6 && Level(null) == 2, "Tongs affected the environment or lost the carried source.");
+        Check(Math.Abs(NodeLevel(field, point) - background - spent / 2) < 0.0001,
+            "The carried source was double-counted or the other source was attenuated.");
     }
 
     private void CharacterRadiationRoute(bool shower)
@@ -351,13 +351,15 @@ internal sealed partial class OutpostScenarios
         var job = TreatmentOf(passenger);
         var path = FindPath(tankRoom);
         ai.PathSteering.SetPath(path.Nodes.Last().SimPosition, path);
-        var rod = SpawnItem(SpentRodId, 0, intermediate);
+        // Place the leak on the far side of the mandatory crossing, not on top of the local supply route.
+        float side = Math.Sign(intermediate.WorldPosition.X - start.WorldPosition.X);
+        var rod = SpawnItem(SpentRodId, side * (intermediate.WorldRect.Width / 2f - 35), intermediate);
         rod.AddTag(Active);
         Until(() => Knows(passenger, rod) && TreatmentOf(passenger) != job, 4,
             "Learning of a rod along the route did not release the unsafe shower assignment.");
         Check(passenger.CurrentHull != intermediate && tank.GetRootInventoryOwner() != passenger,
             "The passenger crossed the hazardous compartment to pick up the remote tank.");
-        var localTank = SpawnItem(DeconsolId, -45, start);
+        var localTank = SpawnItem(DeconsolId, 45, start);
         Until(() => ContaminationOf(passenger) <= 1, 25, "The passenger did not resume treatment using the safe supply.");
         Check(localTank.ParentInventory?.Owner == shower && tank.ParentInventory == null,
             "The shower did not use the tank with a safe route.");

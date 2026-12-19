@@ -11,16 +11,28 @@ internal enum FireScope { Outpost, Submarine }
 internal sealed class FirefighterPreference(ResponseTasks tasks, RadiationRoutePlanner planner)
 {
     private readonly Dictionary<(Hull Room, Character Worker), Assignment> dispatched = new();
-    private readonly Dictionary<Hull, (FireScope Scope, HashSet<Character> Responders)> failed = new();
+    private const double RetrySeconds = 12;
+    private sealed record Failure(FireScope Scope, double RetryAt, bool HadAir, bool HadExtinguisher, bool NeededAir);
+    private readonly Dictionary<(Hull Room, Character Worker), Failure> failed = new();
     private readonly Dictionary<Hull, (FireScope Scope, Character Responder)> interrupted = new();
     private readonly Dictionary<(AIObjectiveExtinguishFires Objective, Hull Room), FireScope> deferred = new();
 
     internal void Update(FireScope scope, HashSet<Hull> burningRooms, IEnumerable<Character> eligible)
     {
         var responders = burningRooms.Count == 0 ? Array.Empty<Character>() : eligible.ToArray();
-        foreach (var (room, attempts) in failed.ToArray())
+        foreach (var (key, attempt) in failed.ToArray())
         {
-            if (attempts.Scope == scope && !burningRooms.Contains(room)) { failed.Remove(room); }
+            if (attempt.Scope != scope) { continue; }
+            var (room, npc) = key;
+            if (!burningRooms.Contains(room) || npc.Removed || npc.IsDead || npc.IsPlayer ||
+                npc.AIController is not HumanAIController ai) { failed.Remove(key); continue; }
+            if (Timing.TotalTimeUnpaused >= attempt.RetryAt || !attempt.HadAir && HasAir(npc) ||
+                !attempt.HadExtinguisher && HasExtinguisher(npc) ||
+                attempt.NeededAir && !ai.NeedsDivingGear(room, out _))
+            {
+                failed.Remove(key);
+                tasks.Wake(new(ResponseTaskKind.Firefighting, room));
+            }
         }
         foreach (var (room, previous) in interrupted.ToArray())
         {
@@ -38,11 +50,6 @@ internal sealed class FirefighterPreference(ResponseTasks tasks, RadiationRouteP
             else if (assignment.Objective.Abandon || assignment.Objective.IsCompleted)
             {
                 Stop(key);
-                if (!failed.TryGetValue(room, out var attempts))
-                {
-                    failed.Add(room, attempts = (scope, new HashSet<Character>()));
-                }
-                attempts.Responders.Add(key.Worker);
             }
         }
 
@@ -55,7 +62,7 @@ internal sealed class FirefighterPreference(ResponseTasks tasks, RadiationRouteP
                 if (!CanRespond(npc, room)) { continue; }
                 bool fire = KnowsFire(npc, room);
                 bool radiation = planner.KnowsFireHazard(npc, room);
-                if (fire && radiation && failed.GetValueOrDefault(room).Responders?.Contains(npc) != true)
+                if (fire && radiation && !failed.ContainsKey((room, npc)))
                 {
                     informed.Add(npc);
                 }
@@ -70,12 +77,14 @@ internal sealed class FirefighterPreference(ResponseTasks tasks, RadiationRouteP
                 }
             }
             if (informed.Count == 0) { continue; }
-            bool Informed(Character npc) => CanRespond(npc, room) && KnowsFire(npc, room) && planner.KnowsFireHazard(npc, room);
+            // An old offer can outlive its candidate list when nobody is left this tick.
+            bool Informed(Character npc) => !failed.ContainsKey((room, npc)) && CanRespond(npc, room) &&
+                KnowsFire(npc, room) && planner.KnowsFireHazard(npc, room);
             IEnumerable<Character> Candidates() => informed.Where(Informed)
                 .OrderBy(n => n == interrupted.GetValueOrDefault(room).Responder)
                 .ThenByDescending(n => n.HasJob("engineer"))
                 .ThenByDescending(OutpostEquipment.HasSuit)
-                .ThenByDescending(n => n.Inventory.FindItemByTag(Tags.FireExtinguisher) is { Condition: > 0 })
+                .ThenByDescending(HasExtinguisher)
                 .ThenBy(n => Vector2.DistanceSquared(n.WorldPosition, room.WorldPosition)).ThenBy(n => n.ID);
 
             tasks.Offer(new ResponseTask(new(ResponseTaskKind.Firefighting, room),
@@ -96,6 +105,7 @@ internal sealed class FirefighterPreference(ResponseTasks tasks, RadiationRouteP
 
     private bool Start(Character npc, Hull room, FireScope scope)
     {
+        if (failed.ContainsKey((room, npc)) || !CanRespond(npc, room)) { return false; }
         var manager = ((HumanAIController)npc.AIController).ObjectiveManager;
         var objective = new PreferredFirefighting(npc, room, manager);
         var key = (room, npc);
@@ -129,7 +139,7 @@ internal sealed class FirefighterPreference(ResponseTasks tasks, RadiationRouteP
         foreach (var (room, assignment) in dispatched.ToArray())
         {
             if (scope != null && assignment.Scope != scope) { continue; }
-            Stop(room);
+            Stop(room, resetting: true);
         }
         foreach (var (target, owner) in deferred.ToArray())
         {
@@ -139,12 +149,37 @@ internal sealed class FirefighterPreference(ResponseTasks tasks, RadiationRouteP
         }
     }
 
-    private void Stop((Hull Room, Character Worker) key, bool handoff = false)
+    private static bool HasAir(Character npc) => HumanAIController.HasDivingGear(npc) || OutpostEquipment.HasSuit(npc);
+    private static bool HasExtinguisher(Character npc) =>
+        npc.Inventory.FindItemByTag(Tags.FireExtinguisher) is { Condition: > 0 };
+
+    private void Stop((Hull Room, Character Worker) key, bool handoff = false, bool resetting = false)
     {
         var room = key.Room;
         if (!dispatched.Remove(key, out var assignment)) { return; }
         if (handoff) { interrupted[room] = (assignment.Scope, assignment.Responder); }
         var objective = assignment.Objective;
+        var npc = key.Worker;
+        if (!resetting && !room.Removed && room.FireSources.Count > 0 && !npc.Removed && !npc.IsDead &&
+            (objective.Abandon || objective.IsCompleted) && npc.AIController is HumanAIController ai)
+        {
+            var failure = new Failure(assignment.Scope, Timing.TotalTimeUnpaused + RetrySeconds, HasAir(npc),
+                HasExtinguisher(npc), ai.NeedsDivingGear(room, out _));
+            failed[key] = failure;
+            if (Diagnostics.Enabled)
+            {
+                try
+                {
+                    DebugTelemetry.Current?.Record("fire.retry", npc, room, new
+                    {
+                        objective.Abandon, retrySeconds = RetrySeconds, failure.HadAir, failure.NeededAir, failure.HadExtinguisher,
+                        room.OxygenPercentage, room.WaterPercentage, unreachable = ai.UnreachableHulls.Contains(room),
+                        unsafeRoom = ai.UnsafeHulls.Contains(room)
+                    }, response: ResponseTaskKind.Firefighting);
+                }
+                catch (Exception error) { Diagnostics.Fault(error); }
+            }
+        }
         tasks.Reason(assignment.Responder, handoff ? "handoff" : room.FireSources.Count == 0 ? "fire cleared" :
             objective.Abandon ? "abandoned" : "unavailable");
         tasks.End(assignment.Responder, objective);
@@ -156,7 +191,7 @@ internal sealed class FirefighterPreference(ResponseTasks tasks, RadiationRouteP
     private void UpdateOtherResponders(FireScope scope, HashSet<Hull> assignedRooms, Character[] responders)
     {
         var blocked = new HashSet<(AIObjectiveExtinguishFires Objective, Hull Room)>();
-        if (assignedRooms.Count != 0)
+        if (assignedRooms.Count != 0 || failed.Count != 0)
         {
             foreach (Character npc in responders)
             {
@@ -167,7 +202,8 @@ internal sealed class FirefighterPreference(ResponseTasks tasks, RadiationRouteP
                 if (objective == null || manager.IsOrder(objective)) { continue; }
 
                 bool changed = false;
-                foreach (Hull room in assignedRooms.Where(room => planner.KnowsFireHazard(npc, room) && AIObjectiveExtinguishFires.IsValidTarget(room, npc)))
+                foreach (Hull room in assignedRooms.Union(failed.Keys.Where(k => k.Worker == npc).Select(k => k.Room))
+                    .Where(room => planner.KnowsFireHazard(npc, room) && AIObjectiveExtinguishFires.IsValidTarget(room, npc)))
                 {
                     var target = (objective, room);
                     blocked.Add(target);
@@ -198,7 +234,7 @@ internal sealed class FirefighterPreference(ResponseTasks tasks, RadiationRouteP
     }
 
     private static bool CanRespond(Character npc, Hull room) =>
-        ResponseEligibility.CanWork(npc) && npc.CurrentHull?.Submarine == room.Submarine &&
+        npc.IsBot && !npc.IsPlayer && ResponseEligibility.CanWork(npc) && npc.CurrentHull?.Submarine == room.Submarine &&
         npc.HasBothHands &&
         npc.AIController is HumanAIController ai && !ai.UnreachableHulls.Contains(room) &&
         AIObjectiveExtinguishFires.IsValidTarget(room, npc);
@@ -209,6 +245,9 @@ internal sealed class FirefighterPreference(ResponseTasks tasks, RadiationRouteP
         : AIObjectiveExtinguishFire(responder, room, manager)
     {
         public override Identifier Identifier { get; set; } = "enhancedreactorai.preferredfirefighter".ToIdentifier();
+        // Native firefighting normally runs movement and spraying together. Do not
+        // start a competing trip to the fire while fetching breathing protection.
+        protected override bool ConcurrentObjectives => CurrentSubObjective is AIObjectiveGoTo or AIObjectiveGetItem;
         protected override float GetPriority() => objectiveManager.CurrentObjective is ResponseRoot root ? root.Priority : 0;
     }
 }

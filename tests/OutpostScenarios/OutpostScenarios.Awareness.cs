@@ -385,7 +385,7 @@ internal sealed partial class OutpostScenarios
         npc.CharacterHealth.ApplyAffliction(null, illness.Instantiate(65));
         // Check each handoff before native AI can create a separate rescue for the injected illness.
         RunPluginUpdate();
-        Check(IsAvoidingThreat(manager.CurrentObjective, "Geiger"), "Symptoms did not interrupt routine work.");
+        Check(IsAvoidingThreat(manager.CurrentObjective, "Withdrawal"), "Symptoms did not interrupt routine work.");
         Check(KnownLevel(npc, emitter) == "Medium" && !routine.Abandon, "Incorrect severity or discarded routine.");
         var order = HoldPosition(npc);
         Contaminate(emitter, 40);
@@ -395,7 +395,7 @@ internal sealed partial class OutpostScenarios
         Check(manager.CurrentObjective?.Priority == 81 && manager.ForcedOrder == order && !order.Abandon, "A severe exposure did not temporarily displace the order.");
         manager.ClearForcedOrder();
         RunPluginUpdate();
-        Check(IsAvoidingThreat(manager.CurrentObjective, "Geiger"), "Retreat did not resume.");
+        Check(IsAvoidingThreat(manager.CurrentObjective, "Withdrawal"), "Retreat did not resume.");
     }
 
     private void KnownExposure()

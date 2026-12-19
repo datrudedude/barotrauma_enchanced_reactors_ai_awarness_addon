@@ -22,9 +22,12 @@ internal sealed partial class RadiationPolicy
         internal Character Worker => Key.Worker;
         internal Entity Target => Key.Target;
     }
-    private sealed record Exclusion(Work Work, Hull? Origin, Hull? TargetRoom, Hull? DangerRoom,
-        double Risk, Item? Worn, Item? FailedSuit, float Required, Danger Danger, RadiationThreat[] Known,
-        Vector2 TargetPosition, Hull? FailedSuitRoom, bool SuitAvailable, Func<bool>? AlternativeAvailable);
+    private sealed record Exclusion(Work Work, ThreatPlace? Origin, ThreatPlace? Destination, Danger Danger,
+        bool AtTarget, bool Preempted, Item? FailedSuit, Hull? FailedSuitRoom, bool SuitAvailable,
+        Func<bool>? AlternativeAvailable, float InitialPriority)
+    {
+        internal float Required = InitialPriority;
+    }
     private readonly Dictionary<Key, Exclusion> excluded = new();
     private readonly HashSet<Character> sort = new();
     private readonly Dictionary<Character, ProtectionObjective> acquiring = new();
@@ -44,6 +47,15 @@ internal sealed partial class RadiationPolicy
         };
     }
 
+    internal RadiationNodeField Nodes => planner.Nodes;
+    internal object? LastExposure(Character npc) =>
+        planner.LastField(npc) is { LastCurrent: { } point } field ? new
+        {
+            node = point.Node?.ID, point.Level, priority = point.Priority(field.RiskFactor),
+            refuge = ((npc.AIController as HumanAIController)?.ObjectiveManager.CurrentObjective?
+                .CurrentSubObjective as ThreatAvoidanceMovement)?.Plan?.Anchor?.ID
+        } : null;
+
     internal bool GettingProtection(Character npc) => acquiring.ContainsKey(npc);
 
     internal bool OwnsReservation(Character npc, object owner) => acquiring.GetValueOrDefault(npc) == owner;
@@ -51,7 +63,7 @@ internal sealed partial class RadiationPolicy
     internal bool Tracks(Character npc) => planner.HasMemory(npc) || acquiring.ContainsKey(npc) || executing.ContainsKey(npc);
     internal Entity? Source(Character npc) => executing.TryGetValue(npc, out var entry) ? entry.Job.Target : null;
     private static bool Retreat(AIObjective root) => root is ResponseRoot
-        { Kind: ResponseTaskKind.RodAvoidance or ResponseTaskKind.GeigerAvoidance };
+        { Kind: ResponseTaskKind.RadiationAvoidance };
     private static Key Assigned(Character npc, TaskKey key) => new(npc, key.Kind.ToString(), key.Target, key.Kind);
     internal bool Blocked(Character npc, TaskKey key) => excluded.Count != 0 && excluded.ContainsKey(Assigned(npc, key));
 
@@ -100,7 +112,8 @@ internal sealed partial class RadiationPolicy
 
     private static bool DivingTrip(AIObjective root) => root is AIObjectiveFindDivingGear ||
         root.GetActiveObjective() is AIObjectiveGoTo { IsFindDivingGearSubObjective: true } or
-            AIObjectiveFindDivingGear or AIObjectiveGetItem { IsFindDivingGearSubObjective: true };
+            AIObjectiveFindDivingGear or AIObjectiveGetItem { IsFindDivingGearSubObjective: true } or
+            AIObjectiveContainItem { IsFindDivingGearSubObjective: true };
 
     private static Work? Current(AIObjective root, Entity? fallback = null)
     {
@@ -165,7 +178,7 @@ internal sealed partial class RadiationPolicy
         var npc = work.Worker;
         var key = work.Key;
         float priority = work.Priority;
-        var danger = field.Target(key.Target, key.Target);
+        var danger = field.Target(key.Target);
         float avoid = danger.Priority(field.RiskFactor);
         bool allowed = avoid <= priority || FindSuit(work, field, danger, false) != null;
         if (Diagnostics.Detailed)
@@ -181,20 +194,23 @@ internal sealed partial class RadiationPolicy
     private static Hull? Room(Field field, Entity target) =>
         field.Place(target)?.Room ?? RadiationRoutePlanner.RoomOf(target);
 
-    private static Vector2 Position(Field field, Entity target) => field.Place(target)?.WorldPosition ?? target.WorldPosition;
+    private static ThreatPlace? Destination(Field field, Entity target) => field.Place(target) ??
+        (RadiationRoutePlanner.RoomOf(target) is { } room ? ThreatPlace.At(room, target.WorldPosition) : null);
 
     private void Block(Work work, Field field, Hull? room, Danger danger, float required, string reason, Item? failed = null)
     {
         var npc = work.Worker;
-        if (!excluded.TryAdd(work.Key, new(work, npc.CurrentHull, Room(field, work.Target), room, field.RiskFactor,
-            npc.Inventory.GetItemInLimbSlot(InvSlotType.OuterClothes), failed, required, danger, field.Known,
-            Position(field, work.Target), failed?.CurrentHull, failed != null && OutpostEquipment.IsAvailableTo(failed, npc),
-            room != Room(field, work.Target) ? tasks.AlternativeFor(npc, work.Target) : null))) { return; }
+        bool atTarget = danger.Node == field.Target(work.Target).Node && room == Room(field, work.Target);
+        var origin = npc.CurrentHull is { } hull ? ThreatPlace.At(hull, npc.WorldPosition) : (ThreatPlace?)null;
+        if (!excluded.TryAdd(work.Key, new(work, origin, Destination(field, work.Target), danger, atTarget,
+            reason == "AvoidancePreempted", failed, failed?.CurrentHull,
+            failed != null && OutpostEquipment.IsAvailableTo(failed, npc),
+            atTarget ? null : tasks.AlternativeFor(npc, work.Target), required))) { return; }
         Wake(work);
         if (Diagnostics.Enabled)
         {
             try { DebugTelemetry.Current?.Record("target.blocked", npc, work.Target, new
-                { work.Key.Kind, reason, work.Priority, required, room = room?.ID, failed = failed?.ID }, response: work.Key.Response); }
+                { work.Key.Kind, reason, work.Priority, required, room = room?.ID, node = danger.Node?.ID, failed = failed?.ID }, response: work.Key.Response); }
             catch (Exception e) { Diagnostics.Fault(e); }
         }
     }
@@ -220,6 +236,13 @@ internal sealed partial class RadiationPolicy
         if (Timing.TotalTimeUnpaused >= nextReview)
         {
             nextReview = Timing.TotalTimeUnpaused + 0.25;
+            if (failedAirTrips.Count > 0)
+            {
+                foreach (var (key, until) in failedAirTrips.ToArray())
+                {
+                    if (key.Worker.Removed || key.Suit.Removed || Timing.TotalTimeUnpaused >= until) { failedAirTrips.Remove(key); }
+                }
+            }
             ReviewExclusions();
         }
         if (sort.Count == 0) { return; }
@@ -243,9 +266,9 @@ internal sealed partial class RadiationPolicy
             {
                 Finish(request, false, "cancelled");
             }
-            else if (request.Job.Target.Removed || request.Root.Priority >= request.Required ||
+            else if (request.Job.Target.Removed || !request.ForAir && request.Root.Priority >= request.Required ||
                 npc.Inventory.GetItemInLimbSlot(InvSlotType.OuterClothes) != request.OriginalSuit ||
-                request.Room != null && !planner.For(npc).Known.Any(t => t.Place?.Room == request.Room))
+                !StillNeedsProtection(request))
             {
                 Finish(request, false, "no longer needed");
             }
@@ -254,6 +277,14 @@ internal sealed partial class RadiationPolicy
                 Finish(request, false, "item unavailable");
             }
         }
+    }
+
+    private bool StillNeedsProtection(ProtectionObjective request)
+    {
+        if (request.ForAir && NeedsAir(request.Root, request.Room, out _)) { return true; }
+        var field = planner.For(request.Job.Worker);
+        var danger = request.Danger.Node is { Removed: false } node ? field.At(node) : field.Target(request.Job.Target);
+        return danger.Priority(field.RiskFactor) > request.Job.Priority;
     }
 
     private void ReviewExclusions()
@@ -269,7 +300,7 @@ internal sealed partial class RadiationPolicy
                 if (Diagnostics.Enabled)
                 {
                     try { DebugTelemetry.Current?.Record("target.unblocked", key.Worker, key.Target,
-                        new { key.Kind, reason }, response: key.Response); }
+                        new { key.Kind, reason, node = block.Danger.Node?.ID, block.Required, original = block.InitialPriority }, response: key.Response); }
                     catch (Exception error) { Diagnostics.Fault(error); }
                 }
             }
@@ -288,17 +319,27 @@ internal sealed partial class RadiationPolicy
         if (npc.Removed || npc.IsDead || npc.IsPlayer || key.Target.Removed ||
             key.Response == ResponseTaskKind.Firefighting && key.Target is Hull { FireSources.Count: 0 }) { return "TargetResolved"; }
         var field = planner.For(npc);
-        if (npc.CurrentHull != block.Origin || Room(field, key.Target) != block.TargetRoom ||
-            Vector2.DistanceSquared(Position(field, key.Target), block.TargetPosition) >= 125 * 125) { return "location"; }
-        if (block.Worn != npc.Inventory.GetItemInLimbSlot(InvSlotType.OuterClothes) ||
-            (block.Required > block.Work.Priority && block.Danger.Priority(field.RiskFactor) <= block.Work.Priority) ||
-            Math.Abs(field.RiskFactor - block.Risk) > 0.05 * Math.Max(0.1, block.Risk)) { return "worker state"; }
-        bool Related(RadiationThreat t) => t.Key.Entity == key.Target || t.Place?.Room == block.DangerRoom ||
-            t.Place?.Room == block.TargetRoom;
-        if (field.Known.Count(Related) != block.Known.Count(Related) ||
-            field.Known.Where(Related).Any(current => !block.Known.Any(prior => SameObservation(prior, current))))
+        // The exclusion belongs to the failed target/approach, not the node the
+        // worker happened to occupy. Compare in the vessel's frame, never world drift.
+        var destination = Destination(field, key.Target);
+        bool mobileTarget = key.Target != npc && (key.Target is not Item item || item.GetRootInventoryOwner() != npc);
+        if (mobileTarget && (destination?.Room != block.Destination?.Room ||
+            destination is { } current && block.Destination is { } previous &&
+            Vector2.DistanceSquared(current.Offset, previous.Offset) >= 125 * 125)) { return "target moved"; }
+        var point = block.Danger.Node;
+        if (point?.Removed == true || field.Known.Length == 0) { return "hazard removed"; }
+        var at = block.Preempted ? field.Current() : block.AtTarget || point == null ? field.Target(key.Target) : field.At(point);
+        block.Required = at.Priority(field.RiskFactor);
+        if (block.Required <= block.Work.Priority) { return "exposure acceptable"; }
+        // A trip can become different after a genuine relocation. Never restart
+        // it just because a step of the same withdrawal changed hull or waypoint.
+        if (!block.AtTarget && !block.Preempted && block.Origin is { } origin &&
+            npc.CurrentHull is { } here && here != origin.Room &&
+            (npc.AIController as HumanAIController)?.ObjectiveManager.CurrentObjective is not
+                ResponseRoot { Kind: ResponseTaskKind.RadiationAvoidance } &&
+            Vector2.DistanceSquared(npc.WorldPosition, origin.WorldPosition) >= 300 * 300)
         {
-            return "knowledge";
+            return "new approach";
         }
         if (block.FailedSuit is { } failed && !failed.Removed &&
             (failed.CurrentHull != block.FailedSuitRoom || OutpostEquipment.IsAvailableTo(failed, npc) != block.SuitAvailable))
@@ -306,13 +347,8 @@ internal sealed partial class RadiationPolicy
             return "pickup changed";
         }
         if (block.AlternativeAvailable?.Invoke() == true) { return "different supply"; }
-        return FindSuit(block.Work, field, block.Danger, false, block.FailedSuit) == null ? null : "protection available";
+        return FindSuit(block.Work, field, at, false, block.FailedSuit) == null ? null : "protection available";
     }
-
-    // A moving emitter should not reopen the same failed target on every physics frame.
-    private static bool SameObservation(RadiationThreat a, RadiationThreat b) =>
-        a.Key == b.Key && a.Level == b.Level && a.Place?.Room == b.Place?.Room &&
-        (a.Place == null || b.Place == null || Vector2.DistanceSquared(a.Place.Value.Offset, b.Place.Value.Offset) < 125 * 125);
 
     internal void Deselected(AIObjective root)
     {
@@ -329,7 +365,7 @@ internal sealed partial class RadiationPolicy
             root.objectiveManager.CurrentObjective is not ResponseRoot next || !Retreat(next) ||
             next.Priority <= 2 || next.Priority < root.Priority || root.Abandon || root.IsCompleted || previous.Target.Removed) { return; }
         var field = planner.For(npc);
-        var danger = field.At(previous.Target, npc.CurrentHull, npc.WorldPosition);
+        var danger = field.Current();
         if (danger.Level <= 0) { return; }
         if (Diagnostics.Enabled)
         {
@@ -347,6 +383,7 @@ internal sealed partial class RadiationPolicy
     {
         foreach (var request in acquiring.Values.ToArray()) { Finish(request, false, "reset"); }
         excluded.Clear();
+        failedAirTrips.Clear();
         executing.Clear();
         paths.Clear();
         reviewed.Clear();

@@ -17,6 +17,12 @@ internal sealed class EngineerCleanup
     private readonly Submarine submarine;
     private Item? destination;
     private OutpostOceanDisposal? ocean;
+    private RodRelocation? relocation;
+    internal bool Relocated { get; private set; }
+    internal bool Returning { get; set; }
+    private WayPoint? DropPoint => Returning ? relocation?.ReturnPoint : relocation?.Point;
+    internal bool AtDropPoint => DropPoint is { Removed: false } point && engineer.CurrentHull == point.CurrentHull &&
+        !engineer.IsClimbing && engineer.AnimController.OnGround && IsNear(engineer, point, 55);
     private Item? tongs;
     private Deconstructor? deconstructor;
     private ItemContainer? crate;
@@ -44,6 +50,7 @@ internal sealed class EngineerCleanup
     internal bool Failed { get; private set; }
     internal bool Completed { get; private set; }
     internal Item? Reactor => destination?.GetComponent<Reactor>() != null ? destination : null;
+    internal bool ApproachFailed { get; private set; }
     internal Item? FailedDestination { get; private set; }
     internal bool IsClosingCrate => crateCloseUntil.HasValue;
     internal bool IsConfirming => IsClosingCrate || processingUntil.HasValue;
@@ -53,7 +60,7 @@ internal sealed class EngineerCleanup
     internal ProtectionGear? Protection { get; set; }
     internal Action<Character, Inventory?>? Inspect { get; set; }
     internal bool UsesOcean => ocean != null;
-    internal Choice CurrentChoice => new(destination, ocean);
+    internal Choice CurrentChoice => new(destination, ocean) { Relocation = relocation };
     internal bool IsCarrying => Rod.GetRootInventoryOwner() == engineer;
     internal bool CanChangeChoice => !IsConfirming && crateOpenUntil == null;
     internal bool CanUseChoice => (destination == null || CanReceive(destination, Rod, engineer)) &&
@@ -69,13 +76,15 @@ internal sealed class EngineerCleanup
         if (destination != null && target == RadiationRoutePlanner.AccessPoint(destination))
         {
             FailedDestination = destination;
+            ApproachFailed = true;
         }
         else { MarkFailed(); }
     }
 
     internal readonly record struct Choice(Item? Destination, OutpostOceanDisposal? Ocean)
     {
-        internal Entity?[] Resources => new Entity?[] { Destination, Ocean?.Airlock };
+        internal RodRelocation? Relocation { get; init; }
+        internal Entity?[] Resources => new Entity?[] { Destination, Ocean?.Airlock ?? (Entity?)Relocation?.Point };
     }
 
     internal void ChangeChoice(Choice choice)
@@ -91,6 +100,8 @@ internal sealed class EngineerCleanup
             // Borrowed crates are released after scheduling the next attempt.
             crateReady = false;
         }
+        relocation = choice.Relocation;
+        Returning = false;
         destination = choice.Destination;
         ocean = choice.Ocean;
         deconstructor = destination?.GetComponent<Deconstructor>();
@@ -98,19 +109,19 @@ internal sealed class EngineerCleanup
         crateController = crate == null ? null : destination?.GetComponent<Controller>();
     }
 
-    // Optional tongs are never a travel destination. Leave occupied hands alone.
+    // Use nearby tongs only during an actual cleanup. Never put down the staged crate for them.
     private void TryTongs()
     {
         if (IsCarrying || tongsRejected || pickedUpWithTongs || tongs != null) { return; }
         tongs = engineer.GetEquippedItem(OutpostEquipment.Tongs);
-        if (tongs != null || Protection == null || engineer.HeldItems.Count() >= 2) { return; }
+        if (tongs != null || Protection == null) { return; }
         var tasks = Protection.Tasks;
         var grip = Item.ItemList.FirstOrDefault(item => item.Prefab.Identifier == OutpostEquipment.Tongs &&
             item.OwnInventory?.CanBePut(Rod) == true && !tasks.IsReservedForOther(item, engineer) &&
             OutpostEquipment.CanReachItem(engineer, item));
         if (grip == null || !tasks.Reserve(engineer, this, grip)) { return; }
         Inspect?.Invoke(engineer, grip.ParentInventory);
-        if (OutpostEquipment.Acquire(engineer, grip)) { tongs = grip; }
+        if (ResponseHands.Equip(engineer, grip, destination)) { tongs = grip; }
         else { tasks.ReleaseItem(this, grip); tongsRejected = true; }
         DebugTelemetry.Received(engineer, grip, "tongs", tongs != null);
     }
@@ -148,6 +159,33 @@ internal sealed class EngineerCleanup
             onStart();
         }
         TryTongs();
+        if (relocation != null)
+        {
+            if (!IsCarrying)
+            {
+                DebugStep = "Pick up rod for temporary move";
+                if (!OutpostEquipment.CanReachItem(engineer, Rod, allowDepleted: true))
+                {
+                    move(RodTarget);
+                    return true;
+                }
+                if (!TakeRod()) { return false; }
+            }
+            var point = DropPoint!;
+            DebugStep = Returning ? "Return rod to pickup point" : "Relocate exposed rod";
+            if (point.Removed || point.CurrentHull?.Submarine != submarine) { MarkFailed(); return false; }
+            if (!AtDropPoint)
+            {
+                move(point);
+                return true;
+            }
+            stop();
+            Rod.Drop(engineer);
+            Relocated = !Returning && Rod.ParentInventory == null;
+            if (!Relocated) { MarkFailed(); }
+            DebugTelemetry.Transfer(engineer, Rod, point, Returning ? "return" : "relocate", Rod.ParentInventory == null);
+            return false;
+        }
         if (ocean != null)
         {
             DebugStep = IsCarrying ? "Airlock disposal" : "Pick up rod";
@@ -301,8 +339,9 @@ internal sealed class EngineerCleanup
         return FailCrate();
     }
 
-    private bool FailCrate()
+    private bool FailCrate(bool approach = false)
     {
+        ApproachFailed = approach;
         FailedDestination = destination;
         return false;
     }
@@ -324,17 +363,16 @@ internal sealed class EngineerCleanup
             {
                 if (destination.ParentInventory is { } storage && !engineer.CanAccessInventory(storage))
                 {
-                    return FailCrate();
+                    return FailCrate(approach: true);
                 }
                 Inspect?.Invoke(engineer, destination.ParentInventory);
                 // The tongs can use one hand while the other carries the empty/openable crate.
-                bool acquired = engineer.Inventory.TryPutItem(destination, engineer,
-                    new[] { InvSlotType.RightHand, InvSlotType.LeftHand });
+                bool acquired = ResponseHands.Equip(engineer, destination, tongs);
                 DebugTelemetry.Received(engineer, destination, "crate", acquired);
                 if (acquired && destination.GetRootInventoryOwner() == engineer) { return false; }
                 // Use a nearby crate in place if both hands are already occupied.
                 if (destination.ParentInventory == null) { return true; }
-                return FailCrate();
+                return FailCrate(approach: true);
             }
             move(RadiationRoutePlanner.AccessPoint(destination));
             return false;
@@ -342,7 +380,7 @@ internal sealed class EngineerCleanup
         if (IsNear(engineer, Rod, 135) && engineer.CanSeeTarget(RodTarget))
         {
             destination.Drop(engineer);
-            return destination.ParentInventory == null || FailCrate();
+            return destination.ParentInventory == null || FailCrate(approach: true);
         }
         move(RodTarget);
         return false;
@@ -370,50 +408,50 @@ internal sealed class EngineerCleanup
             }
             DebugTelemetry.Transfer(engineer, Rod, tongs, "tongs", false);
             tongsRejected = true;
-            if (engineer.Inventory.GetItemInLimbSlot(InvSlotType.LeftHand) != null &&
-                engineer.Inventory.GetItemInLimbSlot(InvSlotType.RightHand) != null)
-            {
-                tongs.Drop(engineer);
-            }
         }
         // This uses the normal pickup interaction and therefore keeps the source mod's burns
         // and inventory restrictions when suitable tools are unavailable.
-        bool pickedUp = Rod.GetComponent<Pickable>()?.Pick(engineer) == true && Rod.GetRootInventoryOwner() == engineer;
+        bool pickedUp = ResponseHands.Prepare(engineer, Rod, destination, out _) &&
+            Rod.GetComponent<Pickable>()?.Pick(engineer) == true && Rod.GetRootInventoryOwner() == engineer;
         if (ResponseTrace.Enabled) { ResponseTrace.Write(() => $"manual pickup rod={Rod.ID} npc={engineer.ID} success={pickedUp}"); }
         DebugTelemetry.Transfer(engineer, Rod, null, "manual", pickedUp);
         if (!pickedUp) { MarkFailed(); }
         return pickedUp;
     }
 
-    internal static bool CanReceive(Item destination, Item rod, Character engineer)
-    {
-        return OutpostEquipment.IsAvailableTo(destination, engineer) && AcceptsRod(destination, rod, engineer);
-    }
+    internal static bool CanReceive(Item destination, Item rod, Character engineer) =>
+        Rejection(destination, rod, engineer) == null;
 
-    internal static bool AcceptsRod(Item destination, Item rod, Character engineer)
+    internal static string? Rejection(Item destination, Item rod, Character engineer)
     {
+        if (OutpostEquipment.AccessRejection(destination, engineer) is { } reason) { return reason; }
         if (destination.GetComponent<Reactor>() != null)
         {
-            if (!ExposedRod.HasFuel(rod)) { return false; }
+            if (!ExposedRod.HasFuel(rod)) { return "spent"; }
             if (RadiationSources.ReactorCanLeak(destination, rod))
             {
                 if (Diagnostics.Detailed) { DebugTelemetry.ReactorRejected(engineer, rod, destination); }
-                return false;
+                return "projected leak";
             }
-            return destination.CurrentHull is { FireSources.Count: 0 } room &&
-                engineer.AIController is HumanAIController ai && !ai.UnreachableHulls.Contains(room) &&
-                destination.GetComponent<ItemContainer>() is { Locked: false } container &&
-                !container.Inventory.AllItems.Any(ExposedRod.HasFuel) && container.Inventory.CanBePut(rod);
+            if (destination.CurrentHull is not { FireSources.Count: 0 } room) { return "reactor room unsafe"; }
+            if (engineer.AIController is not HumanAIController ai || ai.UnreachableHulls.Contains(room)) { return "unreachable"; }
+            if (destination.GetComponent<ItemContainer>() is not { Locked: false } container) { return "reactor locked"; }
+            if (container.Inventory.AllItems.Any(ExposedRod.HasFuel)) { return "reactor fueled"; }
+            return container.Inventory.CanBePut(rod) ? null : "reactor rejects rod";
         }
         if (destination.Prefab.Identifier == OutpostEquipment.Crate)
         {
-            return destination.GetComponent<ItemContainer>() is { } crate &&
-                destination.GetComponent<Controller>() is { } controller &&
-                (controller.User == null || controller.User == engineer || controller.User.Removed) &&
-                crate.Inventory.CanBePut(rod);
+            // ER normally locks a closed crate. Only its parent storage must already be accessible.
+            if (destination.GetComponent<ItemContainer>() is not { } crate ||
+                destination.GetComponent<Controller>() is not { } controller) { return "missing crate component"; }
+            if (controller.User is { Removed: false } user && user != engineer) { return "crate in use"; }
+            return crate.Inventory.CanBePut(rod) ? null : "crate full or incompatible";
         }
-        return destination.GetComponent<Deconstructor>()?.InputContainer is { ContainedItemCount: 0 } input &&
-            input.Inventory.CanBePut(rod);
+        if (destination.GetComponent<Deconstructor>()?.InputContainer is not { ContainedItemCount: 0 } input)
+        {
+            return "input occupied";
+        }
+        return input.Inventory.CanBePut(rod) ? null : "input rejects rod";
     }
 
     private static bool IsNear(ISpatialEntity first, ISpatialEntity second, float distance) =>

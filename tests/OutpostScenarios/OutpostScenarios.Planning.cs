@@ -7,6 +7,115 @@ internal sealed partial class OutpostScenarios
 {
     private const BindingFlags InternalMethod = BindingFlags.Instance | BindingFlags.NonPublic;
 
+    private object? AssignmentFor(Character worker, Entity target)
+    {
+        var assignments = (IDictionary)Field(Field(ModUpdate.Target, "tasks"), "assignments")!;
+        return assignments.Values.Cast<object>().SingleOrDefault(a =>
+            Field(a, "Worker") == worker && Property(Property(a, "Key"), "Target") == target);
+    }
+
+    // Start with a clearly preferred worker and two informed candidates. Do not
+    // advance a physics frame between reporting the source and choosing a worker.
+    private (Character Primary, Character Backup, Item Rod, Item Crate) ContestedRod()
+    {
+        var hull = GetSubmarineRoom();
+        var primary = SpawnCharacter("engineer", -30, compartment: hull);
+        var backup = SpawnCharacter("assistant", 50, compartment: hull);
+        var crate = SpawnItem(CrateId, 80, hull);
+        var tongs = SpawnItem(TongsId, -30, hull);
+        Check(primary.Inventory.TryPutItem(tongs, primary, Hands), "Could not establish the tongs preference.");
+        var rod = new Item(ItemPrefab.Prefabs[SpentRodId], hull.Position, hull.Submarine);
+        items.Add(rod);
+        ReportRodAt(primary, rod, hull, rod.WorldPosition);
+        ReportRodAt(backup, rod, hull, rod.WorldPosition);
+        return (primary, backup, rod, crate);
+    }
+
+    private static void AutonomousTravel(Character worker, float priority)
+    {
+        var manager = ((HumanAIController)worker.AIController).ObjectiveManager;
+        var trip = new AIObjectiveGoTo(worker, worker, manager, repeat: true) { OverridePriority = priority };
+        manager.AddObjective(trip);
+        manager.SortObjectives();
+        Check(manager.CurrentObjective == trip && manager.CurrentOrder == null && trip.Priority == priority,
+            "Expected a selected autonomous objective, not a player order.");
+    }
+
+    private void TravelAssignment(float priority)
+    {
+        var (primary, backup, rod, _) = ContestedRod();
+        AutonomousTravel(primary, priority);
+        RunPluginUpdate();
+        var chosen = priority > 80 ? backup : primary;
+        Check(AssignmentFor(chosen, rod) != null && AssignmentFor(chosen == primary ? backup : primary, rod) == null,
+            $"Wrong cleanup worker against autonomous priority {priority}.");
+    }
+
+    private void CombatAssignment(bool interrupt, bool busyBackup = false)
+    {
+        var enemy = SpawnCharacter("assistant", 0, player: true);
+        enemy.TeamID = CharacterTeamType.Team2;
+        var (primary, backup, rod, crate) = ContestedRod();
+        if (busyBackup) { AutonomousTravel(backup, 90); }
+        if (interrupt)
+        {
+            RunPluginUpdate();
+            Check(CleanupObjective(primary) != null && AssignmentFor(backup, rod) == null, "No initial cleanup by the engineer.");
+        }
+        var original = AssignmentFor(primary, rod);
+        var manager = ((HumanAIController)primary.AIController).ObjectiveManager;
+        var fight = new AIObjectiveCombat(primary, enemy, AIObjectiveCombat.CombatMode.Defensive, manager);
+        manager.AddObjective(fight);
+        manager.SortObjectives();
+        Check(manager.CurrentObjective == fight && manager.CurrentOrder == null && fight.Priority > 80, "Combat did not take priority.");
+        RunPluginUpdate();
+        Check(manager.CurrentObjective == fight && CleanupObjective(primary) == null, "Cleanup preempted combat.");
+        if (!busyBackup)
+        {
+            Check(AssignmentFor(primary, rod) == null && CleanupObjective(backup) != null,
+                "The available worker did not take over from a combatant.");
+            if (interrupt)
+            {
+                Until(() => rod.GetRootInventoryOwner() == backup, 6, "The replacement did not collect the rod.");
+                Until(() => rod.ParentInventory == crate.OwnInventory && crate.HasTag(Shielding), 12,
+                    "The replacement did not finish containment.");
+            }
+            return;
+        }
+        for (int i = 0; i < 4; i++) { RunPluginUpdate(); }
+        Check(original != null && AssignmentFor(primary, rod) == original && AssignmentFor(backup, rod) == null &&
+            Field(original, "Running") is false && rod.ParentInventory == null, "Busy workers churned or ran a waiting assignment.");
+        manager.Objectives.Remove(fight);
+        manager.SortObjectives();
+        RunPluginUpdate();
+        Check(AssignmentFor(primary, rod) == original && CleanupObjective(primary) != null,
+            "Finishing combat failed to resume the original assignment.");
+    }
+
+    private void BusyFireTeam()
+    {
+        var hull = GetSubmarineRoom();
+        var busy = SpawnCharacter("engineer", -30, compartment: hull);
+        var other = SpawnCharacter("assistant", 45, compartment: hull);
+        var rod = SpawnItem(SpentRodId, 0, hull);
+        AutonomousTravel(busy, 90);
+        var fire = new FireSource(RoomCenter(hull), hull) { DamagesCharacters = false, DamagesItems = false };
+        try
+        {
+            ReportFireAndRod(busy, hull, rod);
+            ReportFireAndRod(other, hull, rod);
+            RunPluginUpdate();
+            var waiting = AssignmentFor(busy, hull);
+            var running = AssignmentFor(other, hull);
+            Check(waiting != null && running != null && Field(waiting, "Running") is false && Field(running, "Running") is true,
+                "Expected one available firefighter and one busy backup.");
+            for (int i = 0; i < 4; i++) { RunPluginUpdate(); }
+            Check(AssignmentFor(busy, hull) == waiting && AssignmentFor(other, hull) == running,
+                "An assigned firefighter was counted again as a free replacement.");
+        }
+        finally { fire.Remove(); }
+    }
+
     private void AssignmentModel()
     {
         var worker = SpawnCharacter("engineer", -100);
@@ -42,7 +151,8 @@ internal sealed partial class OutpostScenarios
         var carrier = SpawnCharacter("assistant", 0, player: true, compartment: hull);
         var target = SpawnItem((repair ? "junctionbox" : "wrench").ToIdentifier(), 80, hull);
         if (repair) { target.Condition = 15; }
-        var rod = SpawnItem(SpentRodId, 0, hull);
+        // A spent rod can rank below vanilla item cleanup. Use a strong source for this preemption check.
+        var rod = SpawnItem(RodId, 0, hull);
         Check(carrier.Inventory.TryPutItem(rod, carrier, Hands), "Could not carry the rod.");
         AIObjective routine = repair ? new AIObjectiveRepairItem(worker, target, manager) :
             new AIObjectiveCleanupItem(target, worker, manager);
@@ -52,7 +162,7 @@ internal sealed partial class OutpostScenarios
             $"Expected competing autonomous work, got {manager.CurrentObjective} with routine priority {routine.Priority}.");
         rod.AddTag(Active);
         RunPluginUpdate();
-        Check(IsAvoidingThreat(manager.CurrentObjective, "SubmarineRod") && !routine.Abandon,
+        Check(IsAvoidingThreat(manager.CurrentObjective, "Withdrawal") && !routine.Abandon,
             "Autonomous work did not yield to the rod warning.");
     }
 
@@ -70,7 +180,7 @@ internal sealed partial class OutpostScenarios
         manager.SortObjectives();
         Check(manager.CurrentObjective == routine, "Background objective never selected.");
         var carrier = SpawnCharacter("assistant", 0, player: true, compartment: hull);
-        string mode = rod ? "SubmarineRod" : "Geiger";
+        const string mode = "Withdrawal";
         var path = new SteeringPath();
         path.AddNode(WayPoint.WayPointList.First(p => p.CurrentHull == hull));
         ai.PathSteering.SetPath(path.Nodes.Last().SimPosition, path);
@@ -79,11 +189,11 @@ internal sealed partial class OutpostScenarios
             var item = SpawnItem(SpentRodId, 0, hull);
             Check(carrier.Inventory.TryPutItem(item, carrier, Hands), "Rod pickup failed.");
             item.AddTag(Active);
-            Until(() => manager.Objectives.Any(o => o.Identifier == "enhancedreactorai.rodavoidance".ToIdentifier()), 2, "No rod goal.");
-            Check(manager.CurrentObjective == routine && RodAvoidance(worker) == null, "Forced out higher priority travel.");
+            Until(() => manager.Objectives.Any(o => o.Identifier == "enhancedreactorai.radiationavoidance".ToIdentifier()), 2, "No rod goal.");
+            Check(manager.CurrentObjective == routine && Withdrawal(worker) == null, "Forced out higher priority travel.");
             routine.OverridePriority = 10;
             manager.SortObjectives();
-            Until(() => RodAvoidance(worker) != null, 2, "Retreat did not resume.");
+            Until(() => Withdrawal(worker) != null, 2, "Retreat did not resume.");
         }
         else
         {

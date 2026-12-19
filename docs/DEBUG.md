@@ -40,6 +40,7 @@ In any single-player round with a Debug build, open F3 and enter `erai_debug`. C
 | `erai_debug` | Toggle the overlay. Each fresh start opens the compact view with history collapsed. |
 | `erai_debug full` | Switch between compact and detailed labels and task lists. History visibility stays independent. |
 | `erai_debug npc` or `erai_debug paths` | Toggle NPC cards or routes. |
+| `erai_debug nodes` | Toggle the focused NPC’s personal radiation field (off initially). Pin a bot or hover its card. |
 | `erai_debug threats` | Toggle source markers, ranges and remembered locations. |
 | `erai_debug tasks` or `erai_debug history` | Toggle the assignment list or recent decisions. |
 | `erai_debug focus 184` | Pin an NPC or physical source by entity ID. Replace 184 with the displayed ID. |
@@ -58,12 +59,12 @@ For equipment access, compare active claims with the worker’s inventory. Waiti
 
 | Mark | Meaning |
 | --- | --- |
-| Solid cyan line, yellow point, white diamond | Remaining native path, next waypoint and end. Orange and red segments enter rooms with known radiation. |
+| Solid cyan line, yellow point, white diamond | Remaining native path, next waypoint and end. Segment colors show the personal risk at the next path point. |
 | Red cross | Unreachable native path or rejected planning target when one was recorded. |
 | Gray, yellow, orange or red marker | Unreported physical source, legacy unidentified signal, detected threat or high severity. A resolved marker lasts up to three seconds. |
 | Amber memory marker and dashed connector | The selected bot plans around a different location from the physical source. |
 
-The circle shows the source range. Living emitters have a physical circle starting at 10 units. When treatment takes the dose below 10, a retained patient record has no emission circle. Actual detection also depends on the sensing rules. Knowledge counts use living human bots in the round. A report records its broadcast channel. A recipient may also have heard it locally. A single-source risk label does not include other sources. Check the actor’s current equipment and the personal decision events for the combined result.
+The circle shows the source range. Living emitters have a physical circle starting at 10 units. When treatment takes the dose below 10, a retained patient record has no emission circle. Actual detection also depends on the sensing rules. Knowledge counts use living human bots in the round. A report records its broadcast channel. A recipient may also have heard it locally. The base value on each known source excludes attenuation, gear and other emitters. Check the actor’s current equipment and the personal decision events for the combined result.
 
 The candidate list shows local decisions. Compare the calculated risk, avoidance priority and work priority with the actual selection. The overlay draws the remaining native path, not predicted supply stops.
 
@@ -77,7 +78,35 @@ Start with `summary.txt` for frequent retries and end reasons. Check `session.js
 
 The `snapshots` folder contains state JSON and, in Diagnostic, timeline JSONL. Repeated attempts, a failed transfer, spending charge without improvement and a missing assignment can trigger captures. The timeline retains up to ten preceding seconds and adds up to three seconds afterward while recording continues. Save again after that interval to include the tail.
 
+### Radiation nodes
+
+Pin an informed NPC and enable `erai_debug nodes`. Gray means no known contribution, not proof of safety. Green means priority up to 3, yellow below 45, orange below 60, red below 81 and violet at the cap. Cyan marks the current node; white marks the withdrawal goal. In full mode inspect the node ID, summed intensity and personal priority near the pointer. The threat layer shows physical radii separately. A closed door changes the field, not the circle. Visual previews use separate storage and never populate gameplay caches.
+
+- **Basic:** follow `refuge.selected` and `refuge.end` by actor, task and node. A null node on a hold means no sufficiently better point was found.
+- **Detailed:** compare `radiation.node` (threat ID, radius, base intensity, distance, propagation, cover and contribution), `avoidance.priority`, `path.radiation` (peak node), and `target.blocked` / `target.unblocked`. An out-of-range sample has zero contribution and no distance or cover measurement. Uniform effects and carried rods need no cover check.
+- **Diagnostic:** timeline actors include the last evaluated exposure and planned refuge when available. `nodeCache` holds cumulative hits, evaluations and physical rays for the round. An absent exposure means no current sample, not zero radiation.
+
+### Diagnosing an exposed rod
+
+Follow the same rod and task IDs. A `fire in room` or `player present` wait can occur before a worker considers equipment. In Detailed, `cleanup.destination` identifies the candidate, condition, container, access point, effective room, capacity and rejection. For a stowed crate, compare `storageType`, `access` and `itemRoom`. A null rejection means the candidate passed those checks, not that it was reserved. Compare `assignment.candidate` and `assignment.change` to see who actually started. A rejected reactor does not imply that a crate is missing.
+
+`lastResort` marks the separate temporary-placement pass. Basic records the predicted peak before and after in `cleanup.relocation`; `cleanup.transfer` with action `relocate` or `return` records the actual floor release. Neither is a containment confirmation. Compare `target.blocked` with `target.unblocked` for the same worker, job and target. Both identify the blocking node; the latter includes the original and reviewed required priorities. A changing node under the worker should not by itself reopen a dangerous route.
+
+### Crew drill timelines
+
+For a multi-incident server exercise, see [End-to-end crew drills](TEST.md#end-to-end-crew-drills). Select a trial in the generated timeline and click an event or scrub through the duties. Use the worker and target IDs within the **same** round. The timeline starts after a four-second setup; ZIP timestamps start with the recorder. Align them using the same detection or transfer event. Each trial links its own verified ZIP when recording is enabled. ZIP retention is independent of the batch; copy logs you want to keep before they expire.
+
+A selected task is not proof of action. Compare clearance times with charge consumption, wall opening, actual hostile hits and transfer confirmations. For a burst of short returns, use Detailed and trace `objective.selection`, `attempt.ended`, `target.blocked` and `path.radiation` for that worker. An injured combatant may briefly disengage; the same person can resume combat without a new source. The plain control is useful for identifying switches that also occur without radiation.
+
+### Fire, air and leak repair
+
+- **Basic:** `fire.retry` identifies the worker and room, the delay, available equipment and native unsafe/unreachable flags. Compare subsequent attempts for that worker with changes in air, equipment or the fire. A handoff is not by itself a failed trip.
+- **Basic:** `protection.request` with `air=true` is a required suit trip even when `avoid` is below job priority. Check `pressure`, the suit ID and `protection.result`. If the game is asked for breathing gear instead, `emergency.air` records the request and native completion or abandonment. Use the worker and target IDs to follow that sequence.
+- **Detailed:** `leak.step` samples native repair at the selected gap. Compare priority with native severity, opening, distance and the active child. Check the worker and destination rooms, oxygen, flooding, pressure and path flags. A safe radiation result does not prove the worker can breathe, reach the wall or use a welder. Look for an equipped tool, a falling fuel charge and a shrinking opening.
+
 ### Equipment pickup
+
+Basic `pickup.hands` records the requested item, previous item, resulting left and right hand IDs and outcome (`stowed`, `dropped`, `blocked` or `no usable hand`). A two-handed tool should move only once. Follow it with `pickup.result` or a manual `cleanup.transfer`; making room is not proof that pickup succeeded.
 
 Follow a `CounterPickup` task across attempts. Basic records `pickup.stopped` or an attempt end reason. Native abandonment can end travel; the addon does not impose its own trip deadline.
 
@@ -95,7 +124,7 @@ Detailed distinguishes a possible source from a rejected destination. In `reacto
 ### Checking a trip through radiation
 
 1. In Detailed, inspect `target.evaluation` and `path.radiation` for the same worker. The latter describes the accepted path from the current index, the controlling hazard, the local subjective threat and the two priorities. Kv = 0 removes the extra edge cost, not the corridor check.
-2. In Detailed, `avoidance.priority` gives the contributing level, proximity and personal priority. `protection.candidate` compares a considered suit against the work priority. Basic links a `protection.request` to its `protection.result`. An optional pickup must be in reach. For a required pickup, check that the actor wears the item before entering the hazardous compartment and that the original job resumes from the new position.
+2. In Detailed, `avoidance.priority` gives the summed intensity, node and personal priority. `protection.candidate` compares a considered suit against the work priority. Basic links a `protection.request` to its `protection.result`. An optional pickup must be in reach. For a required pickup, check that the actor wears the item before reaching the hazardous node and that the original job resumes from the new position.
 3. `target.blocked` and `target.unblocked` identify the worker, target and reason. A failed protective trip and a native movement failure are not the same thing. `avoidance.preempted` means the manager actually selected a withdrawal, not merely that it had a high bid.
 4. Reproduce with the `hybrid:` filter. Contrast an uninformed actor with an informed one. Check personal reports and the decision at that time, not just the current physical source marker.
 
@@ -123,8 +152,8 @@ For the `player exposure` cases, look for `player symptoms` on the source and `p
 
 ### Checking assignments and native selection
 
-- **Basic:** follow `assignment.change` by assignment ID, target and worker. Compare assigned, started, deselected, reviewed and removal reasons. A pause can end an attempt without ending the assignment. Waiting decisions are linked by response kind and target, not by whichever other attempt the worker is running. `objective.selection` records selection and deselection, the priority and the current native root. `objective.personal` covers personal requests. `task.closed` retires a pending task.
-- **Detailed:** compare `assignment.candidate`, `target.evaluation` and `objective.priority`. Check `fire.knowledge` for independent fire and radiation evidence, and `equipment.return.wait` and `equipment.return` for returns.
+- **Basic:** follow `assignment.change` by assignment ID, target and worker. Compare assigned, started, deselected, reviewed and removal reasons. A pause can end an attempt without ending the assignment. For a transfer caused by stronger work, `assignment.change` records `higher priority work` with the current objective, its priority and the replacement's ID in `handoff`. Follow the same task ID to the new assignment. Waiting decisions are linked by response kind and target, not by whichever other attempt the worker is running. `objective.selection` records selection and deselection, the priority and the current native root. `objective.personal` covers personal requests. `task.closed` retires a pending task.
+- **Detailed:** compare `assignment.candidate`, `target.evaluation` and `objective.priority`. `assignment.occupied` shows the selected objective and the two priorities during initial ranking. This means lower preference, not rejection. Check `fire.knowledge` for independent fire and radiation evidence, and `equipment.return.wait` and `equipment.return` for returns.
 - **Diagnostic:** compare the actor's assignments, native roots and selected chain. Follow the timeline for native wait and sort timers, path nodes and velocity. Selection alone does not establish movement.
 
 Run the `task planning` scenarios. For two rods, expect two assignments but one cleanup root and one running attempt. When fire interrupts a carrier, check that the rod is dropped, the cleanup assignment survives and a new attempt resumes after the fire. For two firefighters, both attempts share a task ID; the survivor should not restart when the other dies.
@@ -135,7 +164,7 @@ Use the `ladder refuge` server filter. In an enabled report, follow the patient 
 
 ## Refuge and treatment decisions
 
-Basic records the starting compartment, destination, hold flag and local threat level in `refuge.selected`. A failed native approach can cause another local choice. In treatment, compare the same personal risk evidence used by other jobs with actual device use and patient progress. There is no special Medium threshold or character-emitter discount.
+Basic records the starting compartment, destination, chosen node, hold flag and starting and destination intensities in `refuge.selected`. A failed native approach can cause another local choice. If an emergency is waiting, an unreachable committed trip can produce `refuge.end` with `unreachable during emergency` before a successful `refuge.selected`. In treatment, compare the same personal risk evidence used by other jobs with actual device use and patient progress. There is no special Medium threshold or character-emitter discount.
 
 ## Extending diagnostics
 
@@ -179,6 +208,8 @@ The current recorder includes per-dose charge and contamination values in Basic 
 ## Manual scenarios
 
 Use the Debug package for Barotrauma `1.15.40.0`. In a `rod-floor` scene aboard a submarine, stay in the compartment and verify that NPCs report the rod but leave it on the floor. Step into the next compartment to allow cleanup. Return before pickup to interrupt it, then leave again. Returning after pickup should allow delivery to continue.
+
+In a disposable round, run `erai_test start rod-carry spawn-npcs` with free hands. Check that the uranium rod glows and an unprotected witness nearby receives real ER exposure. End the scene after the check: this is no longer a tag-only source. The `incident:` server scenarios exercise the same activation code and subsequent emergency work.
 
 Issue **Wait** to a responder carrying a rod. Check that cleanup at 80 continues, then the still-valid order resumes. Repeat and cancel the order during cleanup: the addon must not recreate it. A severe known hazard can instead raise withdrawal to 81 and interrupt the carrier.
 

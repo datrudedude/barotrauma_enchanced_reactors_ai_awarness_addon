@@ -40,15 +40,12 @@ public sealed class Plugin : IBarotraumaPlugin
         decontamination = new Decontamination(radiationResponse, protection, cleanup, tasks, planner);
         tasks.PatientChanged = decontamination.RequestReview;
         radiationResponse.IsAwaitingSelfTreatment = decontamination.IsAwaitingSelfTreatment;
-        tasks.HasKnownThreat = npc => radiationResponse.PlanningKnowledge(npc, npc.CurrentHull?.Submarine).Length != 0 ||
-            npc.CurrentHull is { } room && radiationResponse.IsPendingDanger(npc, room);
+        tasks.HasKnownThreat = npc => radiationResponse.PlanningKnowledge(npc, npc.CurrentHull?.Submarine).Length != 0;
         npcCounters = new NpcGeigerCounters(radiationResponse, cleanup, tasks);
         tasks.UsesCounter = npcCounters.UsesCounter;
         avoidance.NeedsTreatment = radiationResponse.NeedsSelfTreatment;
-        avoidance.IsKnownDanger = radiationResponse.IsKnownDanger;
-        avoidance.IsPendingDanger = radiationResponse.IsPendingDanger;
         response = new OutpostResponse(events, threats, avoidance, firefighting, cleanup, radiationResponse, tasks);
-        submarineResponse = new SubmarineRodResponse(threats, avoidance, firefighting, cleanup, radiationResponse);
+        submarineResponse = new SubmarineRodResponse(threats, firefighting, cleanup, radiationResponse);
     }
 
     public void Init()
@@ -171,8 +168,7 @@ public sealed class Plugin : IBarotraumaPlugin
     private bool NeedsProtection(Character npc) => cleanup.IsResponding(npc) || firefighting.HasFireWork(npc) ||
         ThreatAvoidance.HasEmergencyWork(npc) || avoidance.IsResponding(npc) || decontamination.IsResponding(npc);
 
-    private bool HasNearbyRadiation(Character npc, Hull room) => radiationResponse.IsKnownDanger(npc, room) ||
-        radiationResponse.IsPendingDanger(npc, room);
+    private bool HasNearbyRadiation(Character npc, Hull room) => avoidance.NeedsRetreat(npc);
 
     private void Reset(bool keepOutpostStock = false)
     {

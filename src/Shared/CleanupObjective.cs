@@ -74,7 +74,7 @@ internal sealed class CleanupObjective(EngineerCleanup job, Submarine submarine,
         movement = new PickupTravel(target, character, objectiveManager, closer);
         AbandonWhenCannotCompleteSubObjectives = false;
         AddSubObjective(movement);
-        if (Job.UsesOcean) { movement.ExtraNodeFilter = node => node.Waypoint.CurrentHull?.Submarine == Submarine; }
+        if (Job.UsesOcean || Job.CurrentChoice.Relocation != null) { movement.ExtraNodeFilter = node => node.Waypoint.CurrentHull?.Submarine == Submarine; }
     }
 
     private void StopMovement()
