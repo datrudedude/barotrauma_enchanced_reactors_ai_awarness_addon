@@ -40,6 +40,7 @@ public sealed class Plugin : IBarotraumaPlugin
         decontamination = new Decontamination(radiationResponse, protection, cleanup, tasks, planner);
         tasks.PatientChanged = decontamination.RequestReview;
         radiationResponse.IsAwaitingSelfTreatment = decontamination.IsAwaitingSelfTreatment;
+        radiationResponse.AssignedWorker = decontamination.AssignedWorker;
         tasks.HasKnownThreat = npc => radiationResponse.PlanningKnowledge(npc, npc.CurrentHull?.Submarine).Length != 0;
         npcCounters = new NpcGeigerCounters(radiationResponse, cleanup, tasks);
         tasks.UsesCounter = npcCounters.UsesCounter;

@@ -33,6 +33,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
     internal static bool IsChargedTank(Item item) => !item.Removed && item.Condition > 0 && item.HasTag(Deconsol);
     private static Item? LoadedTank(Item device) => device.OwnInventory?.AllItems.FirstOrDefault(IsChargedTank);
     internal bool IsResponding(Character npc) => jobs.ContainsKey(npc);
+    internal Character? AssignedWorker(Character patient) => episodes.GetValueOrDefault(patient)?.Worker;
     internal bool IsAwaitingSelfTreatment(Character npc) =>
         episodes.TryGetValue(npc, out var episode) && episode.Partial && episode.Informed.Contains(npc) &&
         RadiationSources.Contamination(npc) > 1;
@@ -89,7 +90,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
         }
         foreach (var (target, episode) in episodes.ToArray())
         {
-            if (!jobs.Values.Any(job => job.Target == target) &&
+            if (episode.Worker == null &&
                 (!NeedsTreatment(target) || !episode.Partial && !episode.Informed.Any(npc => Knows(npc, episode))))
             {
                 episodes.Remove(target);
@@ -105,7 +106,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
         foreach (var episode in episodes.Values.OrderBy(episode => episode.Target.ID))
         {
             var target = episode.Target;
-            if (jobs.Values.Any(job => job.Target == target)) { continue; }
+            if (episode.Worker != null) { continue; }
             var key = new TaskKey(ResponseTaskKind.Treatment, target);
             if (Diagnostics.Enabled)
             {
@@ -295,6 +296,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
             return false;
         }
         jobs.Add(npc, job);
+        episode.Worker = npc;
         if (Diagnostics.Enabled)
         {
             try
@@ -304,14 +306,27 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
             catch (System.Exception error) { Diagnostics.Fault(error); }
         }
         tasks.Describe(npc, episode.Target, shower ? "Prepare shower" : "Prepare sprayer");
+        TreatmentChanged(job, true);
         if (ResponseTrace.Enabled) { ResponseTrace.Write(() => $"assign npc={npc.ID} patient={job.Target.ID} tank={job.Tank?.ID}"); }
         ResponseObjectives.Activate(npc, job);
         return true;
     }
 
+    private void TreatmentChanged(Treatment job, bool assigned)
+    {
+        if (job.Worker == job.Target || !job.Target.IsBot) { return; }
+        tasks.Radiation.Invalidate(job.Target);
+        if (!Diagnostics.Enabled) { return; }
+        try { DebugTelemetry.Current?.Record("treatment.patientAvoidance", job.Worker, job.Target,
+            new { ignoreWorker = assigned }, response: ResponseTaskKind.Treatment); }
+        catch (Exception error) { Diagnostics.Fault(error); }
+    }
+
     private void Stop(Treatment job, bool retry = false)
     {
         if (!jobs.Remove(job.Worker)) { return; }
+        if (episodes.TryGetValue(job.Target, out var current)) { current.Worker = null; }
+        TreatmentChanged(job, false);
         if (ResponseTrace.Enabled) { ResponseTrace.Write(() => $"stop npc={job.Worker.ID} room={job.Worker.CurrentHull?.ID} retry={retry} abandoned={job.Abandon} complete={job.IsCompleted}"); }
         tasks.Reason(job.Worker, job.IsCompleted ? "completed" : job.NoSprayPosition ? "No reachable spray position" :
             job.FailureReason ?? (retry ? "abandoned, device cooldown" : "treatment conditions invalid"));
@@ -364,6 +379,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
     private sealed class Episode(Character target)
     {
         internal Character Target { get; } = target;
+        internal Character? Worker;
         internal HashSet<Character> Informed { get; } = new();
         internal Dictionary<Character, double> SprayRetryAfter { get; } = new();
         internal readonly List<(Vector2 Worker, Vector2 Patient, double Until)> Misses = new();

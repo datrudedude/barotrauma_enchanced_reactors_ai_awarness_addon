@@ -78,6 +78,12 @@ internal static class RadiationHooks
                 catch (System.Exception error) { Diagnostics.Fault(error); }
             }
         }
+        if (__instance is AIObjectiveRepairItems repairs && repairs.Targets.Count > 0 &&
+            repairs.Targets.All(item => Reports?.RepairBlocked(repairs.character, item) == true))
+        {
+            __result = __instance.Priority = 0;
+            return;
+        }
         if (__result < 78 && __instance is AIObjectiveRepairItem or AIObjectiveRepairItems)
         {
             RaiseRepair(__instance, policy, ref __result);
@@ -93,10 +99,15 @@ internal static class RadiationHooks
     // level or an override of the actual repair or its tool requirements.
     [HarmonyPrefix, HarmonyPatch(typeof(AIObjectiveRepairItems), nameof(AIObjectiveRepairItems.GetTargetPriority),
         new[] { typeof(Item), typeof(Character), typeof(float) })]
-    private static void RepairSkill(Item __0, Character __1, ref float __2)
+    private static bool RepairSkill(Item __0, Character __1, ref float __2, ref float __result)
     {
-        if (__2 != AIObjectiveRepairItems.RequiredSuccessFactor || For(__1) == null ||
-            Reports?.KnowsLeak(__1, __0) != true) { return; }
+        if (For(__1) == null) { return true; }
+        if (Reports?.RepairBlocked(__1, __0) == true)
+        {
+            __result = 0;
+            return false;
+        }
+        if (__2 != AIObjectiveRepairItems.RequiredSuccessFactor || Reports?.KnowsLeak(__1, __0) != true) { return true; }
         __2 = 0;
         if (Diagnostics.Detailed)
         {
@@ -104,13 +115,24 @@ internal static class RadiationHooks
                 new { native = AIObjectiveRepairItems.RequiredSuccessFactor, threshold = __2 }, true, "Calculated"); }
             catch (System.Exception error) { Diagnostics.Fault(error); }
         }
+        return true;
     }
+
+    // A prioritized child can bypass the ordinary target score. Do not abandon its order.
+    [HarmonyPrefix, HarmonyPatch(typeof(AIObjectiveRepairItem), "Act")]
+    private static bool BeforeRepair(AIObjectiveRepairItem __instance) =>
+        For(__instance.character) == null || Reports?.RepairBlocked(__instance.character, __instance.Item) != true;
 
     // The native sorter reads child.GetPriority directly, then compares child.Priority.
     [HarmonyPostfix, HarmonyPatch(typeof(AIObjectiveRepairItem), "GetPriority")]
     private static void RepairTarget(AIObjectiveRepairItem __instance, ref float __result)
     {
-        if (__result is > 0 and < 78 && For(__instance.character) is { } policy)
+        if (__result <= 0 || For(__instance.character) is not { } policy) { return; }
+        if (Reports?.RepairBlocked(__instance.character, __instance.Item) == true)
+        {
+            __result = __instance.Priority = 0;
+        }
+        else if (__result < 78)
         {
             RaiseRepair(__instance, policy, ref __result);
         }
@@ -133,6 +155,7 @@ internal static class RadiationHooks
             reactor = only;
         }
         if (reactor == null || Reports?.KnowsLeak(objective.character, reactor) != true ||
+            Reports.RepairBlocked(objective.character, reactor) ||
             loop && repair != null && policy.Suppressed(repair, 78) ||
             policy.TargetBlocked(objective, reactor, 78)) { return; }
         float native = priority;

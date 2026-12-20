@@ -60,6 +60,48 @@ internal sealed partial class OutpostScenarios
         Check(AutoScore(item) == 0, "The skill exception survived the all-clear.");
     }
 
+    private void LooseRodRepair(bool ordered)
+    {
+        var hull = GetSubmarineRoom();
+        var engineer = SpawnCharacter("engineer", -40, compartment: hull);
+        var manager = ((HumanAIController)engineer.AIController).ObjectiveManager;
+        engineer.Info.SetSkillLevel("electrical".ToIdentifier(), 100);
+        EquipProtection(engineer);
+        var player = SpawnCharacter("captain", 80, player: true, compartment: hull);
+        var tool = SpawnItem("screwdriver".ToIdentifier(), -40, hull);
+        Check(engineer.Inventory.TryPutItem(tool, engineer, CharacterInventory.AnySlot), "Missing screwdriver.");
+        var reactor = new Item(ItemPrefab.Prefabs["reactor1".ToIdentifier()], hull.Position, hull.Submarine);
+        items.Add(reactor);
+        var fuel = SpawnItem(RodId, 35, hull);
+        fuel.AddTag(Active);
+        Check(reactor.OwnInventory.TryPutItem(fuel, null), "Cannot install active fuel.");
+        reactor.Condition = reactor.MaxCondition * 0.3f;
+        if (ordered)
+        {
+            var order = new Order(OrderPrefab.Prefabs["repairsystems".ToIdentifier()], Identifier.Empty,
+                reactor, null, player).WithManualPriority(CharacterInfo.HighestManualOrderPriority);
+            engineer.SetOrder(order, isNewOrder: true, speak: false);
+        }
+        var component = reactor.Repairables.Single();
+        Until(() => component.CurrentFixer == engineer, 20, "Engineer did not begin reactor repair.");
+        var original = manager.CurrentOrder;
+        Check(!ordered || original is AIObjectiveRepairItems loop && loop.PrioritizedItem == reactor,
+            "Missing targeted repair order.");
+        var loose = SpawnItem(SpentRodId, 20, hull);
+        loose.AddTag(Active);
+        Until(() => Knows(engineer, loose), 3, "Engineer missed the loose rod.");
+        Until(() => component.CurrentFixer == null, 1, "Repair continued beside a known rod.");
+        var paused = reactor.Condition;
+        Advance(3);
+        Check(Knows(engineer, loose) && reactor.Condition <= paused && component.CurrentFixer == null &&
+            new AIObjectiveRepairItem(engineer, reactor, manager, isPriority: true).CalculatePriority() == 0,
+            "The protected engineer resumed repair before rod clearance.");
+        loose.RemoveTag(Active);
+        loose.Remove();
+        Until(() => !Knows(engineer, loose) && reactor.Condition > paused, 20, "Repair did not resume.");
+        Check(!ordered || manager.CurrentOrder == original, "Rod clearance replaced the repair order.");
+    }
+
     private void VisibleReactor()
     {
         var engineer = SpawnCharacter("engineer", 65);

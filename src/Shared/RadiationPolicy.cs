@@ -227,7 +227,7 @@ internal sealed partial class RadiationPolicy
         if (work.Key.Response is { } kind) { tasks.Wake(new(kind, work.Target)); }
     }
 
-    private void Invalidate(Character npc)
+    internal void Invalidate(Character npc)
     {
         planner.Invalidate(npc);
         paths.Remove(npc);

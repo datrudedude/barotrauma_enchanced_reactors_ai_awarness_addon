@@ -406,6 +406,45 @@ internal sealed partial class OutpostScenarios
             "The passenger did not deliver a treatment dose to the other passenger.");
     }
 
+    private void ContaminatedSprayerWorker()
+    {
+        RemoveDecontaminationSupplies();
+        var worker = SpawnCharacter("mechanic", -45);
+        var patient = SpawnCharacter("engineer", 45);
+        HoldPosition(worker);
+        HoldPosition(patient);
+        var sprayer = SpawnItem(SprayerId, -45);
+        var tank = SpawnItem(DeconsolId, -45);
+        Check(sprayer.OwnInventory.TryPutItem(tank, worker) &&
+            worker.Inventory.TryPutItem(sprayer, worker, Hands), "Cannot supply loaded sprayer.");
+        Contaminate(patient, 40);
+        Contaminate(worker, 15);
+        SeedPatientKnowledge(patient, worker, level: "Low");
+        SeedPatientKnowledge(patient, patient);
+        SeedPatientKnowledge(worker, patient);
+        var node = Deck(room).MinBy(p => Vector2.DistanceSquared(p.WorldPosition, worker.WorldPosition))!;
+        double Risk() => NodeLevel(PersonalField(patient), node);
+        double baseline = Risk();
+        Check(baseline > 0, "The patient did not initially avoid the mechanic.");
+        ((HumanAIController)worker.AIController).ObjectiveManager.ClearForcedOrder();
+        Until(() => TreatmentOf(worker) != null, 5, "No treatment assignment.");
+        var manager = ((HumanAIController)patient.AIController).ObjectiveManager;
+        manager.ClearForcedOrder();
+        float charge = tank.Condition;
+        Until(() => tank.Condition < charge && ContaminationOf(patient) < 35, 8, "No spray progress.");
+        Check(Knows(patient, worker) && Risk() == 0 &&
+            !manager.Objectives.Any(goal => IsAvoidingThreat(goal, "Withdrawal")),
+            "The patient fled the assigned mechanic.");
+        var rod = SpawnItem(RodId, -45);
+        rod.AddTag(Active);
+        ReportRodAt(patient, rod, room, node.WorldPosition);
+        double rodRisk = Risk();
+        Check(TreatmentOf(worker) != null && rodRisk > 0, "The assignment hid an unrelated rod.");
+        sprayer.Remove();
+        Until(() => TreatmentOf(worker) == null, 2, "Lost equipment did not end treatment.");
+        Check(Knows(patient, worker) && Risk() > rodRisk, "Worker remained exempt after treatment stopped.");
+    }
+
     private void SprayDecontamination()
     {
         RemoveDecontaminationSupplies();

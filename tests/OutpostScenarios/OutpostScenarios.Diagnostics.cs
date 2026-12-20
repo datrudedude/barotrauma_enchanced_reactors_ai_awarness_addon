@@ -91,6 +91,7 @@ internal sealed partial class OutpostScenarios
             bool fireReported = false, clearReported = false;
             int id = 0;
             var codes = new HashSet<string>();
+            bool ignoredWorker = false, restoredWorker = false;
             bool armoryAllowed = false, armoryRejected = false, moved = false;
             bool missingIndex = false;
             var symptomSources = new HashSet<int>();
@@ -114,6 +115,12 @@ internal sealed partial class OutpostScenarios
                 var e = doc.RootElement;
                 string code = e.GetProperty("code").GetString()!;
                 codes.Add(code);
+                if (code == "treatment.patientAvoidance")
+                {
+                    bool ignore = e.GetProperty("data").GetProperty("ignoreWorker").GetBoolean();
+                    restoredWorker |= ignoredWorker && !ignore;
+                    ignoredWorker |= ignore;
+                }
                 if (code == "outpost.stock")
                 {
                     var stock = e.GetProperty("data");
@@ -458,6 +465,11 @@ internal sealed partial class OutpostScenarios
                 if (code == "repeat") { Check(e.GetProperty("data").GetProperty("previousEvent").GetInt32() == id, "Broken repeat."); }
                 Check(e.GetProperty("eventId").GetInt32() == ++id && readable.ReadLine()!.Contains($"#{id} {code} ") &&
                     e.GetProperty("roundId").GetString() == meta.RootElement.GetProperty("roundId").GetString(), "Broken event sequence.");
+            }
+            if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") == "response conflict:")
+            {
+                Check(codes.Contains("reactor.repairBlocked") && restoredWorker,
+                    "Missing rod block or patient avoidance transitions.");
             }
             if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") == "outpost stock:")
             {

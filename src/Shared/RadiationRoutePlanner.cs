@@ -27,6 +27,7 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
     internal sealed class Field(Character npc, RadiationThreat[] known, RadiationNodeField nodes, double? previewRisk = null)
     {
         internal readonly RadiationThreat[] Known = known;
+        internal Character? TreatmentWorker { get; init; }
         internal readonly Item? Worn = npc.Inventory.GetItemInLimbSlot(InvSlotType.OuterClothes);
         internal readonly double RiskFactor = previewRisk ?? Risk(npc, null);
         internal Danger? LastCurrent { get; private set; }
@@ -59,6 +60,7 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
             foreach (var threat in Known)
             {
                 if (threat.Place is not { } place || threat.Key.Entity == npc ||
+                    threat.Key.Entity is Character { IsDead: false } emitter && emitter == TreatmentWorker ||
                     threat.Level == RadiationLevel.Quiet || place.Room.Removed) { continue; }
                 var item = threat.Key.Kind == RadiationThreatKind.ExposedRod ? threat.Key.Entity as Item : null;
                 bool carried = item != null && item.GetRootInventoryOwner() == npc;
@@ -135,7 +137,10 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
     {
         if (!fields.TryGetValue(npc, out var field) || field.Worn != npc.Inventory.GetItemInLimbSlot(InvSlotType.OuterClothes))
         {
-            fields[npc] = field = new(npc, knowledge.PlanningKnowledge(npc, npc.CurrentHull?.Submarine), Nodes);
+            fields[npc] = field = new(npc, knowledge.PlanningKnowledge(npc, npc.CurrentHull?.Submarine), Nodes)
+            {
+                TreatmentWorker = knowledge.AssignedWorker(npc)
+            };
         }
         return field;
     }

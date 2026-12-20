@@ -60,7 +60,10 @@ internal sealed class DebugSnapshot
                 radiation.PlanningKnowledge(npc, null), RadiationRoutePlanner.DebugRisk(npc), equipment);
             bots.Add(bot);
             if (npc != preview && (!paths || bot.Known.Length == 0)) { continue; }
-            var field = new RadiationRoutePlanner.Field(npc, bot.Known, nodes, bot.Risk);
+            var field = new RadiationRoutePlanner.Field(npc, bot.Known, nodes, bot.Risk)
+            {
+                TreatmentWorker = radiation.AssignedWorker(npc)
+            };
             if (npc == preview && npc.CurrentHull is { } room)
             {
                 bot.Current = nodes.Nearest(room, npc.WorldPosition);

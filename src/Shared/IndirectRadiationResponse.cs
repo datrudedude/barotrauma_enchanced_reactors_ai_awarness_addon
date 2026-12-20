@@ -44,6 +44,7 @@ internal sealed partial class IndirectRadiationResponse
     internal int AllClears => reports.AllClears;
     internal bool SupportsCounters => readings?.Available == true;
     internal Func<Character, bool>? IsAwaitingSelfTreatment { get; set; }
+    internal Func<Character, Character?> AssignedWorker { get; set; } = _ => null;
 
     internal bool NeedsSelfTreatment(Character npc) => IsAwaitingSelfTreatment?.Invoke(npc) == true ||
         listeners.TryGetValue(npc, out var listener) && listener.Scope == Scope(npc.CurrentHull) &&
@@ -229,6 +230,26 @@ internal sealed partial class IndirectRadiationResponse
             return true;
         }
         return rod.GetRootInventoryOwner() == npc && inspected.Any(entry => entry.Observer == npc && entry.Rod == rod);
+    }
+
+    internal bool RepairBlocked(Character npc, Item item)
+    {
+        if (item.CurrentHull is not { } room || item.GetComponent<Reactor>() == null ||
+            !listeners.TryGetValue(npc, out var listener) || listener.Scope != Scope(room) ||
+            listener.Scope != Scope(npc.CurrentHull)) { return false; }
+        foreach (var known in listener.Known.Values)
+        {
+            if (known.ClearedLocation || known.Threat.Key.Kind != RadiationThreatKind.ExposedRod ||
+                known.Place.Room != room || known.LastSeen.Level == RadiationLevel.Quiet) { continue; }
+            if (Diagnostics.Enabled)
+            {
+                try { DebugTelemetry.Current?.Record("reactor.repairBlocked", npc, item,
+                    new { room = room.ID, rod = known.Threat.Key.Entity?.ID }, repeat: true); }
+                catch (Exception error) { Diagnostics.Fault(error); }
+            }
+            return true;
+        }
+        return false;
     }
 
     internal bool KnowsLeak(Character npc, Item reactor) =>
@@ -804,6 +825,15 @@ internal sealed partial class IndirectRadiationResponse
     private void UpdateListener(Character npc, Listener listener, double now)
     {
         if (npc.AIController is not HumanAIController ai || npc.CurrentHull is not { } room) { return; }
+        // A native repair keeps running independently of the objective's next priority pass.
+        if (npc.SelectedItem is { } selected && AIObjectiveRepairItem.IsRepairing(npc, selected) &&
+            RepairBlocked(npc, selected))
+        {
+            foreach (var component in selected.Repairables)
+            {
+                if (component.CurrentFixer == npc) { component.StopRepairing(npc); }
+            }
+        }
         foreach (var known in listener.Known.Values)
         {
             // Autonomous repair loops require a report. Vanilla only reports below
