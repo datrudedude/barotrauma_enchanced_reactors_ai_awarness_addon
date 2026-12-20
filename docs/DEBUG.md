@@ -188,7 +188,11 @@ Basic records `radiation.playerReport` with the player ID, target hull ID, sourc
 
 ## Refuge and treatment decisions
 
-Basic records the starting compartment, destination, chosen node, hold flag and starting and destination intensities in `refuge.selected`. A failed native approach can cause another local choice. If an emergency is waiting, an unreachable committed trip can produce `refuge.end` with `unreachable during emergency` before a successful `refuge.selected`. In treatment, compare the same personal risk evidence used by other jobs with actual device use and patient progress. There is no special Medium threshold or character-emitter discount.
+Basic records the starting compartment, destination, chosen node, hold flag and starting and destination intensities in `refuge.selected`. A failed native approach can cause another local choice. If an emergency is waiting, an unreachable committed trip can produce `refuge.end` with `unreachable during emergency` before a successful `refuge.selected`.
+
+Basic `treatment.patientAvoidance` links the worker (`npcId`) and patient (`targetId`). Between `ignoreWorker: true` and `false`, the patient ignores the worker's contamination, not carried rods. Check other contributions in the patient's Detailed `radiation.node` events. This exception does not reduce the worker's estimate of risk from the patient.
+
+Basic `reactor.repairBlocked` records the repairer, reactor, compartment (`room`) and known exposed rod (`rod`). A blocked bid does not prove repair had already started. Compare rod clearance, repair selection and condition changes. Use the `response conflict:` filter to exercise both decisions.
 
 ## Extending diagnostics
 
