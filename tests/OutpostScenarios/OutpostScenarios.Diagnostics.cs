@@ -105,6 +105,7 @@ internal sealed partial class OutpostScenarios
             bool closed = false, reopened = false;
             bool loadedReactor = false, rejectedReactor = false;
             bool queuedSupply = false, noStockSlot = false, stockFailure = false;
+            bool protectedStock = false, freeStock = false;
             bool observedSymptoms = false, delayedPatient = false;
             var landings = new HashSet<string>();
             while (lines.ReadLine() is { } line)
@@ -127,6 +128,15 @@ internal sealed partial class OutpostScenarios
                     var failure = e.GetProperty("data");
                     stockFailure |= failure.GetProperty("stage").GetString() == "queue" &&
                         failure.GetProperty("type").GetString() == nameof(InvalidOperationException);
+                }
+                if (code == "outpost.ownership")
+                {
+                    var ownership = e.GetProperty("data");
+                    bool theft = ownership.GetProperty("illegitimate").GetBoolean();
+                    Check(!level.Equals("Basic", StringComparison.OrdinalIgnoreCase) &&
+                        theft != ownership.GetProperty("allowStealing").GetBoolean(), "Invalid station ownership report.");
+                    protectedStock |= theft;
+                    freeStock |= !theft;
                 }
                 if (code == "travel.gear")
                 {
@@ -452,6 +462,11 @@ internal sealed partial class OutpostScenarios
             if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") == "outpost stock:")
             {
                 Check(queuedSupply && noStockSlot && stockFailure, "Missing partial stock or isolated failure evidence.");
+            }
+            if (!level.Equals("Basic", StringComparison.OrdinalIgnoreCase) &&
+                Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") is "outpost stock:" or "outpost stock: ownership")
+            {
+                Check(protectedStock && freeStock, "Ownership report did not distinguish station property from free loot.");
             }
             if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") is "fuel work:" or "autonomous reactor repair")
             {

@@ -74,6 +74,7 @@ An available item is not a promise that a bot can reach it. The active job claim
 - Attributing a death requires a significant dose from the rod. If a faulty reactor or another known source could account for an increase in exposure, that increase is excluded. A new source does not erase a dose already attributed to the rod. Treatment reduces the remaining attributed dose.
 - At round start the addon tops up the outpost to three usable Hazmat suits, three pairs of tongs and three charged cabinet counters. Existing supplies count. It tries one of each kind before adding seconds and thirds. If only two suits fit, both are placed; excess items are not dropped on the floor. A shielded crate is still supplied separately if missing.
 - A new outpost can stock one sprayer and one usable Deconsol tank in compatible shared cabinets. Each item is stocked only if its supply is missing. The outpost uses that stock for the rest of the round.
+- New supplies at another faction's outpost follow the game's theft rules, including the oxygen tanks supplied with suits and counters issued to station staff. Free loot stays free. The addon does not mark existing items, replacement tanks you insert, or supplies spawned on your submarine or at your own outpost.
 
 ## Submarines
 

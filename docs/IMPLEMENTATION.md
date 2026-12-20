@@ -222,6 +222,10 @@ The exposed-rod sample temporarily sets the game's `DontCleanUp` flag in managed
 
 Use the native per-slot capacity at full condition, reserving the prefab and quantity for pending spawns. This allows counters to share a stack without promising the same space to another item. Queue items individually with `spawnIfInventoryFull: false`; the game rechecks the inventory before spawning. The separate dry-room fallback applies only to the crate. Exceptions in the stock pass or its deferred ownership callbacks do not interrupt the rest of the outpost update. A partial pass is not replayed.
 
+Ownership is set only in the outpost stock callbacks. Recheck the current station, destination inventory and actual vessel before marking new equipment. On a non-player station, set `SpawnedInNonPlayerOutpostOrSubmarine` and derive `AllowStealing` from the outpost and container permissions. The game applies the prefab exception and uses `Item.Illegitimate` for the icon and theft checks. No global spawn hook is installed.
+
+ER queues a suit's initial tank separately. When the tank is pending, a one-shot listener on that suit handles the first insertion during the same spawn pass. It does not mark subsequent refills. The same station checks apply to equipment in cabinets, crates placed on the floor and counters issued directly to NPCs.
+
 ### Operator requests and personal gear
 
 [FuelHandling](../src/Shared/FuelHandling.cs) hooks the two native paths separately. The compiler-generated `CrewAIOperate` local function is located by name prefix and parameter types, not its generated number. For a standard reactor it suppresses working-fuel drops and turns a request for zero-condition fuel into a cleanup offer. A reactor `AIObjectiveContainItem` cannot evict existing fuel. If the reactor is full, the operator requests an empty slot before continuing. A native stow trip must not hide the replacement rod in the disposal crate between these actions. On a game update verify both the closure fields and the containment flags against the client and server assemblies.

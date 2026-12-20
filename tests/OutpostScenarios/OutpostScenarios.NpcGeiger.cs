@@ -9,6 +9,61 @@ internal sealed partial class OutpostScenarios
         TimingType("OutpostEquipment").GetMethod("Stock", BindingFlags.Static | BindingFlags.NonPublic)!
             .Invoke(null, new object[] { supplies, outpost });
 
+    private void StockOwnership(bool playerStation, bool freeCabinet)
+    {
+        Check(Submarine.MainSub.IsConnectedTo(outpost), "Expected a docked player submarine.");
+        var cabinet = SpawnItem("mediumsteelcabinet".ToIdentifier(), -70);
+        cabinet.SpawnedInNonPlayerOutpostOrSubmarine = !playerStation;
+        cabinet.AllowStealing = freeCabinet || playerStation;
+        var existing = SpawnItem(GeigerId, 0);
+        Check(cabinet.OwnInventory.TryPutItem(existing, null), "Cannot place a player's counter in the cabinet.");
+        var shipCabinet = SpawnItem("mediumsteelcabinet".ToIdentifier(), 0, GetSubmarineRoom());
+        var personal = SpawnItem(TongsId, 0, GetSubmarineRoom());
+        Check(shipCabinet.OwnInventory.TryPutItem(personal, null), "Cannot set up player supplies.");
+        var engineer = SpawnCharacter("engineer", 50);
+        HoldPosition(engineer);
+        var before = Item.ItemList.ToHashSet();
+        var team = outpost.TeamID;
+        try
+        {
+            if (playerStation) { outpost.TeamID = CharacterTeamType.Team1; }
+            Check(Level.IsLoadedTeam1Outpost == playerStation, "Wrong station ownership for fixture.");
+            QueueStock(new[] { cabinet, existing, shipCabinet, personal });
+            Entity.Spawner.Update(createNetworkEvents: false);
+        }
+        finally { outpost.TeamID = team; }
+
+        // Check the stored flags after restoring the team: the native Team1
+        // UI exception alone must not hide incorrectly marked player stock.
+        var spawned = Item.ItemList.Where(i => !before.Contains(i)).ToArray();
+        items.AddRange(spawned);
+        var stored = spawned.Where(i => i.ParentInventory == cabinet.OwnInventory).ToArray();
+        Check(stored.Length == 10, $"Expected 10 new cabinet supplies, got {stored.Length}.");
+        foreach (var item in stored) { CheckOwnership(item, !playerStation && !freeCabinet); }
+        var tanks = stored.Where(i => i.Prefab.Identifier == SuitId)
+            .SelectMany(i => i.OwnInventory.AllItems).Where(i => i.HasTag(Tags.OxygenSource)).ToArray();
+        Check(tanks.Length == 3, "Missing factory-filled oxygen tanks.");
+        foreach (var tank in tanks) { CheckOwnership(tank, !playerStation && !freeCabinet); }
+        CheckOwnership(spawned.Single(i => i.Prefab.Identifier == CrateId), !playerStation);
+        CheckOwnership(engineer.Inventory.AllItems.Single(i => i.Prefab.Identifier == GeigerId), !playerStation);
+        Check(!existing.SpawnedInNonPlayerOutpostOrSubmarine && !existing.Illegitimate &&
+            !personal.SpawnedInNonPlayerOutpostOrSubmarine && !personal.Illegitimate &&
+            shipCabinet.OwnInventory.AllItems.Single() == personal, "Existing gear or the docked boat was changed.");
+
+        var suit = stored.First(i => i.Prefab.Identifier == SuitId);
+        suit.OwnInventory.AllItems.Single().Drop(null);
+        var replacement = SpawnItem("oxygentank".ToIdentifier(), 0, GetSubmarineRoom());
+        Check(suit.OwnInventory.TryPutItem(replacement, null) && !replacement.Illegitimate &&
+            !replacement.SpawnedInNonPlayerOutpostOrSubmarine, "The player's replacement tank became station property.");
+
+        void CheckOwnership(Item item, bool theft)
+        {
+            Check(item.SpawnedInNonPlayerOutpostOrSubmarine == !playerStation && item.Illegitimate == theft,
+                $"{item.Prefab.Identifier}: expected theft={theft}, origin={item.SpawnedInNonPlayerOutpostOrSubmarine}, " +
+                $"allowStealing={item.AllowStealing}, illegitimate={item.Illegitimate}.");
+        }
+    }
+
     private void LimitedStock(int slots)
     {
         // Exclude the one-off kit from the space under test. No crew or live

@@ -112,7 +112,9 @@ A selected task is not proof of action. Compare clearance times with charge cons
 
 ### Outpost stock
 
-Basic `outpost.stock` records the prefab, count before stocking, round (1–3) and result (`queued`, `no slot` or `missing prefab`) for each missing unit. A queued item is not a confirmed delivery: a cabinet can fill or disappear before the game processes it. `outpost.stockFailed` records the stage (`queue` or deferred `placement`) and exception type. A failure stops only the affected pass or callback, not the round. The `outpost stock:` scenario group deliberately injects one inventory enumeration error.
+Basic `outpost.stock` records the prefab, count before stocking, round (1–3) and result (`queued`, `no slot` or `missing prefab`) for each missing unit. A queued item is not a confirmed delivery: a cabinet can fill or disappear before the game processes it. `outpost.stockFailed` records the stage (`queue`, deferred `placement`, or initial suit `contents`) and exception type. A failure stops only the affected pass or callback, not the round. The `outpost stock:` scenario group deliberately injects one inventory enumeration error.
+
+Detailed `outpost.ownership` records the new item's target ID, its immediate owner ID (null for a floor crate), `allowStealing` and the game's `illegitimate` result. Look for the suit ID as the initial oxygen tank's owner. A free cabinet should produce `illegitimate: false`. Player outposts and unrelated items bypass this callback's marking step and produce no ownership event.
 
 ### Reactor operation
 

@@ -45,7 +45,7 @@ After correcting the geometry, one of 100 repetitions failed before the repeat p
 
 ## End-to-end crew drills
 
-These are opt-in observations of **simultaneous** incidents, not part of the required 280-case suite. [The coordinator](../tests/OutpostScenarios/CrewDrills.cs) starts one fresh, private dedicated-server process per scenario and seed. Use the same staging script as above. For a quick smoke test, substitute `e2e:docked` for `e2e:`.
+These are opt-in observations of **simultaneous** incidents, not part of the required 283-case suite. [The coordinator](../tests/OutpostScenarios/CrewDrills.cs) starts one fresh, private dedicated-server process per scenario and seed. Use the same staging script as above. For a quick smoke test, substitute `e2e:docked` for `e2e:`.
 
 ```powershell
 $env:ENHANCED_REACTOR_SCENARIO_FILTER = 'e2e:'
@@ -174,7 +174,9 @@ For a reset or movement issue, capture the full console message and stack. The D
 
 ## Coverage
 
-Filter on `outpost stock:` for four [capacity and failure checks](../tests/OutpostScenarios/OutpostScenarios.NpcGeiger.cs). With the other supplies present, two compatible slots must accept two suits. Six shared slots fit three suits, two pairs of tongs and three counters in one stack. The other cases occupy the last slot after queueing and throw during the station scan. No excess gear may appear on the floor, and the simulation must continue. With recording enabled, the ZIP must distinguish queueing, unavailable slots and the simulated failure.
+Filter on `outpost stock:` for seven [stock checks](../tests/OutpostScenarios/OutpostScenarios.NpcGeiger.cs). With the other supplies present, two compatible slots must accept two suits. Six shared slots fit three suits, two pairs of tongs and three counters in one stack. The failure cases occupy the last slot after queueing and throw during the station scan. No excess gear may appear on the floor, and the simulation must continue. With recording enabled, the ZIP must distinguish queueing, unavailable slots and the simulated failure.
+
+Use `outpost stock: ownership` for the three ownership cases. They check the native `Illegitimate` result for cabinet supplies, factory-filled oxygen tanks, a floor crate and a staff counter. Compare a restricted cabinet, a free cabinet and a player-owned station. Verify that the docked boat's inventory, a pre-existing counter and a later replacement tank remain untouched. Detailed and Diagnostic reports must distinguish protected stock from free loot.
 
 Filter on `fuel work:` for the 16 [reactor and equipment scenarios](../tests/OutpostScenarios/OutpostScenarios.Fuel.cs). Run with `ERAI_DIAGNOSTICS=Detailed` or `Diagnostic` to verify the exported repair, unloading, warning, forecast and supply events. The visual tests cover a counter-free sighting and all-clear, a weak leak, loss of sight and damage without emissions. Repair checks use both a native target and controlled bids to check the 78 floor, a zero, a higher priority and an unrelated sibling.
 
@@ -198,7 +200,7 @@ Filter on `node field:` for the packaged waypoint checks. These use real Dugong 
 
 The missing-index case temporarily clears the addon's room bindings without changing the game graph or its count. It checks for a viable retreat before and after the fault and a hold during it. The Diagnostic report must show live path points but no indexed points in the starting room and no scored destinations. This tests detection, not how a real round could lose bindings.
 
-`OutpostScenarios.Run` lists all **280 scenarios** by name. Set `ENHANCED_REACTOR_SCENARIO_FILTER` to run matching scenarios during local debugging. Use `response refactor` to select the eight scenarios for shared responses.
+`OutpostScenarios.Run` lists all **283 scenarios** by name. Set `ENHANCED_REACTOR_SCENARIO_FILTER` to run matching scenarios during local debugging. Use `response refactor` to select the eight scenarios for shared responses.
 
 Set the filter to `ER compatibility` and `ERAI_DIAGNOSTICS=Detailed` to check the five rod profiles, the immediate volatile-rod penalty, reactor leak bands and cleanup at 60% reactor condition. On ER 1.0.37 the report must show a high-fuel Extreme leak and a rejected reactor destination. Clear both variables before the full run. To compare with 1.0.36, point the script at that package and check the printed `Enhanced Reactors version` rather than relying on the Workshop folder name.
 

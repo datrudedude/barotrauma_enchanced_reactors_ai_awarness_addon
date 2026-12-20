@@ -13,6 +13,7 @@ internal static class OutpostEquipment
     private static readonly Identifier Suit = "hazmatsuit1".ToIdentifier();
     internal static readonly Identifier PressureSuit = "hazmatsuit2".ToIdentifier();
     private static readonly Identifier Oxygen = "oxygensource".ToIdentifier();
+    private static readonly Identifier StockContents = "enhancedreactorai.stockcontents".ToIdentifier();
 
     internal static bool IsInSubmarine(Item item, Submarine submarine) =>
         item.GetRootInventoryOwner() is Character owner
@@ -118,6 +119,52 @@ internal static class OutpostEquipment
             new { stage, type = error.GetType().Name }));
     }
 
+    // Only called for our new station supplies, never on a general inventory
+    // change. Recheck the destination because the spawn queue runs later.
+    private static void MarkStock(Submarine outpost, Item? item, Entity? owner)
+    {
+        try
+        {
+            if (item == null || item.Removed || outpost.Removed || !outpost.Info.IsOutpost ||
+                Level.Loaded?.StartOutpost != outpost || Level.IsLoadedTeam1Outpost ||
+                owner is { Removed: true } || item.ParentInventory?.Owner != owner ||
+                item.GetRootInventoryOwner() is Character { IsOnPlayerTeam: true } ||
+                !IsInSubmarine(item, outpost)) { return; }
+
+            // Match native outpost issue and AutoItemPlacer. The prefab's
+            // AllowStealingAlways exception is applied by Item.AllowStealing.
+            item.SpawnedInNonPlayerOutpostOrSubmarine = true;
+            item.AllowStealing = outpost.Info.OutpostGenerationParams?.AllowStealing == true ||
+                owner is Item parent && (parent.AllowStealing || parent.Prefab.AllowStealingContainedItems);
+            if (Diagnostics.Detailed)
+            {
+                Diagnostics.Guard(() => DebugTelemetry.Current?.Record("outpost.ownership", null, item,
+                    new { owner = owner?.ID, item.AllowStealing, item.Illegitimate }));
+            }
+
+            if (item.GetComponent<ItemContainer>() is not { } container) { return; }
+            foreach (var child in container.Inventory.AllItems) { MarkStock(outpost, child, item); }
+
+            // ER suits queue their oxygen tank separately during construction.
+            // Observe only that initial insertion in this same spawner pass.
+            if (!IsSuit(item) || Entity.Spawner?.IsInSpawnQueue(info =>
+                info is EntitySpawner.ItemSpawnInfo queued && queued.Inventory == container.Inventory) != true) { return; }
+            double spawnedAt = Timing.TotalTimeUnpaused;
+            container.OnContainedItemsChanged.Register(StockContents, changed =>
+            {
+                try
+                {
+                    changed.OnContainedItemsChanged.Deregister(StockContents);
+                    if (Timing.TotalTimeUnpaused != spawnedAt) { return; }
+                    var tank = changed.Inventory.AllItems.FirstOrDefault(i => i.HasTag(Oxygen));
+                    MarkStock(outpost, tank, item);
+                }
+                catch (System.Exception error) { StockFailure(outpost, "contents", error); }
+            });
+        }
+        catch (System.Exception error) { StockFailure(outpost, "placement", error); }
+    }
+
     private static void QueueStock(IReadOnlyList<Item> items, Submarine outpost)
     {
         if (Entity.Spawner is not { } spawner) { return; }
@@ -150,7 +197,8 @@ internal static class OutpostEquipment
                 int slot = GeigerCounter.FreeSlot(npc.Inventory, counter);
                 if (slot >= 0)
                 {
-                    spawner.AddItemToSpawnQueue(counter, npc.Inventory, spawnIfInventoryFull: false, ignoreLimbSlots: true);
+                    spawner.AddItemToSpawnQueue(counter, npc.Inventory, spawnIfInventoryFull: false, ignoreLimbSlots: true,
+                        onSpawned: item => MarkStock(outpost, item, npc));
                 }
             }
         }
@@ -193,20 +241,8 @@ internal static class OutpostEquipment
                 ?.CurrentHull is { } room)
             {
                 var position = new Vector2(room.WorldPosition.X, room.WorldRect.Y - room.WorldRect.Height + 40);
-                spawner.AddItemToSpawnQueue(prefab, position, onSpawned: item => MarkStock(item, null));
+                spawner.AddItemToSpawnQueue(prefab, position, onSpawned: item => MarkStock(outpost, item, null));
             }
-        }
-
-        // Native spawning runs later, outside the guarded stock pass.
-        void MarkStock(Item? item, Item? cabinet)
-        {
-            try
-            {
-                if (item == null || item.Removed || outpost.Removed ||
-                    cabinet != null && (cabinet.Removed || item.ParentInventory?.Owner != cabinet)) { return; }
-                item.SpawnedInNonPlayerOutpostOrSubmarine = !Level.IsLoadedTeam1Outpost;
-            }
-            catch (System.Exception error) { StockFailure(outpost, "placement", error); }
         }
 
         static bool IsSharedSupply(Item item)
@@ -245,7 +281,7 @@ internal static class OutpostEquipment
                 if (slot < 0) { continue; }
                 reservedSlots[(inventory, slot)] = (prefab, reservedSlots.GetValueOrDefault((inventory, slot)).Count + 1);
                 spawner.AddItemToSpawnQueue(prefab, inventory, spawnIfInventoryFull: false,
-                    onSpawned: item => MarkStock(item, cabinet));
+                    onSpawned: item => MarkStock(outpost, item, cabinet));
                 return true;
             }
             return false;

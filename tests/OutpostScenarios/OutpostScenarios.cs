@@ -55,6 +55,9 @@ internal sealed partial class OutpostScenarios
             ("outpost stock: share six slots across three kinds", () => LimitedStock(6)),
             ("outpost stock: no room after queueing", () => LimitedStock(0)),
             ("outpost stock: failure does not interrupt the round", StockFailure),
+            ("outpost stock: ownership of station gear and oxygen", () => StockOwnership(false, false)),
+            ("outpost stock: ownership respects free cabinets", () => StockOwnership(false, true)),
+            ("outpost stock: ownership excludes player outposts", () => StockOwnership(true, false)),
             ("shielded rod", ShieldedRod),
             ("unattended rod with equipment", () => UnattendedRod(withSuit: true, withTongs: true)),
             ("unattended rod without a suit", () => UnattendedRod(withSuit: false, withTongs: true)),
@@ -434,6 +437,8 @@ internal sealed partial class OutpostScenarios
         Check(supplied[SuitId].Concat(supplied[TongsId]).Concat(supplied[GeigerId])
             .All(item => item.Condition > 0 && item.ParentInventory?.Owner is Item),
             "A generated supply was unusable or not placed in storage.");
+        Check(supplied.Values.SelectMany(gear => gear).All(item => item.Illegitimate),
+            "A supply on the generated non-player outpost lacked the native theft marker.");
         Check(supplied[CrateId][0].ParentInventory != null ||
             supplied[CrateId][0].CurrentHull is { WaterPercentage: < 5, LethalPressure: <= 0 },
             "The crate was not placed in a dry room or on a shelf.");
