@@ -2,6 +2,7 @@
 <ContentPackage name="Enhanced Reactors — NPC Awareness Addon" modversion="0.6.1" corepackage="false" gameversion="1.15.40.0">
   <Dependency identifier="enhancedreactors" ids="3045796581" names="Enhanced Reactors" />
   <PluginInfo file="%ModDir%/PluginInfo.xml" />
+  <Orders file="%ModDir%/Orders.xml" />
   <Text file="%ModDir%/Text/English.xml" />
   <Text file="%ModDir%/Text/Russian.xml" />
 </ContentPackage>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Orders>
+  <Order identifier="reporterairadiation" color="255,211,48,220" targetallcharacters="true" fadeouttime="20">
+    <Sprite texture="%ModDir%/Radiation.png" sourcerect="0,0,128,128" />
+  </Order>
+</Orders>

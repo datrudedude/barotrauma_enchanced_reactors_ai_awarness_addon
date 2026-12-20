@@ -84,8 +84,9 @@ internal sealed class OutpostResponse
         Item[] activeRods = stationThreats.Select(rod => rod.Rod).ToArray();
         if (!stockAttempted && now >= nextStockAttempt && Entity.Spawner != null)
         {
-            OutpostEquipment.Stock(GetStationItems(station), station);
+            // A failed pass may already have queued items. Never replay it on the next tick.
             stockAttempted = true;
+            OutpostEquipment.Stock(Item.ItemList, station);
         }
         foreach (Item removed in incidents.Keys.Where(rod => rod.Removed).ToArray())
         {
@@ -166,9 +167,6 @@ internal sealed class OutpostResponse
         outpost = null;
         stockAttempted = false;
     }
-
-    private static Item[] GetStationItems(Submarine station) =>
-        Item.ItemList.Where(item => !item.Removed && OutpostEquipment.IsInSubmarine(item, station)).ToArray();
 
     internal static bool IsStaff(Character npc, Submarine station, HashSet<Character> residents) =>
         npc.IsBot && (residents.Contains(npc) || npc.TeamID == CharacterTeamType.FriendlyNPC || IsMerchant(npc)) &&

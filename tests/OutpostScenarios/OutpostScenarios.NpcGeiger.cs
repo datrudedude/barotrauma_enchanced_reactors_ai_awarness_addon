@@ -5,6 +5,134 @@ using Microsoft.Xna.Framework;
 
 internal sealed partial class OutpostScenarios
 {
+    private void QueueStock(IEnumerable<Item> supplies) =>
+        TimingType("OutpostEquipment").GetMethod("Stock", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, new object[] { supplies, outpost });
+
+    private void StockOwnership(bool playerStation, bool freeCabinet)
+    {
+        Check(Submarine.MainSub.IsConnectedTo(outpost), "Expected a docked player submarine.");
+        var cabinet = SpawnItem("mediumsteelcabinet".ToIdentifier(), -70);
+        cabinet.SpawnedInNonPlayerOutpostOrSubmarine = !playerStation;
+        cabinet.AllowStealing = freeCabinet || playerStation;
+        var existing = SpawnItem(GeigerId, 0);
+        Check(cabinet.OwnInventory.TryPutItem(existing, null), "Cannot place a player's counter in the cabinet.");
+        var shipCabinet = SpawnItem("mediumsteelcabinet".ToIdentifier(), 0, GetSubmarineRoom());
+        var personal = SpawnItem(TongsId, 0, GetSubmarineRoom());
+        Check(shipCabinet.OwnInventory.TryPutItem(personal, null), "Cannot set up player supplies.");
+        var engineer = SpawnCharacter("engineer", 50);
+        HoldPosition(engineer);
+        var before = Item.ItemList.ToHashSet();
+        var team = outpost.TeamID;
+        try
+        {
+            if (playerStation) { outpost.TeamID = CharacterTeamType.Team1; }
+            Check(Level.IsLoadedTeam1Outpost == playerStation, "Wrong station ownership for fixture.");
+            QueueStock(new[] { cabinet, existing, shipCabinet, personal });
+            Entity.Spawner.Update(createNetworkEvents: false);
+        }
+        finally { outpost.TeamID = team; }
+
+        // Check the stored flags after restoring the team: the native Team1
+        // UI exception alone must not hide incorrectly marked player stock.
+        var spawned = Item.ItemList.Where(i => !before.Contains(i)).ToArray();
+        items.AddRange(spawned);
+        var stored = spawned.Where(i => i.ParentInventory == cabinet.OwnInventory).ToArray();
+        Check(stored.Length == 10, $"Expected 10 new cabinet supplies, got {stored.Length}.");
+        foreach (var item in stored) { CheckOwnership(item, !playerStation && !freeCabinet); }
+        var tanks = stored.Where(i => i.Prefab.Identifier == SuitId)
+            .SelectMany(i => i.OwnInventory.AllItems).Where(i => i.HasTag(Tags.OxygenSource)).ToArray();
+        Check(tanks.Length == 3, "Missing factory-filled oxygen tanks.");
+        foreach (var tank in tanks) { CheckOwnership(tank, !playerStation && !freeCabinet); }
+        CheckOwnership(spawned.Single(i => i.Prefab.Identifier == CrateId), !playerStation);
+        CheckOwnership(engineer.Inventory.AllItems.Single(i => i.Prefab.Identifier == GeigerId), !playerStation);
+        Check(!existing.SpawnedInNonPlayerOutpostOrSubmarine && !existing.Illegitimate &&
+            !personal.SpawnedInNonPlayerOutpostOrSubmarine && !personal.Illegitimate &&
+            shipCabinet.OwnInventory.AllItems.Single() == personal, "Existing gear or the docked boat was changed.");
+
+        var suit = stored.First(i => i.Prefab.Identifier == SuitId);
+        suit.OwnInventory.AllItems.Single().Drop(null);
+        var replacement = SpawnItem("oxygentank".ToIdentifier(), 0, GetSubmarineRoom());
+        Check(suit.OwnInventory.TryPutItem(replacement, null) && !replacement.Illegitimate &&
+            !replacement.SpawnedInNonPlayerOutpostOrSubmarine, "The player's replacement tank became station property.");
+
+        void CheckOwnership(Item item, bool theft)
+        {
+            Check(item.SpawnedInNonPlayerOutpostOrSubmarine == !playerStation && item.Illegitimate == theft,
+                $"{item.Prefab.Identifier}: expected theft={theft}, origin={item.SpawnedInNonPlayerOutpostOrSubmarine}, " +
+                $"allowStealing={item.AllowStealing}, illegitimate={item.Illegitimate}.");
+        }
+    }
+
+    private void LimitedStock(int slots)
+    {
+        // Exclude the one-off kit from the space under test. No crew or live
+        // cabinet outside this fixture may supply a missing item.
+        var kit = new[] { SpawnItem(CrateId, 0), SpawnItem(SprayerId, 0), SpawnItem(DeconsolId, 0) };
+        var cabinet = SpawnItem("mediumsteelcabinet".ToIdentifier(), -70);
+        cabinet.AddTag("engcab".ToIdentifier());
+        var inventory = cabinet.OwnInventory;
+        if (slots == 2)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                Check(inventory.TryPutItem(SpawnItem(TongsId, 0), null) &&
+                    inventory.TryPutItem(SpawnItem(GeigerId, 0), null), "Could not seed cabinet supplies.");
+            }
+        }
+        // The last three cabinet slots only accept mobile containers.
+        var free = Enumerable.Range(0, inventory.Capacity).Where(i => inventory.GetItemAt(i) == null &&
+            inventory.HowManyCanBePut(ItemPrefab.Prefabs[SuitId], i, condition: null) > 0).ToArray();
+        Check(free.Length >= Math.Max(1, slots), "Fixture cabinet is too small.");
+        foreach (int slot in free.Skip(Math.Max(1, slots)))
+        {
+            Check(inventory.TryPutItem(SpawnItem("wrench".ToIdentifier(), 0), slot, false, false, null),
+                "Could not fill a cabinet slot.");
+        }
+        var late = slots == 0 ? SpawnItem("wrench".ToIdentifier(), 0) : null;
+        var before = Item.ItemList.ToHashSet();
+        var original = inventory.AllItems.ToArray();
+        var supplies = inventory.AllItems.Append(cabinet).Concat(kit);
+        QueueStock(supplies);
+        if (late != null)
+        {
+            Check(inventory.TryPutItem(late, free[0], false, false, null), "Could not occupy the reserved slot.");
+        }
+        Entity.Spawner.Update(createNetworkEvents: false);
+        var added = Item.ItemList.Where(i => !before.Contains(i) &&
+            (i.Prefab.Identifier == SuitId || i.Prefab.Identifier == TongsId || i.Prefab.Identifier == GeigerId)).ToArray();
+        items.AddRange(added);
+        // In ER three fresh counters share one slot. The other five slots
+        // therefore fit three suits and two pairs of tongs.
+        int expected = slots == 6 ? 8 : slots;
+        Check(added.Length == expected && added.All(i => i.ParentInventory == inventory) &&
+            original.All(i => i.ParentInventory == inventory), $"Expected {expected} new supplies in storage, got {added.Length}.");
+        if (slots == 2) { Check(added.All(i => i.Prefab.Identifier == SuitId), "Both remaining slots should hold suits."); }
+        if (slots == 6)
+        {
+            Check(added.Count(i => i.Prefab.Identifier == SuitId) == 3 &&
+                added.Count(i => i.Prefab.Identifier == TongsId) == 2 &&
+                added.Count(i => i.Prefab.Identifier == GeigerId) == 3,
+                "Cabinet slots were not shared in rounds or the counter stack was ignored.");
+        }
+        var stocked = inventory.AllItems.ToArray();
+        QueueStock(supplies);
+        Entity.Spawner.Update(createNetworkEvents: false);
+        Check(inventory.AllItems.SequenceEqual(stocked), "Restocking disturbed a full cabinet.");
+    }
+
+    private void StockFailure()
+    {
+        static IEnumerable<Item> BrokenSnapshot()
+        {
+            yield return Item.ItemList.First();
+            throw new InvalidOperationException("Simulated inventory enumeration failure");
+        }
+        QueueStock(BrokenSnapshot());
+        Advance(0.5f);
+        Check(Level.Loaded?.StartOutpost == outpost && !outpost.Removed, "The station did not survive a stock failure.");
+    }
+
     private void GeigerStock()
     {
         var engineer = SpawnCharacter("engineer", -60);
@@ -23,14 +151,12 @@ internal sealed partial class OutpostScenarios
         cabinet.AddTag("engcab".ToIdentifier());
         var existing = SpawnItem(GeigerId, -70);
         Check(cabinet.OwnInventory.TryPutItem(existing, user: null), "Could not stock the fixture cabinet.");
-        var stock = ModAssembly.GetType("EnhancedReactorAI.OutpostEquipment", throwOnError: true)!
-            .GetMethod("Stock", BindingFlags.Static | BindingFlags.NonPublic)!;
         Stock();
         Check(Counters(engineer) == 1 && Counters(guard) == 1 && Counters(full) == 0 && Counters(medic) == 0,
             "Counter issue did not respect job or free slots.");
-        Check(CabinetCounters().Length == 2 && CabinetCounters().Contains(existing), "Stock did not preserve and top up the cabinet counters.");
+        Check(CabinetCounters().Length == 3 && CabinetCounters().Contains(existing), "Stock did not preserve and top up the cabinet counters.");
         Stock();
-        Check(Counters(engineer) == 1 && Counters(guard) == 1 && CabinetCounters().Length == 2, "Stock duplicated counters.");
+        Check(Counters(engineer) == 1 && Counters(guard) == 1 && CabinetCounters().Length == 3, "Stock duplicated counters.");
 
         foreach (var counter in CabinetCounters()) { counter.Remove(); }
         for (int i = 0; i < cabinet.OwnInventory.Capacity; i++)
@@ -48,7 +174,7 @@ internal sealed partial class OutpostScenarios
         void Stock()
         {
             var supplies = cabinet.OwnInventory.AllItems.Append(cabinet).ToArray();
-            stock.Invoke(null, new object[] { supplies, outpost });
+            QueueStock(supplies);
             Entity.Spawner.Update(createNetworkEvents: false);
             foreach (var item in new[] { engineer, guard }.SelectMany(npc => npc.Inventory.AllItems)
                          .Concat(cabinet.OwnInventory.AllItems))

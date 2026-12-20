@@ -57,10 +57,6 @@ internal sealed class GeigerSuspicion
         {
             if (other != npc && !other.Removed && !other.IsDead && IsVisibleNearby(npc, other, other.CurrentHull)) { cues.Add(other); }
         }
-        foreach (var reactor in reactors)
-        {
-            if (reactor.ConditionPercentage < 50 && IsVisibleNearby(npc, reactor, reactor.CurrentHull)) { cues.Add(reactor); }
-        }
     }
 
     internal void Reset()
@@ -72,7 +68,7 @@ internal sealed class GeigerSuspicion
         protectedCharacters.Clear();
     }
 
-    private static bool IsVisibleNearby(Character npc, Entity target, Hull? room) => room != null &&
+    internal static bool IsVisibleNearby(Character npc, Entity target, Hull? room) => room != null &&
         npc.CurrentHull?.Submarine == room.Submarine &&
         Vector2.DistanceSquared(npc.WorldPosition, target.WorldPosition) <= NearbyRange * NearbyRange && npc.CanSeeTarget(target);
 }

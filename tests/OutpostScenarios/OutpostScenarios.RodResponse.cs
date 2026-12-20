@@ -19,7 +19,7 @@ internal sealed partial class OutpostScenarios
         var rods = Property(Field(RadiationResponse, "sources"), "Rods");
         var capture = ModAssembly.GetType("EnhancedReactorAI.RadiationSources", true)!
             .GetMethod("Capture", BindingFlags.Static | BindingFlags.NonPublic)!;
-        var sources = (IEnumerable)capture.Invoke(null, new[] { rods, true, true })!;
+        var sources = (IEnumerable)capture.Invoke(null, new[] { rods, true })!;
         return sources.Cast<object>().SingleOrDefault(source => Property(source, "Entity") == item);
     }
 

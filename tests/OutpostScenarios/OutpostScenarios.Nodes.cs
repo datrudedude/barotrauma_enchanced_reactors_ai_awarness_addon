@@ -152,6 +152,35 @@ internal sealed partial class OutpostScenarios
             10, "The worker stopped at the room boundary instead of moving along the same deck.");
     }
 
+    private void MissingNodeIndex()
+    {
+        var start = LongDeck()[0];
+        var hull = start.CurrentHull;
+        float offset = start.WorldPosition.X - hull.WorldPosition.X;
+        var npc = SpawnCharacter("assistant", offset, compartment: hull);
+        var patient = SpawnCharacter("assistant", offset, true, hull);
+        npc.TeleportTo(start.WorldPosition);
+        SeedPatientKnowledge(npc, patient, hull.Submarine, "Medium", start.WorldPosition - hull.WorldPosition);
+        Check(Property(SelectNode(npc, hull), "Anchor") is WayPoint, "Expected a viable retreat before fault injection.");
+        // Simulate missing room bindings without touching the game's waypoint graph or count.
+        var index = (Dictionary<Hull, List<WayPoint>>)Field(NodeCache, "index")!;
+        var saved = index.ToArray();
+        try
+        {
+            index.Clear();
+            Contaminate(patient, 40);
+            Until(() => Withdrawal(npc) != null, 3, "Missing withdrawal during index fault.");
+            Check(Property(Property(Withdrawal(npc), "Plan"), "Hold") is true && index.Count == 0,
+                "Expected an observed hold without an observer-side index rebuild.");
+        }
+        finally
+        {
+            index.Clear();
+            foreach (var pair in saved) { index.Add(pair.Key, pair.Value); }
+        }
+        Check(Property(SelectNode(npc, hull), "Anchor") is WayPoint, "Restoring the index did not restore retreat.");
+    }
+
     private void NodePenalty()
     {
         var deck = LongDeck();

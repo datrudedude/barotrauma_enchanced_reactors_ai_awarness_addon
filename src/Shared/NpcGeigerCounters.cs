@@ -9,6 +9,7 @@ namespace EnhancedReactorAI;
 internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, CleanupAssignments cleanup, ResponseTasks tasks)
 {
     private const double SearchInterval = 5;
+    private readonly ReactorSupplies supplies = new(tasks, radiation);
     private const double RetryDelay = 12;
     private static readonly InvSlotType[] DisplayHands = { InvSlotType.RightHand, InvSlotType.LeftHand };
     private readonly GeigerSuspicion suspicion = new();
@@ -21,6 +22,7 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
 
     internal void Update()
     {
+        supplies.Update();
         // Release the hands for work on the next AI update, independently of the scan timer.
         foreach (var (npc, _) in displayed)
         {
@@ -89,6 +91,7 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
         }
         if (now >= nextSearch)
         {
+            supplies.Search(eligible);
             nextSearch = now + SearchInterval;
             foreach (var npc in retryPickupAt.Keys.Where(npc => npc.Removed || retryPickupAt[npc] <= now).ToArray()) { retryPickupAt.Remove(npc); }
         }
@@ -105,6 +108,7 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
         foreach (var npc in pickups.Keys.ToArray()) { StopPickup(npc); }
         retryPickupAt.Clear();
         suspicion.Reset();
+        supplies.Reset();
         nextUpdate = 0;
         nextSearch = 0;
     }
@@ -120,7 +124,7 @@ internal sealed class NpcGeigerCounters(IndirectRadiationResponse radiation, Cle
                 .OrderBy(item => Vector2.DistanceSquared(npc.WorldPosition, RadiationRoutePlanner.AccessPoint(item).WorldPosition))
                 .FirstOrDefault(item => OutpostEquipment.CanApproach(npc, item) &&
                     tasks.Radiation.Eligible(npc, new(ResponseTaskKind.CounterPickup, item),
-                        ResponseObjectives.Priority(ResponseTaskKind.CounterPickup)));
+                        ResponseObjectives.CounterPriority));
 
     private bool StartPickup(Character npc, Item target)
     {

@@ -86,6 +86,10 @@ Pin an informed NPC and enable `erai_debug nodes`. Gray means no known contribut
 - **Detailed:** compare `radiation.node` (threat ID, radius, base intensity, distance, propagation, cover and contribution), `avoidance.priority`, `path.radiation` (peak node), and `target.blocked` / `target.unblocked`. An out-of-range sample has zero contribution and no distance or cover measurement. Uniform effects and carried rods need no cover check.
 - **Diagnostic:** timeline actors include the last evaluated exposure and planned refuge when available. `nodeCache` holds cumulative hits, evaluations and physical rays for the round. An absent exposure means no current sample, not zero radiation.
 
+For a repeated hold, inspect `refuge.selected.search` (Detailed or higher). `currentNode` is the worker's local sample, not the destination. Compare rooms visited (`rooms`) with those admitted (`allowedRooms`), then indexed points visited (`indexed`) with points scored (`evaluated`). Points skipped before scoring include unsuitable anchors, retries and points farther than the best choice. `insufficient` counts scores that failed both safety and improvement thresholds. Zero evaluations do not establish that every destination was dangerous.
+
+In Diagnostic, a hold with no current node includes `search.startIndex`. Compare the global waypoint count at indexing (`indexedCount`) with `liveCount`, then the starting room's indexed and live path counts (`indexed`, `live`) and their overlap (`matched`). Equal global counts can hide missing room bindings. `disabled` and `removed` count flags on live list entries and can overlap. A mismatch is evidence about the index, not proof that a ladder was traversable.
+
 ### Diagnosing an exposed rod
 
 Follow the same rod and task IDs. A `fire in room` or `player present` wait can occur before a worker considers equipment. In Detailed, `cleanup.destination` identifies the candidate, condition, container, access point, effective room, capacity and rejection. For a stowed crate, compare `storageType`, `access` and `itemRoom`. A null rejection means the candidate passed those checks, not that it was reserved. Compare `assignment.candidate` and `assignment.change` to see who actually started. A rejected reactor does not imply that a crate is missing.
@@ -105,6 +109,20 @@ A selected task is not proof of action. Compare clearance times with charge cons
 - **Basic:** `travel.abandoned` snapshots the current step, destination, rooms, path state, cached target flags and child **before** native steering resets. Compare the destination with the rod and the last successful `pickup.result`: `worker approach failed` and `crate trip to rod failed` are different legs. A deselection alone is neither. **Detailed** adds the distinct rooms on the existing path and the worker's cached unsafe/unreachable flags. An unsafe room on that path is evidence about this attempt, not proof that no route exists.
 - **Detailed:** follow `protection.candidate` by worker, target and suit. `air` and `pressure` describe the requirements. `rejection` distinguishes an air trip cooldown, insufficient tank oxygen, inadequate pressure protection, a pickup requiring diving gear, unsafe pickup exposure and insufficient radiation protection. A null `predicted` means the suit was rejected before calculating protected risk. Repeated checks are expected; repeated `target.unblocked` followed immediately by `target.blocked` for unchanged conditions are not.
 - **Basic:** `merchant.trade` records closure and reopening, with `danger` at the worker and `unsafePost` at the wait destination. Verify in single-player and with a connected client that the shop closes during exposure and reopens at the original store when safe. The addon must not restore a wait order replaced by the game.
+
+### Outpost stock
+
+Basic `outpost.stock` records the prefab, count before stocking, round (1–3) and result (`queued`, `no slot` or `missing prefab`) for each missing unit. A queued item is not a confirmed delivery: a cabinet can fill or disappear before the game processes it. `outpost.stockFailed` records the stage (`queue`, deferred `placement`, or initial suit `contents`) and exception type. A failure stops only the affected pass or callback, not the round. The `outpost stock:` scenario group deliberately injects one inventory enumeration error.
+
+Detailed `outpost.ownership` records the new item's target ID, its immediate owner ID (null for a floor crate), `allowStealing` and the game's `illegitimate` result. Look for the suit ID as the initial oxygen tank's owner. A free cabinet should produce `illegitimate: false`. Player outposts and unrelated items bypass this callback's marking step and produce no ownership event.
+
+### Reactor operation
+
+Use the `fuel work:` server filter with Detailed or Diagnostic recording. In Basic, follow `reactor.unload` (the exact rod and whether the slot is needed for refuelling), `reactor.warning` (storage, access, risk, full reactor or overheating), task stages, `pickup.result` and `cleanup.transfer`. A clear-slot transfer concerns the **safe spare**, not the rod being disposed of. Check the actual parent and subsequent shielding or processing. `reactor.reserve` describes personal gear collection, including the stock check and the bag result.
+
+For a leaking reactor, follow a single worker and reactor ID. Basic `reactor.repairReport` means a native repair loop **accepted a new report**, not that work started. It can recur when the game replaces an autonomous loop. Already reported targets do not produce a new acceptance. In Detailed, compare `knowledge.learn`, the reported electrical skill (`electrical`), `reactor.repairSkill` (selection cutoff changed from 0.4 to 0), and `reactor.priority` (positive child or loop score raised to 78). A zero cutoff is not a zero priority. Check the selected objective, actual condition increase and all-clear separately. If a report is missing, check the worker's specialty, room fire, other repairers and native eligibility before attributing the delay to avoidance.
+
+In Detailed, `reactor.forecast` records the known background, proposed carried contribution, tongs, personal risk, avoidance priority and decision at pickup. Look for a second calculation without tongs after a rejected grip. An allowed forecast is not proof of a successful pickup or a safe journey. Use the Diagnostic movement and equipment snapshots to investigate interruptions.
 
 ### Equipment pickup
 
@@ -163,6 +181,10 @@ Run the `task planning` scenarios. For two rods, expect two assignments but one 
 ## Ladder exits
 
 Use the `ladder refuge` server filter. In an enabled report, follow the patient by `npcId` and inspect `avoidance.landing` events during the personal avoidance attempt. The mode distinguishes treatment waits from retreats. Compare the current room, refuge, chosen waypoint and its room. The reasons `local` and `adjacent` describe path selection, `unsafe` and `reselect` explain a discarded point, and `descend` or `retry` describes the fallback. `dismount` records a release near a solid floor. Only `grounded` confirms that the patient is off the ladder and on the floor. For a spray attempt, match its target ID to the patient and check `treatment.result`. A failed worker approach alone does not establish that the patient was climbing.
+
+## Player radiation reports
+
+Basic records `radiation.playerReport` with the player ID, target hull ID, source count and radiation recipient count. `fireReportSent` means the native fire report handler was called; `fires` counts physical fires in that hull. Neither confirms that a bot accepted or fought a fire. Basic `fire.rodAlert` records a newly accepted native target from personal rod knowledge: NPC ID, rod target ID and `room`. It does not indicate ignition cause, selection or extinguisher use. Compare `fire.priority`, the selected objective and the end of the `fire in room` wait. Detailed links individual `knowledge.learn` events with method `PlayerReport` to the threat IDs. Compare `geiger.match` for independent Low readings and `objective.priority` for the treatment score as the patient's contamination falls.
 
 ## Refuge and treatment decisions
 

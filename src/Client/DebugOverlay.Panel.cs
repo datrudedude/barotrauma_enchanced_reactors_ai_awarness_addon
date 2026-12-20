@@ -18,6 +18,7 @@ internal sealed partial class DebugOverlay
         ResponseTaskKind.RadiationAvoidance => "Avoid radiation",
         ResponseTaskKind.RodCleanup => "Collect rod",
         ResponseTaskKind.CounterPickup => "Get counter",
+        ResponseTaskKind.ReactorSupply => "Get reactor gear",
         ResponseTaskKind.Treatment => "Decontaminate",
         _ => kind.ToString()
     };

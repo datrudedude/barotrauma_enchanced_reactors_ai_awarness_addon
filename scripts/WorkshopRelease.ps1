@@ -66,7 +66,8 @@ function Get-WorkshopPackageHash([string] $Package, [switch] $RequireAddonLayout
     if (!$paths.Count) { throw 'The Workshop package is empty.' }
     if ($RequireAddonLayout) {
         $assemblies = @(Get-AddonAssemblyPaths)
-        $expected = @('filelist.xml', 'PluginInfo.xml', 'Text/English.xml', 'Text/Russian.xml') + $assemblies
+        $expected = @('filelist.xml', 'PluginInfo.xml', 'Orders.xml', 'Radiation.png',
+            'Text/English.xml', 'Text/Russian.xml') + $assemblies
         $differences = Compare-Object -ReferenceObject $expected -DifferenceObject $paths -CaseSensitive
         if ($differences) {
             $differences | Format-Table | Out-String | Write-Host

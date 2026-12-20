@@ -133,7 +133,8 @@ internal sealed class ThreatAvoidance(ResponseTasks assignments)
                     DebugTelemetry.Current?.Record("refuge.selected", npc, refuge, new
                     {
                         start = plan.Start.ID, hold, plan.Level, plan.Initial, node = anchor?.ID,
-                        reason = hold ? "NoImprovement" : "NearestImprovement"
+                        reason = hold ? "NoImprovement" : "NearestImprovement",
+                        search = Diagnostics.Detailed ? plan.Search : null
                     });
                 }
                 catch (Exception error) { Diagnostics.Fault(error); }

@@ -41,7 +41,7 @@ internal static class RadiationSources
         item.Prefab.Identifier.Value.StartsWith("effect_trigger_radiation_", System.StringComparison.Ordinal);
 
     // A catalogue entry alone never triggers an observation.
-    internal static IEnumerable<Source> Capture(IReadOnlyDictionary<Item, ExposedRod> rods, bool includeWeak = false,
+    internal static IEnumerable<Source> Capture(IReadOnlyDictionary<Item, ExposedRod> rods,
         bool recordLeaks = true)
     {
         foreach (var item in Item.ItemList)
@@ -54,15 +54,12 @@ internal static class RadiationSources
             }
             float range = item.Prefab.Identifier.Value switch
             {
-                "corpseirradiator1" when includeWeak => 200,
-                "effect_trigger_radiation_low" when includeWeak &&
-                    item.GetComponent<LightComponent>() is { IsOn: true, IsActive: true } => 1000,
                 "fulgurium" when item.ParentInventory?.Owner is not Item container || !container.HasTag(Shielding) => 150,
-                "corpseirradiator2" or "corpseirradiator3" or "irradiator" => 200,
+                "corpseirradiator1" or "corpseirradiator2" or "corpseirradiator3" or "irradiator" => 200,
                 "radioactivewaste" or "radioactivewastebubble" => 250,
-                "effect_trigger_radiation_medium" or "effect_trigger_radiation_high"
+                "effect_trigger_radiation_low" or "effect_trigger_radiation_medium" or "effect_trigger_radiation_high"
                     when item.GetComponent<LightComponent>() is { IsOn: true, IsActive: true } => 1000,
-                _ when includeWeak && item.HasTag(RadioactiveMaterial) &&
+                _ when item.HasTag(RadioactiveMaterial) &&
                     (item.ParentInventory?.Owner is not Item holder || !holder.HasTag(Shielding)) => 150,
                 _ => 0
             };
@@ -86,7 +83,7 @@ internal static class RadiationSources
         {
             if (character.Removed || character.IsDead) { continue; }
             var level = Emission(Contamination(character));
-            if (level >= (includeWeak ? RadiationLevel.Low : RadiationLevel.Medium))
+            if (level >= RadiationLevel.Low)
             {
                 yield return new Source(character, ContaminatedCharacterRange, level);
             }
@@ -98,7 +95,7 @@ internal static class RadiationSources
         (ExposedRod.UsesVanillaRodIds || !reactor.HasTag(ExtraShielding) &&
             (reactor.ConditionPercentage < 50 || ExposedRod.IsFulgurium(rod)));
 
-    private static RadiationLevel ReactorLeak(Item item, float availableFuel, IEnumerable<Item> contents)
+    internal static RadiationLevel ReactorLeak(Item item, float availableFuel, IEnumerable<Item> contents)
     {
         var leak = RadiationLevel.Quiet;
         bool fuelBands = ExposedRod.UsesVanillaRodIds;
@@ -132,7 +129,7 @@ internal static class RadiationSources
     }
 
     internal static bool IsContaminatedEmitter(Character character) => !character.Removed && !character.IsDead &&
-        Emission(Contamination(character)) >= RadiationLevel.Medium;
+        Emission(Contamination(character)) >= RadiationLevel.Low;
 
     internal static float Contamination(Character character) =>
         character.CharacterHealth.GetAfflictionStrengthByIdentifier(Contaminated);

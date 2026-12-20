@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using Barotrauma;
 using HarmonyLib;
 using Microsoft.Xna.Framework;
@@ -8,13 +9,25 @@ namespace EnhancedReactorAI;
 [HarmonyPatch]
 internal static class RadiationHooks
 {
+    internal static FuelHandling? Fuel { get; set; }
     internal static RadiationPolicy? Active { get; set; }
+    internal static IndirectRadiationResponse? Reports { get; set; }
     internal static void Detach(RadiationPolicy policy)
     {
-        if (Active == policy) { Active = null; }
+        if (Active == policy) { Active = null; Reports = null; Fuel = null; }
     }
 
-    private static RadiationPolicy? For(Character? npc, bool requireMemory = true)
+    // AddOrder returns false when refreshing an existing marker. That is still a new report.
+    [HarmonyPostfix, HarmonyPatch(typeof(CrewManager), nameof(CrewManager.AddOrder))]
+    private static void Report(Order order)
+    {
+        if (Reports == null || order.Identifier != "reporterairadiation" ||
+            order.OrderGiver is not { IsPlayer: true, Removed: false, IsDead: false } player ||
+            order.TargetEntity is not Hull room || GameMain.GameSession is not { RoundEnding: false }) { return; }
+        Reports.ReportRoom(player, room);
+    }
+
+    internal static RadiationPolicy? For(Character? npc, bool requireMemory = true)
     {
         if (Active == null) { return null; }
 #if CLIENT
@@ -65,9 +78,70 @@ internal static class RadiationHooks
                 catch (System.Exception error) { Diagnostics.Fault(error); }
             }
         }
+        if (__result < 78 && __instance is AIObjectiveRepairItem or AIObjectiveRepairItems)
+        {
+            RaiseRepair(__instance, policy, ref __result);
+        }
         if (policy.Merchants.YieldsPost(__instance) || policy.Suppressed(__instance, __result))
         {
             __result = __instance.Priority = 0;
+        }
+    }
+
+    // Both the autonomous loop and its repair child use this score. Give just
+    // this item the skill cutoff of an explicit repair order, not a new skill
+    // level or an override of the actual repair or its tool requirements.
+    [HarmonyPrefix, HarmonyPatch(typeof(AIObjectiveRepairItems), nameof(AIObjectiveRepairItems.GetTargetPriority),
+        new[] { typeof(Item), typeof(Character), typeof(float) })]
+    private static void RepairSkill(Item __0, Character __1, ref float __2)
+    {
+        if (__2 != AIObjectiveRepairItems.RequiredSuccessFactor || For(__1) == null ||
+            Reports?.KnowsLeak(__1, __0) != true) { return; }
+        __2 = 0;
+        if (Diagnostics.Detailed)
+        {
+            try { DebugTelemetry.Current?.Record("reactor.repairSkill", __1, __0,
+                new { native = AIObjectiveRepairItems.RequiredSuccessFactor, threshold = __2 }, true, "Calculated"); }
+            catch (System.Exception error) { Diagnostics.Fault(error); }
+        }
+    }
+
+    // The native sorter reads child.GetPriority directly, then compares child.Priority.
+    [HarmonyPostfix, HarmonyPatch(typeof(AIObjectiveRepairItem), "GetPriority")]
+    private static void RepairTarget(AIObjectiveRepairItem __instance, ref float __result)
+    {
+        if (__result is > 0 and < 78 && For(__instance.character) is { } policy)
+        {
+            RaiseRepair(__instance, policy, ref __result);
+        }
+    }
+
+    private static void RaiseRepair(AIObjective objective, RadiationPolicy policy, ref float priority)
+    {
+        bool loop = objective is AIObjectiveRepairItems;
+        var repair = (loop ? objective.CurrentSubObjective : objective) as AIObjectiveRepairItem;
+        if (repair is { Abandon: true }) { return; }
+        Item? reactor = repair?.Item;
+        if (objective is AIObjectiveRepairItems repairs && (repair == null || repair.Priority <= 0))
+        {
+            // Only the winning root sorts its children. Selection then resets
+            // them, sometimes for more than one priority pass. The native
+            // target set survives and identifies a sole positive bid unambiguously.
+            if (repairs.Targets.Count != 1) { return; }
+            var only = repairs.Targets.First();
+            if (reactor != null && reactor != only) { return; }
+            reactor = only;
+        }
+        if (reactor == null || Reports?.KnowsLeak(objective.character, reactor) != true ||
+            loop && repair != null && policy.Suppressed(repair, 78) ||
+            policy.TargetBlocked(objective, reactor, 78)) { return; }
+        float native = priority;
+        priority = objective.Priority = 78;
+        if (Diagnostics.Detailed)
+        {
+            try { DebugTelemetry.Current?.Record("reactor.priority", objective.character, reactor,
+                new { native, priority = 78, loop }, true, "Calculated"); }
+            catch (System.Exception error) { Diagnostics.Fault(error); }
         }
     }
 
@@ -124,8 +198,8 @@ internal static class RadiationHooks
 
     [HarmonyPrefix, HarmonyPatch(typeof(AIObjective), nameof(AIObjective.TryComplete))]
     private static bool BeforeWork(AIObjective __instance) =>
-        __instance.objectiveManager?.CurrentObjective != __instance ||
-        For(__instance.character)?.BeginStep(__instance) != false;
+        !FuelOrders.Blocked(__instance) && (__instance.objectiveManager?.CurrentObjective != __instance ||
+        For(__instance.character)?.BeginStep(__instance) != false);
 
     [HarmonyPrefix, HarmonyPatch(typeof(AIObjective), nameof(AIObjective.OnDeselected))]
     private static void Deselected(AIObjective __instance) =>

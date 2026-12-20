@@ -92,7 +92,7 @@ internal sealed partial class IndirectRadiationResponse
             if (snapshot == null)
             {
                 SourceScans++;
-                snapshot = RadiationSources.Capture(sources.Rods, includeWeak: true).ToArray();
+                snapshot = RadiationSources.Capture(sources.Rods).ToArray();
             }
             MatchExposure(observer, state, scope, change, snapshot, now);
         }

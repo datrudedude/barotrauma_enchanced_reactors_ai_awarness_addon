@@ -51,6 +51,13 @@ internal sealed partial class OutpostScenarios
         var cases = new (string Name, Action Run)[]
         {
             ("emergency supplies in generated outpost", GeneratedOutpostSupplies),
+            ("outpost stock: two free slots for three suits", () => LimitedStock(2)),
+            ("outpost stock: share six slots across three kinds", () => LimitedStock(6)),
+            ("outpost stock: no room after queueing", () => LimitedStock(0)),
+            ("outpost stock: failure does not interrupt the round", StockFailure),
+            ("outpost stock: ownership of station gear and oxygen", () => StockOwnership(false, false)),
+            ("outpost stock: ownership respects free cabinets", () => StockOwnership(false, true)),
+            ("outpost stock: ownership excludes player outposts", () => StockOwnership(true, false)),
             ("shielded rod", ShieldedRod),
             ("unattended rod with equipment", () => UnattendedRod(withSuit: true, withTongs: true)),
             ("unattended rod without a suit", () => UnattendedRod(withSuit: false, withTongs: true)),
@@ -58,6 +65,22 @@ internal sealed partial class OutpostScenarios
             ("spent rod falls back to hands when reserved tongs become full", () => CleanupGripFails(dropped: false)),
             ("spent rod falls back to hands after leaving the grip", () => CleanupGripFails(dropped: true)),
             ("full crate and deconstructor fallback", FullCrate),
+            ("fuel work: visible leak and repair without a counter", VisibleReactor),
+            ("fuel work: autonomous reactor repair at 45 electrical", () => AutonomousReactorRepair(false)),
+            ("fuel work: autonomous reactor repair competes with a wait order", () => AutonomousReactorRepair(true)),
+            ("fuel work: operator unloads a spent rod", () => OperatorFuel("spent")),
+            ("fuel work: operator keeps excess working rods", () => OperatorFuel("excess")),
+            ("fuel work: use a full fresh crate", () => OperatorFuel("full crate")),
+            ("fuel work: no destination retains fuel until a crate arrives", FuelWaitsForCrate),
+            ("fuel work: add new fuel into an empty slot", () => Refuel(false)),
+            ("fuel work: make room before refuelling", () => Refuel(true)),
+            ("fuel work: only safe new rods are sortable", FuelSorting),
+            ("fuel work: contact forecast respects health and equipment", UnloadForecast),
+            ("fuel work: collect a suit without displacing personal gear", ReserveSuit),
+            ("fuel work: weak leak and loss of sight", WeakReactor),
+            ("fuel work: reactor operator prepares before touching spent fuel", OperatorPrepares),
+            ("fuel work: engineer stores a spare in a belt", () => ReserveGear(false)),
+            ("fuel work: station engineer can keep the only pair", () => ReserveGear(true)),
             ("witnessed carrier and dropped rod", WitnessedCarrier),
             ("radiation death, unrelated death and reputation cap", RadiationDeaths),
             ("radiation death from unattended rod", UnattributedRadiationDeath),
@@ -95,6 +118,10 @@ internal sealed partial class OutpostScenarios
             ("Geiger counter sound depends on the actual ER inventory and switch state", GeigerCounterSignal),
             ("outpost reports emitting items and ignores an unlocated Geiger pulse", OutpostRadiationItems),
             ("outpost Geiger alarms, independent all-clear and repeated alarm", OutpostRadiationAlerts),
+            ("radiation report: crew knowledge and marker refresh", PlayerRadiationReport),
+            ("radiation report: native fire on refresh then rod cleanup", () => PlayerReportFire(false)),
+            ("radiation report: fire returns during crate trip", () => PlayerReportFire(true)),
+            ("radiation report: treatment competes with a player order", ReportTreatmentPriority),
             ("submarine Geiger alarms use local speech and radio", SubmarineRadiationAlerts),
             ("submarine radiation memory follows observations and yields to work and fire", SubmarineRadiationMovement),
             ("task planning background travel yields to radiation", () => BackgroundRetreat(false)),
@@ -270,6 +297,7 @@ internal sealed partial class OutpostScenarios
             ("node field: average edge cost and no intermediate ray", NodePenalty),
             ("node field: tongs affect only the carried source", CarriedNodeExposure),
             ("node field: local retreat and safe far end", LocalNodeRefuge),
+            ("node field: missing waypoint index evidence", MissingNodeIndex),
             ("node field: nearest improvement, retry and hold", NodeImprovement),
             ("node field: opening a door, closing it and radial exposure", NodeDoor),
             ("node field: intact, leaking and disabled structure", NodeWall),
@@ -389,7 +417,8 @@ internal sealed partial class OutpostScenarios
         // the production plugin takes its stock of the generated outpost.
         Advance(1);
         RemoveEmergencyGear();
-        var supplied = new[] { SuitId, TongsId, CrateId }
+        foreach (var counter in OnStation(GeigerId)) { counter.Remove(); }
+        var supplied = new[] { SuitId, TongsId, GeigerId, CrateId }
             .ToDictionary(id => id, _ => Array.Empty<Item>());
         Advance(7);
         foreach (Identifier id in supplied.Keys.ToArray()) { supplied[id] = OnStation(id); }
@@ -399,13 +428,17 @@ internal sealed partial class OutpostScenarios
 
         foreach (var (id, gear) in supplied)
         {
-            Check(gear.Length == 1, $"Expected exactly one {id}, found {gear.Length}.");
+            int expected = id == CrateId ? 1 : 3;
+            Check(gear.Length == expected, $"Expected {expected} {id}, found {gear.Length}.");
         }
-        Check(supplied[SuitId][0].OwnInventory.AllItems.Any(item =>
-                item.HasTag("oxygensource".ToIdentifier()) && item.Condition > 0),
-            "The generated suit did not have a usable oxygen tank.");
-        Check(supplied[SuitId][0].ParentInventory?.Owner is Item &&
-            supplied[TongsId][0].ParentInventory?.Owner is Item, "The suit or tongs were not placed in storage.");
+        Check(supplied[SuitId].All(suit => suit.OwnInventory.AllItems.Any(item =>
+                item.HasTag("oxygensource".ToIdentifier()) && item.Condition > 0)),
+            "A generated suit did not have a usable oxygen tank.");
+        Check(supplied[SuitId].Concat(supplied[TongsId]).Concat(supplied[GeigerId])
+            .All(item => item.Condition > 0 && item.ParentInventory?.Owner is Item),
+            "A generated supply was unusable or not placed in storage.");
+        Check(supplied.Values.SelectMany(gear => gear).All(item => item.Illegitimate),
+            "A supply on the generated non-player outpost lacked the native theft marker.");
         Check(supplied[CrateId][0].ParentInventory != null ||
             supplied[CrateId][0].CurrentHull is { WaterPercentage: < 5, LethalPressure: <= 0 },
             "The crate was not placed in a dry room or on a shelf.");

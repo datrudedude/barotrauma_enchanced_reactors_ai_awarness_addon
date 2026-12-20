@@ -179,7 +179,15 @@ internal sealed partial class ResponseTasks
                 else if (requests.GetValueOrDefault(key) is { } task)
                 {
                     if (task.Start()) { PersonalEvent(worker, kind, "started", task.Resource); }
-                    else { FinishPersonal(worker, kind == ResponseTaskKind.CounterPickup ? "counter" : "refuge"); }
+                    else
+                    {
+                        FinishPersonal(worker, kind switch
+                        {
+                            ResponseTaskKind.CounterPickup => "counter",
+                            ResponseTaskKind.ReactorSupply => "reactor supply",
+                            _ => "refuge"
+                        });
+                    }
                 }
             }
             finally { committing = null; }

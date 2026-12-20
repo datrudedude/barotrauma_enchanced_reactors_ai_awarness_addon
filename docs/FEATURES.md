@@ -24,7 +24,8 @@ The witness must see three continuous seconds of exposure to one Medium or stron
 
 ## Witnesses and radiation alerts
 
-- NPCs can hear the Enhanced Reactors counter in someone's hands or directly in their inventory, including a player's counter. A silent, switched-off, depleted, dropped, or nested counter does not raise an alert in the supported ER version. NPCs ignore pulses that start during the first 0.6 seconds of activation and wait for a fresh medium or stronger pulse. Players still hear the original ER sounds. Visual detection works immediately.
+- Use **Report radiation** (the yellow trefoil in the lower-left report bar) to tell all crew bots in the same response area about every active source in the reported compartment, including Low sources. No counter or radio is required. Reporting again updates their knowledge even while the marker is visible. Each player report also alerts the native firefighting AI to the same compartment. Only an actual fire can become a firefighting target. There is no second marker. A bot that knows about an exposed rod also learns about fires that start or return in its last known compartment while the rod is still exposed there. This includes fires unrelated to the rod. This does not order anyone to enter the room or reveal sources in adjacent rooms.
+- NPCs can hear the Enhanced Reactors counter in someone's hands or directly in their inventory, including a player's counter. A silent, switched-off, depleted, dropped, or nested counter does not raise an alert in the supported ER version. NPCs ignore pulses that start during the first 0.6 seconds of activation and wait for a fresh Low or stronger pulse. Players still hear the original ER sounds. Visual detection works immediately.
 - A counter can identify sources within emission range even through a bulkhead. NPCs mark each source in its own compartment. Shielding one rod clears its alert while other sources remain known. A pulse without an identifiable source creates no warning or avoidance area.
 - Outpost residents share alerts and all-clears across the station. Submarine NPCs share them over local speech or compatible equipped radios. Each witness learns independently and a report updates the recipients' last known location. NPCs can share updates during a chat cooldown and while following player orders.
 - A player order competes with the other work. An urgent cleanup, a fire response or a sufficiently strong radiation threat can interrupt it. The order stays on the list until the player or the game changes it.
@@ -36,12 +37,12 @@ The witness must see three continuous seconds of exposure to one Medium or stron
 - Rods, leaks and contaminated people share one retreat. A change in the dominant source alone does not interrupt it. A source moving within a room or a door opening can make a destination unsafe. Crossing a room boundary by itself does not end a retreat. Fire, flooding, low oxygen, lethal pressure, and visible hostiles invalidate a refuge, and higher-priority emergency work can interrupt withdrawal.
 - NPCs who learn they are the source of contamination announce it and look for a usable decontamination shower. If a shower is unavailable, they wait where they are when idle and safe. An all-clear resumes normal idling.
 - When a counter briefly loses and regains contact with a known contaminated character, NPCs keep treating that character as the source. A contaminated NPC can still retreat from a separate radiation source.
-- Three seconds of confirmed silence near the source or measurement point clears that alert. A weak signal still interrupts the silence check. Silence at a moved source's old location only clears that point. An all-clear leaves other alerts in the same compartment intact. A new medium reading from a cleared source raises a fresh alert immediately.
+- Three seconds of confirmed silence near the source or measurement point clears that alert. A weak signal still interrupts the silence check. Silence at a moved source's old location only clears that point. An all-clear leaves other alerts in the same compartment intact. A new Low or stronger reading from a cleared source raises a fresh alert immediately.
 
 ### NPC counter use
 
-- Outposts give a charged counter to engineers and guards with free inventory space and top up accessible cabinets to two charged counters where space permits. On submarines and outposts, engineers, medics and guards can collect a charged counter from the floor or a shared cabinet. Pickup yields to orders and emergency work.
-- NPCs periodically scan for radiation. Reactor rooms, rod crates and visible hazmat clothing make scans longer and more frequent. Personal nausea, visible vomiting or a badly damaged reactor can trigger an immediate scan. These cues alone prompt a measurement. The personal exposure rules work independently of counter use.
+- Outposts give a charged counter to engineers and guards with free inventory space. These personal counters are separate from the three shared counters in cabinets. On submarines and outposts, engineers, medics and guards can collect a charged counter from the floor or a shared cabinet. Pickup yields to orders and emergency work.
+- NPCs periodically scan for radiation. Reactor rooms, rod crates and visible hazmat clothing make scans longer and more frequent. Personal nausea or visible vomiting can trigger an immediate scan. These cues alone prompt a measurement. The personal exposure rules work independently of counter use.
 - An NPC keeps the counter on near a visible exposed rod or a known source or last known location. It keeps measuring briefly after leaving or hearing an all-clear. NPCs can verify known locations along their normal route. A feasible explicit player order ends an automatic scan and releases the switch if the addon enabled it. A manually enabled counter keeps its setting.
 - Idle NPCs show an automatic scan by holding the counter in a free hand. At the end of the scan or when work arrives, they stow it or switch it off and drop it if their inventory is full. Collecting a counter from the floor or a cabinet requires ordinary inventory space.
 
@@ -61,7 +62,7 @@ An available item is not a promise that a bot can reach it. The active job claim
 - When a patient collapses, wakes or dies during treatment, the worker keeps the assignment and re-aims. Everyone who still knew about the living source learns the body's location on death. The body keeps the same radiation alert while Enhanced Reactors creates its emitter.
 - A bot already standing on a safe floor waits there for treatment. A climbing patient first tries to step onto a reachable landing in the same compartment, then a safe neighboring compartment. If neither has a usable landing, the bot climbs down when safe and retries the search every two seconds. Retreating bots also try to leave ladders at their refuge. The addon never moves player-controlled characters. A direct order can interrupt this low-priority wait.
 - Workers can climb ladders to reach a patient, but must step off before aiming or spraying. They can treat someone still on a ladder from a nearby landing with a clear view and enough room to aim. If no suitable position is reachable, the worker releases the supplies and waits five seconds before trying that patient again. Another worker can take over immediately.
-- A treatment competes at priority 45. Higher-priority work can interrupt it. The patient’s condition affects the need for treatment but does not raise that priority.
+- Treatment priority is `min(79, 45 + 0.34 × patient contamination)`. Severe contamination can interrupt a routine order, but never outranks rod cleanup. As treatment progresses, the priority falls toward 45, so a nearly clean patient or an emitting body still gets at least the former treatment priority.
 - NPCs replace empty tanks and cartridges for other substances, setting the old cartridge down beside the device. They use any remaining Deconsol and fetch a refill when it runs out. If supplies run out, unfinished treatment can resume when more Deconsol becomes available, even below the threshold for a fresh Geiger alert.
 - NPCs announce the start of spraying and successful treatment. Confirmed completion clears that character's radiation alert. Spraying also clears the radiation emitted by a treated corpse.
 
@@ -71,16 +72,28 @@ An available item is not a promise that a bot can reach it. The active job claim
 - A resident who sees a member of the player's team holding an exposed rod uses one of several warning lines. If the hazard persists, security attempts a vanilla arrest even if there is no suit nearby. Dropping the rod after a warning does not immediately clear responsibility.
 - A confirmed incident costs 5 reputation points. Each local NPC death attributable to exposure from the player's rod costs another 5 points, subject to the vanilla limit. An unattended rod with no identified culprit still prompts a response and carries no reputation penalty on its own.
 - Attributing a death requires a significant dose from the rod. If a faulty reactor or another known source could account for an increase in exposure, that increase is excluded. A new source does not erase a dose already attributed to the rod. Treatment reduces the remaining attributed dose.
-- Outposts can replenish standard hazmat suits, tongs, and shielded crates. This gives NPCs a chance to deal with a rod when the outpost layout lacks the equipment. Placement depends on the storage available at the outpost.
+- At round start the addon tops up the outpost to three usable Hazmat suits, three pairs of tongs and three charged cabinet counters. Existing supplies count. It tries one of each kind before adding seconds and thirds. If only two suits fit, both are placed; excess items are not dropped on the floor. A shielded crate is still supplied separately if missing.
 - A new outpost can stock one sprayer and one usable Deconsol tank in compatible shared cabinets. Each item is stocked only if its supply is missing. The outpost uses that stock for the rest of the round.
+- New supplies at another faction's outpost follow the game's theft rules, including the oxygen tanks supplied with suits and counters issued to station staff. Free loot stays free. The addon does not mark existing items, replacement tanks you insert, or supplies spawned on your submarine or at your own outpost.
 
 ## Submarines
 
 - Friendly NPCs try to move out of known radiation fields. Illness or injury can make escape more urgent. Suitable protection reduces the perceived threat.
 - Mission passengers can report and avoid radiation, receive treatment, and take cleanup or spray assignments. Their role makes a given hazard count more heavily when the addon compares workers.
-- Cleaning up a rod on the floor has high priority and can interrupt routine work. An accessible reactor with a free slot and adequate shielding is one option for a rod with usable fuel. With Enhanced Reactors 1.0.37, crew avoid loading a standard reactor below 75% condition: even one active uranium rod could cause a leak. Spent rods already inside stay in place.
+- Cleaning up a rod on the floor has high priority and can interrupt routine work. An accessible reactor with a free slot and adequate shielding is one option for a rod with usable fuel. With Enhanced Reactors 1.0.37, crew avoid loading a standard reactor below 75% condition: even one active uranium rod could cause a leak. This floor cleanup leaves spent rods already inside in place. Only an operator request starts unloading.
 - NPCs leave a loose rod alone while any living, conscious player is in its compartment. Entering or waking up there cancels cleanup before pickup. Once an NPC has the rod, the NPC can finish delivery even if a player enters. Warnings and evacuation continue throughout.
 - Idle NPCs generally avoid choosing the reactor room as a place to wander or wait. They can still pass through, enter on assignment, or remain there when a scenario requires it. This keeps the room clearer for reactor maintenance.
+
+## Reactor operation and storage
+
+- A bot who can see a leaking reactor within 250 units can recognize and report it without a counter. Seeing the leak stop is enough for an all-clear. Losing sight is not. The reactor, not every installed rod, is the source. A damaged reactor with no emissions does not raise a radiation alert.
+- A bot who knows a reactor is leaking reports it to their normal repair tasks, even before the game shows a damage icon. For this reactor only, the bot considers repair with the same skill threshold as a direct repair order. An engineer with 45 electrical skill can therefore start work at 49% reactor condition without an order. This does not raise the engineer's actual skill or make the repair faster or safer.
+- A positive bid for that repair gets at least 78. It can interrupt a wait order without cancelling it. The game still decides which bots can repair the item, handles tools and blocks work in a fire. Radiation protection and withdrawal still apply. Once the bot learns the leak has stopped, normal repair rules resume.
+- Adding fuel to a free slot stays a normal reactor operation. Bots do not remove working fuel, even when the game considers the reactor overfuelled. The temperature controls still work. Adding several rods at once can cause a fire before the controls catch up. An operator warns about sustained critical temperature; players can still remove fuel manually.
+- Keep fresh fuel in an accessible reactor cabinet for normal refuelling. The operator can make room in a shielded crate for disposal, but this does not teach the game's fuel search to retrieve replacements from a locked crate.
+- When asked by the reactor controls to remove spent fuel, the operator looks for protection, a safe destination and tongs. Just before pickup the operator estimates the risk of holding the rod with the equipment actually available. Tongs halve only that rod's contribution. An unsafe pickup or a missing destination leaves the rod installed, even if refuelling must wait. The operator reports the problem. A floor drop is not a disposal option for installed fuel.
+- Ordinary cleanup, sorting and deconstruction by bots leave used and activated rods alone. A full, unused, inactive rod can still be tidied. When no ready receptacle is available a bot can make space in a full shielded crate by setting one such rod on the floor beside it. A closed crate on the reactor-room floor counts as stored even when empty. It remains available for emergency work.
+- Engineers and assigned operators can collect one oxygenated Hazmat suit and an empty pair of tongs in their spare time. On board they leave at least one shared item of each collected kind. Station staff may take the last one. A compatible bag is preferred. Without space, they can wear a suit if the outer clothing slot is free and breathing conditions allow it, but leave the tongs where they are. This stock rule does not restrict emergency use.
 
 ## Assignments and priorities
 
@@ -88,10 +101,12 @@ The addon assigns informed workers to rod cleanup and decontamination. Each kind
 
 | Activity | Priority |
 | --- | ---: |
-| Treatment | 45 |
+| Treatment | 45–79 |
 | Leak repair | Unchanged from the game |
 | Standard player orders | 60–70 |
-| Rod cleanup | 80 |
+| Known leaking reactor, eligible native repair | At least 78 |
+| Rod cleanup and requested unloading | 80 |
+| Background reactor supplies | 3 |
 | Radiation avoidance | 0–81, based on local intensity and personal risk |
 | Native firefighting, even without radiation | At least 85 if already eligible |
 

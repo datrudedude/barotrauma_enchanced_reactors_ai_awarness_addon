@@ -7,7 +7,7 @@ using Microsoft.Xna.Framework;
 
 namespace EnhancedReactorAI;
 
-internal sealed class EngineerCleanup
+internal sealed partial class EngineerCleanup
 {
     private const double CrateOpenSeconds = 3;
     private const double CrateCloseSeconds = 2;
@@ -65,6 +65,7 @@ internal sealed class EngineerCleanup
     internal bool IsCarrying => Rod.GetRootInventoryOwner() == engineer;
     internal bool CanChangeChoice => !IsConfirming && crateOpenUntil == null;
     internal bool CanUseChoice => (destination == null || CanReceive(destination, Rod, engineer)) &&
+        (PendingUnload == null || deconstructor is not { HasPower: false }) &&
         (ocean == null || ocean.CanUse(engineer));
     internal void MarkFailed()
     {
@@ -143,7 +144,7 @@ internal sealed class EngineerCleanup
         }
         if (Rod.Removed ||
             !OutpostEquipment.IsInSubmarine(Rod, submarine) ||
-            !ExposedRod.IsExposed(Rod) ||
+            !(PendingUnload?.Valid ?? ExposedRod.IsExposed(Rod)) ||
             Rod.GetRootInventoryOwner() is Character owner && owner != engineer &&
                 !owner.IsIncapacitated && !owner.IsHandcuffed)
         {
@@ -166,7 +167,8 @@ internal sealed class EngineerCleanup
             started = true;
             onStart();
         }
-        TryTongs();
+        if (PendingUnload != null && !PrepareTool(suit: true, move)) { return true; }
+        if (PendingUnload == null) { TryTongs(); }
         if (relocation != null)
         {
             if (!IsCarrying)
@@ -196,6 +198,7 @@ internal sealed class EngineerCleanup
         }
         if (ocean != null)
         {
+            if (PendingUnload != null && !PrepareTool(suit: false, move)) { return true; }
             DebugStep = IsCarrying ? "Airlock disposal" : "Pick up rod";
             if (Rod.GetRootInventoryOwner() != engineer)
             {
@@ -221,6 +224,12 @@ internal sealed class EngineerCleanup
             crateReady = true;
         }
 
+        if (PendingUnload != null && !PrepareTool(suit: false, move)) { return true; }
+        if (crate != null && !crate.Inventory.CanBePut(Rod))
+        {
+            DebugStep = "Make room in crate";
+            return MakeSpace(now, destination, crate, move, stop);
+        }
         DebugStep = "Pick up rod";
         if (Rod.GetRootInventoryOwner() != engineer &&
             !OutpostEquipment.CanReachItem(engineer, Rod, allowDepleted: true))
@@ -297,7 +306,7 @@ internal sealed class EngineerCleanup
         return false;
     }
 
-    private bool LoadCrate(double now, Item destination, ItemContainer container, Action stop)
+    private bool LoadCrate(double now, Item destination, ItemContainer container, Action stop, bool freeingSlot = false)
     {
         crateOpenUntil ??= now + CrateOpenSeconds;
         if (destination.ParentInventory != null || crateController == null)
@@ -318,6 +327,17 @@ internal sealed class EngineerCleanup
         selectedCrate = true;
         // A crate removed from a shelf can still be unlocked before the controller opens it.
         if (container.Locked || !container.CanBeSelected || !engineer.CanAccessInventory(container.Inventory)) { return true; }
+        if (freeingSlot)
+        {
+            var spare = SpareRod(container.Inventory);
+            if (spare == null) { return FailCrate(); }
+            spare.Drop(engineer);
+            bool ready = spare.ParentInventory == null && container.Inventory.CanBePut(Rod);
+            DebugTelemetry.Transfer(engineer, spare, destination, "clear crate slot", ready);
+            DeselectCrate();
+            crateOpenUntil = null;
+            return ready || FailCrate();
+        }
         if (!container.Inventory.TryPutItem(Rod, engineer) || Rod.ParentInventory != container.Inventory)
         {
             DebugTelemetry.Transfer(engineer, Rod, destination, "crate", false);
@@ -407,10 +427,13 @@ internal sealed class EngineerCleanup
         if (!tongsRejected && tongs is { Removed: false, OwnInventory: { } grip } && engineer.HasEquippedItem(tongs))
         {
             // A second pickup means the rod escaped this grip during transport.
-            if (!pickedUpWithTongs && grip.CanBePut(Rod) && grip.TryPutItem(Rod, engineer) &&
+            bool fits = !pickedUpWithTongs && grip.CanBePut(Rod);
+            if (fits && !AllowExtraction(true)) { return false; }
+            if (fits && grip.TryPutItem(Rod, engineer) &&
                 Rod.ParentInventory == grip)
             {
                 DebugTelemetry.Transfer(engineer, Rod, tongs, "tongs", true);
+                PendingUnload = null;
                 pickedUpWithTongs = true;
                 if (ResponseTrace.Enabled) { ResponseTrace.Write(() => $"pickup rod={Rod.ID} npc={engineer.ID} tongs={tongs.ID}"); }
                 return true;
@@ -420,11 +443,13 @@ internal sealed class EngineerCleanup
         }
         // This uses the normal pickup interaction and therefore keeps the source mod's burns
         // and inventory restrictions when suitable tools are unavailable.
+        if (!AllowExtraction(false)) { return false; }
         bool pickedUp = ResponseHands.Prepare(engineer, Rod, destination, out _) &&
             Rod.GetComponent<Pickable>()?.Pick(engineer) == true && Rod.GetRootInventoryOwner() == engineer;
         if (ResponseTrace.Enabled) { ResponseTrace.Write(() => $"manual pickup rod={Rod.ID} npc={engineer.ID} success={pickedUp}"); }
         DebugTelemetry.Transfer(engineer, Rod, null, "manual", pickedUp);
-        if (!pickedUp) { MarkFailed(); }
+        if (pickedUp) { PendingUnload = null; }
+        else { MarkFailed(); }
         return pickedUp;
     }
 
@@ -454,7 +479,8 @@ internal sealed class EngineerCleanup
             if (destination.GetComponent<ItemContainer>() is not { } crate ||
                 destination.GetComponent<Controller>() is not { } controller) { return "missing crate component"; }
             if (controller.User is { Removed: false } user && user != engineer) { return "crate in use"; }
-            return crate.Inventory.CanBePut(rod) ? null : "crate full or incompatible";
+            return crate.Inventory.CanBePut(rod) || crate.CanBeContained(rod) && SpareRod(crate.Inventory) != null
+                ? null : "crate full or incompatible";
         }
         if (destination.GetComponent<Deconstructor>()?.InputContainer is not { ContainedItemCount: 0 } input)
         {
