@@ -19,7 +19,7 @@ internal sealed record ResponseTask(TaskKey Key, Func<bool> Valid, Func<IEnumera
     Func<Character, TaskPlan?> Evaluate)
 {
     internal Func<Character, TaskPlan?>? LastResort { get; init; }
-    public float Priority => ResponseObjectives.Priority(Key.Kind);
+    public float Priority => ResponseObjectives.Priority(Key);
     public bool Relevant => !Key.Target.Removed && Valid();
 }
 
@@ -90,7 +90,7 @@ internal sealed partial class ResponseTasks
 
     private bool Claimed(Entity resource, Character? except, TaskKey? current = null)
     {
-        if (personal.Any(p => p.Key.Worker != except && p.Value.Resource == resource)) { return true; }
+        if (personal.Any(p => p.Key.Worker != except && p.Value.Kind != ResponseTaskKind.ReactorSupply && p.Value.Resource == resource)) { return true; }
         int slots = 0;
         foreach (var entry in assignments.Values)
         {

@@ -91,7 +91,7 @@ internal sealed class GeigerReadings
             }
             foreach (var pulse in pulses)
             {
-                if (pulse.Owner != owner || pulse.Level < RadiationLevel.Medium) { continue; }
+                if (pulse.Owner != owner) { continue; }
                 if (pulse.Start < readyAt)
                 {
                     if (Diagnostics.Detailed)

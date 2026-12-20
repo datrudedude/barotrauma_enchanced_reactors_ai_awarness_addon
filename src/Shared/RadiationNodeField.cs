@@ -45,6 +45,23 @@ internal sealed class RadiationNodeField(RadiationNodeField? observed = null)
         return index.TryGetValue(room, out var result) ? result : Array.Empty<WayPoint>();
     }
 
+    // Read the raw index, not In(): diagnostics must never rebuild it.
+    internal object InspectIndex(Hull room)
+    {
+        index.TryGetValue(room, out var points);
+        int live = 0, matched = 0, disabled = 0, removed = 0;
+        foreach (var node in WayPoint.WayPointList)
+        {
+            if (node.SpawnType != SpawnType.Path || node.CurrentHull != room) { continue; }
+            live++;
+            if (points?.Contains(node) == true) { matched++; }
+            if (node.IsDisabled) { disabled++; }
+            if (node.Removed) { removed++; }
+        }
+        return new { indexedCount, liveCount = WayPoint.WayPointList.Count, indexed = points?.Count ?? 0,
+            live, matched, disabled, removed };
+    }
+
     internal static bool Usable(WayPoint node) =>
         !node.Removed && !node.IsDisabled && node.SpawnType == SpawnType.Path;
 

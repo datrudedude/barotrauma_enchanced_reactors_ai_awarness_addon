@@ -46,6 +46,13 @@ internal sealed class CleanupObjective(EngineerCleanup job, Submarine submarine,
             nextAction = now + 0.25;
             if (movement is { Abandon: true, IsCompleted: false })
             {
+                if (Job.SkipFailedTool())
+                {
+                    StopMovement();
+                    assignments.DebugStep(Job);
+                    return;
+                }
+                Job.PendingUnload?.Warn("access");
                 Job.MarkMovementFailed(movement.Target);
                 DebugReason = "PathUnreachable";
                 Cancel();

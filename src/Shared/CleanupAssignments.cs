@@ -29,7 +29,7 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
         active.Values.Where(objective => objective.Submarine.Info.IsOutpost == outposts);
 
     internal void Assign(Item rod, Submarine submarine, IEnumerable<Character> candidates,
-        double now, bool allowOcean = false)
+        double now, bool allowOcean = false, FuelRequest? unload = null)
     {
         if (IsAssigned(rod)) { return; }
         foreach (var key in failed.Keys.Where(key => key.Rod.Removed || key.Responder.Removed || failed[key] <= now).ToArray())
@@ -64,28 +64,29 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
             .ThenBy(npc => planner.Rank(npc, rod))
             .ThenBy(npc => Vector2.DistanceSquared(npc.WorldPosition, planner.For(npc).Place(rod)?.WorldPosition ?? npc.WorldPosition))
             .ThenBy(npc => npc.ID);
-        bool Relevant() => jobs.ContainsKey(rod) || ExposedRod.IsExposed(rod) &&
+        bool Relevant() => jobs.ContainsKey(rod) || (unload != null ? unload.Valid : ExposedRod.IsExposed(rod) &&
             ExposedRod.GetRoom(rod)?.Submarine == submarine &&
             (allowOcean ? ExposedRod.GetCarrier(rod) is not { IsIncapacitated: false, IsHandcuffed: false } :
-                rod.ParentInventory == null && !SubmarineRodResponse.PlayerPresent(ExposedRod.GetRoom(rod)));
+                rod.ParentInventory == null && !SubmarineRodResponse.PlayerPresent(ExposedRod.GetRoom(rod))));
         tasks.Offer(new ResponseTask(new(ResponseTaskKind.RodCleanup, rod),
             Relevant, () => responders, npc => EvaluateCandidate(npc, false))
         {
-            LastResort = allowOcean ? null : npc => EvaluateCandidate(npc, true)
+            LastResort = allowOcean || unload != null ? null : npc => EvaluateCandidate(npc, true)
         });
 
         TaskPlan? EvaluateCandidate(Character responder, bool temporary)
         {
             if (jobs.ContainsKey(rod)) { return tasks.RejectPlan("already assigned"); }
             if (responder.CurrentHull?.Submarine != submarine || ExposedRod.GetRoom(rod) is not { } room ||
-                !planner.Knows(responder, rod, room)) { return tasks.RejectPlan("location changed"); }
+                !(unload?.Valid ?? planner.Knows(responder, rod, room))) { return tasks.RejectPlan("location changed"); }
             if (room.FireSources.Count > 0) { return tasks.RejectPlan("fire in source room"); }
             if (room != responder.CurrentHull && !OutpostEquipment.CanApproach(responder, rod))
             {
                 return tasks.RejectPlan("rod room unsafe or unreachable");
             }
-            if (!temporary && FindDestination(responder, rod, submarine, allowOcean) == null)
+            if (!temporary && FindDestination(responder, rod, submarine, allowOcean, unload: unload) == null)
             {
+                unload?.Warn("storage");
                 return tasks.RejectPlan("no usable destination");
             }
             if (temporary && TemporaryDestination(responder) == null)
@@ -94,14 +95,14 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
             }
             return new TaskPlan(() =>
             {
-                if (jobs.ContainsKey(rod) || room.FireSources.Count > 0 ||
+                if (jobs.ContainsKey(rod) || unload?.Valid == false || room.FireSources.Count > 0 ||
                     room != responder.CurrentHull && !OutpostEquipment.CanApproach(responder, rod)) { return false; }
-                var option = FindDestination(responder, rod, submarine, allowOcean) ??
+                var option = FindDestination(responder, rod, submarine, allowOcean, unload: unload) ??
                     (temporary ? TemporaryDestination(responder) : null);
                 if (option is not { } choice) { return false; }
                 var job = new EngineerCleanup(responder, rod, submarine, choice)
                 {
-                    Protection = protection, Inspect = inspect
+                    Protection = protection, Inspect = inspect, PendingUnload = unload
                 };
                 if (!tasks.Reserve(responder, job, choice.Resources)) { return false; }
                 jobs.Add(rod, job);
@@ -126,13 +127,15 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
     }
 
     private EngineerCleanup.Choice? FindDestination(Character npc, Item rod, Submarine submarine,
-        bool allowOcean, EngineerCleanup? job = null)
+        bool allowOcean, EngineerCleanup? job = null, FuelRequest? unload = null)
     {
         var ai = (HumanAIController)npc.AIController;
         var field = planner.For(npc);
         var origin = job?.IsCarrying == true ? npc.WorldPosition : field.Place(rod)?.WorldPosition ?? npc.WorldPosition;
         Item? destination = null;
+        unload ??= job?.PendingUnload;
         bool needsGear = false;
+        bool needsSpace = false;
         float distance = float.PositiveInfinity;
         foreach (var item in Item.ItemList)
         {
@@ -145,6 +148,10 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
                 failedDestinations.ContainsKey((rod, item)) ? "retry cooldown" :
                 failedApproaches.ContainsKey((rod, npc, item)) ? "worker approach cooldown" :
                 tasks.IsReserved(item, job) ? "reserved" : EngineerCleanup.Rejection(item, rod, npc);
+            if (reason == null && unload != null && item.GetComponent<Deconstructor>() is { HasPower: false })
+            {
+                reason = "no power for unloading";
+            }
             reason ??= room.FireSources.Count != 0 ? "fire" :
                 ai.UnreachableHulls.Contains(room) ? "unreachable" :
                 ai.UnsafeHulls.Contains(room) ? "unsafe room" : null;
@@ -154,14 +161,17 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
                 catch (System.Exception error) { Diagnostics.Fault(error); }
             }
             if (reason != null) { continue; }
-            bool gear = field.NeedsProtection(item, ResponseTaskKind.RodCleanup);
+            bool gear = field.NeedsProtection(item, ResponseObjectives.CleanupPriority);
             float d = Vector2.DistanceSquared(access.WorldPosition, origin);
-            if (destination == null || !gear && needsGear ||
-                gear == needsGear && (d < distance || d == distance && item.ID < destination.ID))
+            bool space = item.Prefab.Identifier == OutpostEquipment.Crate && !item.OwnInventory.CanBePut(rod);
+            if (destination == null || !space && needsSpace ||
+                space == needsSpace && (!gear && needsGear ||
+                    gear == needsGear && (d < distance || d == distance && item.ID < destination.ID)))
             {
                 destination = item;
                 distance = d;
                 needsGear = gear;
+                needsSpace = space;
             }
         }
         if (destination != null) { return new(destination, null); }
@@ -201,6 +211,7 @@ internal sealed class CleanupAssignments(ProtectionGear protection, ThreatEvents
         if (FindDestination(job.Responder, job.Rod, station, station.Info.IsOutpost, job) is not { } replacement ||
             !tasks.Reserve(job.Responder, job, replacement.Resources))
         {
+            job.PendingUnload?.Warn("storage");
             active[job.Responder].DebugReason = "no replacement destination";
             return false;
         }

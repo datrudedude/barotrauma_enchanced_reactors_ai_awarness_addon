@@ -87,9 +87,12 @@ internal sealed partial class OutpostScenarios
             var occupiedBy = new HashSet<string>();
             var handoffs = new Dictionary<int, int>();
             bool combatHandoff = false;
+            bool multiSourceReport = false, reportLearned = false;
+            bool fireReported = false, clearReported = false;
             int id = 0;
             var codes = new HashSet<string>();
             bool armoryAllowed = false, armoryRejected = false, moved = false;
+            bool missingIndex = false;
             var symptomSources = new HashSet<int>();
             var patients = new HashSet<int>();
             var treatments = new HashSet<int>();
@@ -101,6 +104,7 @@ internal sealed partial class OutpostScenarios
             bool blockedPath = false, failedGear = false;
             bool closed = false, reopened = false;
             bool loadedReactor = false, rejectedReactor = false;
+            bool queuedSupply = false, noStockSlot = false, stockFailure = false;
             bool observedSymptoms = false, delayedPatient = false;
             var landings = new HashSet<string>();
             while (lines.ReadLine() is { } line)
@@ -109,6 +113,21 @@ internal sealed partial class OutpostScenarios
                 var e = doc.RootElement;
                 string code = e.GetProperty("code").GetString()!;
                 codes.Add(code);
+                if (code == "outpost.stock")
+                {
+                    var stock = e.GetProperty("data");
+                    int stockRound = stock.GetProperty("round").GetInt32();
+                    Check(stockRound is >= 1 and <= 3 && stockRound > stock.GetProperty("existing").GetInt32(),
+                        "Stock attempted an unnecessary supply.");
+                    queuedSupply |= stock.GetProperty("result").GetString() == "queued";
+                    noStockSlot |= stock.GetProperty("result").GetString() == "no slot";
+                }
+                if (code == "outpost.stockFailed")
+                {
+                    var failure = e.GetProperty("data");
+                    stockFailure |= failure.GetProperty("stage").GetString() == "queue" &&
+                        failure.GetProperty("type").GetString() == nameof(InvalidOperationException);
+                }
                 if (code == "travel.gear")
                 {
                     var data = e.GetProperty("data");
@@ -135,6 +154,13 @@ internal sealed partial class OutpostScenarios
                     Check(data.TryGetProperty("left", out _) && data.TryGetProperty("right", out _), "Missing hand state.");
                 }
                 Check(code is not ("fire.retry" or "fire.knowledge" or "leak.step" or "emergency.air"), "Retired event.");
+                if (code == "reactor.repairSkill")
+                {
+                    var data = e.GetProperty("data");
+                    Check(!level.Equals("Basic", StringComparison.OrdinalIgnoreCase) &&
+                        data.GetProperty("native").GetSingle() == AIObjectiveRepairItems.RequiredSuccessFactor &&
+                        data.GetProperty("threshold").GetSingle() == 0, "Incorrect autonomous repair skill threshold.");
+                }
                 if (code == "fire.priority")
                 {
                     var data = e.GetProperty("data");
@@ -210,7 +236,9 @@ internal sealed partial class OutpostScenarios
                             Check(e.GetProperty("npcId").GetInt32() == replacement, "Handoff went to a different worker.");
                         }
                         Check(decision.GetProperty("assignment").GetInt64() > 0 &&
-                            decision.GetProperty("priority").GetDouble() is 45 or 80 &&
+                            (decision.GetProperty("kind").GetString() == "Treatment"
+                                ? decision.GetProperty("priority").GetDouble() is >= 45 and <= 79
+                                : decision.GetProperty("priority").GetDouble() == 80) &&
                             !decision.TryGetProperty("exposure", out _), "Invalid priority or stale forecast.");
                     }
                 }
@@ -267,6 +295,25 @@ internal sealed partial class OutpostScenarios
                     var selected = e.GetProperty("data");
                     Check(selected.GetProperty("level").GetDouble() >= 0 && !selected.TryGetProperty("limit", out _),
                         "Invalid local refuge assessment.");
+                    var search = selected.GetProperty("search");
+                    bool basic = level.Equals("Basic", StringComparison.OrdinalIgnoreCase);
+                    Check((search.ValueKind == JsonValueKind.Null) == basic, "Wrong refuge search detail level.");
+                    if (!basic)
+                    {
+                        int evaluated = search.GetProperty("evaluated").GetInt32();
+                        Check(search.GetProperty("indexed").GetInt32() >= evaluated &&
+                            evaluated >= search.GetProperty("insufficient").GetInt32(), "Invalid refuge search counts.");
+                        var audit = search.GetProperty("startIndex");
+                        if (audit.ValueKind == JsonValueKind.Object)
+                        {
+                            Check(level.Equals("Diagnostic", StringComparison.OrdinalIgnoreCase) &&
+                                selected.GetProperty("hold").GetBoolean() &&
+                                search.GetProperty("currentNode").ValueKind == JsonValueKind.Null, "Unexpected index audit.");
+                            missingIndex |= audit.GetProperty("live").GetInt32() > 0 &&
+                                audit.GetProperty("indexed").GetInt32() == 0 && evaluated == 0 &&
+                                audit.GetProperty("liveCount").GetInt32() == audit.GetProperty("indexedCount").GetInt32();
+                        }
+                    }
                 }
                 if (code == "path.radiation")
                 {
@@ -358,6 +405,19 @@ internal sealed partial class OutpostScenarios
                 }
                 if (code == "threat.corpse") { Check(e.GetProperty("threatId").TryGetInt32(out _), "Lost corpse threat ID."); }
                 if (code == "treatment.posture") { Check(e.GetProperty("attemptId").TryGetInt32(out _), "Lost treatment attempt ID."); }
+                if (code == "radiation.playerReport")
+                {
+                    var data = e.GetProperty("data");
+                    multiSourceReport |= data.GetProperty("sources").GetInt32() >= 2 &&
+                        data.GetProperty("recipients").GetInt32() >= 2;
+                    Check(data.GetProperty("fireReportSent").GetBoolean(), "Native fire report was not forwarded.");
+                    fireReported |= data.GetProperty("fires").GetInt32() > 0;
+                    clearReported |= data.GetProperty("fires").GetInt32() == 0;
+                }
+                if (code == "knowledge.learn" && e.GetProperty("data").GetProperty("method").GetString() == "PlayerReport")
+                {
+                    reportLearned = true;
+                }
                 if (code == "geiger.state") { Check(diagnostic, "Counter transitions require Diagnostic."); }
                 if (code == "geiger.match")
                 {
@@ -389,9 +449,27 @@ internal sealed partial class OutpostScenarios
                 Check(e.GetProperty("eventId").GetInt32() == ++id && readable.ReadLine()!.Contains($"#{id} {code} ") &&
                     e.GetProperty("roundId").GetString() == meta.RootElement.GetProperty("roundId").GetString(), "Broken event sequence.");
             }
+            if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") == "outpost stock:")
+            {
+                Check(queuedSupply && noStockSlot && stockFailure, "Missing partial stock or isolated failure evidence.");
+            }
+            if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") is "fuel work:" or "autonomous reactor repair")
+            {
+                Check(codes.Contains("reactor.repairReport"), "Missing accepted reactor repair report.");
+                if (!level.Equals("Basic", StringComparison.OrdinalIgnoreCase))
+                {
+                    Check(codes.Contains("reactor.repairSkill") && codes.Contains("reactor.priority"),
+                        "Missing reactor skill threshold or repair priority.");
+                }
+            }
             if (!level.Equals("Basic", StringComparison.OrdinalIgnoreCase))
             {
                 string? filter = Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER");
+                if (filter == "fuel work:")
+                {
+                    Check(codes.IsSupersetOf(new[] { "reactor.priority", "reactor.unload", "reactor.warning",
+                        "reactor.forecast", "reactor.reserve" }), "Missing fuel handling or repair decisions.");
+                }
                 if (filter == "protection:")
                 {
                     Check(suitRejections.IsSupersetOf(new[] { "pickup requires diving gear", "insufficient oxygen",
@@ -408,6 +486,8 @@ internal sealed partial class OutpostScenarios
                 }
                 if (filter == "node field:")
                 {
+                    Check(!level.Equals("Diagnostic", StringComparison.OrdinalIgnoreCase) || missingIndex,
+                        "Missing same-count waypoint index fault in the report.");
                     Check(codes.Contains("radiation.node") && codes.Contains("refuge.selected") &&
                         codes.Contains("refuge.end"), "Missing node or withdrawal evidence.");
                 }
@@ -467,6 +547,13 @@ internal sealed partial class OutpostScenarios
                         codes.Contains("exposure.contact"), "Missing dose evidence.");
                 }
                 Check(codes.Contains("speech.allowed") && codes.Contains("speech.dropped"), "Missing speech quota outcomes.");
+            }
+            if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") == "radiation report:")
+            {
+                Check(fireReported && clearReported, "Missing player reports with and without fire.");
+                Check(codes.Contains("fire.rodAlert"), "Missing native fire alert from rod knowledge.");
+                Check(multiSourceReport && reportLearned == !level.Equals("Basic", StringComparison.OrdinalIgnoreCase),
+                    "Missing crew report or wrong knowledge detail level.");
             }
             if (Environment.GetEnvironmentVariable("ENHANCED_REACTOR_SCENARIO_FILTER") == "hybrid:")
             {

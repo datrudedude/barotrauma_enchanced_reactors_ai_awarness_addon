@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Barotrauma;
+using Barotrauma.Items.Components;
 using Microsoft.Xna.Framework;
 
 namespace EnhancedReactorAI;
@@ -171,7 +172,7 @@ internal sealed partial class IndirectRadiationResponse
 
     internal bool HasKnownSourceNearby(Character npc, Hull room) => listeners.TryGetValue(npc, out var listener) &&
         listener.Scope == Scope(room) && listener.Known.Values.Any(known => !known.ClearedLocation &&
-            known.LastSeen.Level >= RadiationLevel.Medium && (known.Place.Room == room ||
+            known.LastSeen.Level >= RadiationLevel.Low && (known.Place.Room == room ||
                 (known.Threat.Key.Kind == RadiationThreatKind.ExposedRod
                     ? known.Threat.Key.Entity is Item rod && ExposedRod.GetCarrier(rod) != npc &&
                       Vector2.DistanceSquared(npc.WorldPosition, known.Place.WorldPosition) <=
@@ -230,6 +231,46 @@ internal sealed partial class IndirectRadiationResponse
         return rod.GetRootInventoryOwner() == npc && inspected.Any(entry => entry.Observer == npc && entry.Rod == rod);
     }
 
+    internal bool KnowsLeak(Character npc, Item reactor) =>
+        listeners.TryGetValue(npc, out var listener) && listener.Scope == Scope(npc.CurrentHull) &&
+        listener.Known.GetValueOrDefault(new(RadiationThreatKind.GeigerDetected, reactor)) is { } known &&
+        known.LeakingReactor(listener.Scope) != null;
+
+    private void ObserveReactors()
+    {
+        foreach (var component in Powered.PoweredList)
+        {
+            if (component is not Reactor reactor || reactor.Item is not
+                { Removed: false, ParentInventory: null, CurrentHull: { } room, OwnInventory: not null } item ||
+                Scope(room) is not { } scope) { continue; }
+            var key = new ThreatKey(RadiationThreatKind.GeigerDetected, item);
+            threats.TryGetValue(key, out var previous);
+            var level = item.ConditionPercentage < 75
+                ? RadiationSources.ReactorLeak(item, reactor.AvailableFuel, item.OwnInventory.AllItems)
+                : RadiationLevel.Quiet;
+            if (level == RadiationLevel.Quiet && previous == null) { continue; }
+            var witnesses = Character.CharacterList.Where(npc => CanListen(npc, scope) && !npc.IsIncapacitated &&
+                GeigerSuspicion.IsVisibleNearby(npc, item, room)).ToArray();
+            if (witnesses.Length == 0) { continue; }
+            if (level != RadiationLevel.Quiet)
+            {
+                var observation = new RadiationThreat(key, ThreatPlace.At(room, item.WorldPosition), 1000, level)
+                    { Profile = RadiationSourceProfile.Sample(item, 1000, level) };
+                RecordObservation(observation, scope, witnesses, Timing.TotalTimeUnpaused, ObservationMethod.Visual);
+                continue;
+            }
+
+            // A witness can verify the repair without a counter. Losing sight is not an all-clear.
+            if (previous == null) { continue; }
+            foreach (var npc in witnesses) { ClearKnowledge(npc, previous, previous.Place, false); }
+            if (previous.Cleared || ThreatReports.SelectReporter(witnesses, scope) is not { } speaker) { continue; }
+            previous.Cleared = true;
+            var resolved = new ThreatResolved(previous.Current);
+            events.Publish(resolved);
+            reports.Publish(resolved, speaker, scope);
+        }
+    }
+
     private void ObserveRods(CleanupAssignments cleanup)
     {
         var rods = sources.Rods;
@@ -263,6 +304,7 @@ internal sealed partial class IndirectRadiationResponse
         if (GameMain.GameSession is not { RoundEnding: false } || Level.Loaded == null) { return; }
         reports.BeginSample();
         ObserveRods(cleanup);
+        ObserveReactors();
         readings ??= new GeigerReadings();
         if (readings.Available)
         {
@@ -289,13 +331,13 @@ internal sealed partial class IndirectRadiationResponse
                 history.LastNearAt = now;
                 history.LastNearPlace = near;
             }
-            if (level < RadiationLevel.Medium)
+            if (level == RadiationLevel.Quiet)
             {
                 nextMeasurement.Remove(counter);
                 continue;
             }
             var freshLevel = readings.FreshLevelAt(counter);
-            if (freshLevel < RadiationLevel.Medium || now < nextMeasurement.GetValueOrDefault(counter) ||
+            if (freshLevel == RadiationLevel.Quiet || now < nextMeasurement.GetValueOrDefault(counter) ||
                 Scope(carrier.CurrentHull) is not { } scope) { continue; }
             nextMeasurement[counter] = now + 1;
             Measure(counter, carrier, scope, freshLevel, now);
@@ -502,6 +544,39 @@ internal sealed partial class IndirectRadiationResponse
         Vector2.DistanceSquared(source.WorldPosition, carrier.WorldPosition) <= range * range &&
         Scope(carrier.CurrentHull) is { } scope && Scope(source.CurrentHull) == scope;
 
+    internal void ReportRoom(Character player, Hull room)
+    {
+        if (Scope(room) is not { } scope) { return; }
+        var crew = Character.CharacterList.Where(npc => CanListen(npc) && npc.TeamID == player.TeamID &&
+            Scope(npc.CurrentHull) == scope).ToArray();
+        int count = 0;
+        var rods = sources.Rods;
+        foreach (var source in RadiationSources.Capture(rods))
+        {
+            if (CurrentPlace(source.Entity) is not { } place || place.Room != room) { continue; }
+            var observation = source.IsRod ? rods[(Item)source.Entity].Description :
+                new RadiationThreat(source.Key, place, source.Range, source.Level)
+                { Profile = RadiationSourceProfile.Sample(source.Entity, source.Range, source.Level) };
+            RecordObservation(observation, scope, crew, Timing.TotalTimeUnpaused, ObservationMethod.PlayerReport);
+            count++;
+        }
+        // Use the native AI report path, not a second crew order or map marker.
+        bool fireReportSent = OrderPrefab.Prefabs.TryGet("reportfire".ToIdentifier(), out var fire);
+        if (fireReportSent)
+        {
+            HumanAIController.ReportProblem(player, new Order(fire, room, targetItem: null, orderGiver: player), room);
+        }
+        if (Diagnostics.Enabled)
+        {
+            try
+            {
+                DebugTelemetry.Current?.Record("radiation.playerReport", player, room,
+                    new { sources = count, recipients = crew.Length, fireReportSent, fires = room.FireSources.Count });
+            }
+            catch (Exception error) { Diagnostics.Fault(error); }
+        }
+    }
+
     private Threat Observe(ThreatKey key, ThreatPlace place, Submarine scope, Character[] witnesses, RadiationLevel level,
         float range, double now, (ExposedRod Source, bool CleanupCarrier)? sighting = null) =>
         RecordObservation(new RadiationThreat(key, place, range, level), scope, witnesses, now,
@@ -554,6 +629,7 @@ internal sealed partial class IndirectRadiationResponse
         }
         if (change != null && key.Kind != RadiationThreatKind.ExposedRod) { events.Publish(change); }
 
+        if (method == ObservationMethod.PlayerReport) { return threat; }
         var speaker = ThreatReports.SelectReporter(witnesses, scope);
         if (speaker == null) { return threat; }
         bool announce;
@@ -730,6 +806,43 @@ internal sealed partial class IndirectRadiationResponse
         if (npc.AIController is not HumanAIController ai || npc.CurrentHull is not { } room) { return; }
         foreach (var known in listener.Known.Values)
         {
+            // Autonomous repair loops require a report. Vanilla only reports below
+            // half the repair threshold. Offer the known leak to this listener's
+            // own loops, including ones created after the sighting. AddTarget
+            // deduplicates and can reject a room with fire until a later update.
+            if (known.LeakingReactor(listener.Scope) is { } reactor)
+            {
+                foreach (var goal in ai.ObjectiveManager.Objectives)
+                {
+                    if (goal is not AIObjectiveRepairItems { Abandon: false } repairs) { continue; }
+                    bool added = repairs.AddTarget(reactor);
+                    if (added && Diagnostics.Enabled)
+                    {
+                        try
+                        {
+                            DebugTelemetry.Current?.Record("reactor.repairReport", npc, reactor, new
+                            {
+                                room = known.Place.Room.ID, objective = repairs.Identifier.Value,
+                                electrical = Diagnostics.Detailed ? npc.GetSkillLevel("electrical".ToIdentifier()) : (float?)null
+                            });
+                        }
+                        catch (Exception error) { Diagnostics.Fault(error); }
+                    }
+                }
+            }
+            // Only alert this listener. A stale sighting must not reveal a rod's new room.
+            if (known.Threat.Key.Kind == RadiationThreatKind.ExposedRod && !known.ClearedLocation &&
+                known.Place.Room is { FireSources.Count: > 0 } fireRoom && Scope(fireRoom) == listener.Scope &&
+                known.Threat.Key.Entity is Item rod && sources.Rods.TryGetValue(rod, out var source) &&
+                source.Room == fireRoom)
+            {
+                bool added = ai.ObjectiveManager.GetObjective<AIObjectiveExtinguishFires>()?.AddTarget(fireRoom) == true;
+                if (added && Diagnostics.Enabled)
+                {
+                    try { DebugTelemetry.Current?.Record("fire.rodAlert", npc, rod, new { room = fireRoom.ID }); }
+                    catch (Exception error) { Diagnostics.Fault(error); }
+                }
+            }
             if (known.Threat.Key.Kind != RadiationThreatKind.ExposedRod &&
                 known.Threat.Key.Entity is { } entity && CurrentPlace(entity) is { } current &&
                 (current.Room != known.Place.Room || Vector2.DistanceSquared(current.Offset, known.Place.Offset) > 16 * 16) &&
@@ -943,6 +1056,12 @@ internal sealed partial class IndirectRadiationResponse
         internal ThreatPlace PlanningPlace => Threat.Key.Entity is Character or Item && !RadiationSources.IsAreaEmitter(Threat.Key.Entity)
             ? Movement.Stable : Place;
         internal bool ClearedLocation;
+
+        internal Item? LeakingReactor(Submarine scope) =>
+            !ClearedLocation && LastSeen.Level > RadiationLevel.Quiet &&
+            Threat.Key is { Kind: RadiationThreatKind.GeigerDetected, Entity: Item { Removed: false } item } &&
+            item.GetComponent<Reactor>() != null && item.CurrentHull == Place.Room && Scope(Place.Room) == scope
+                ? item : null;
     }
 
     private sealed class Listener(Submarine scope)

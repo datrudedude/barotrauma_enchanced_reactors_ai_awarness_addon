@@ -14,6 +14,7 @@ public sealed class Plugin : IBarotraumaPlugin
     private readonly ResponseTasks tasks;
     private readonly ProtectionGear protection;
     private readonly CleanupAssignments cleanup;
+    private readonly FuelHandling fuel;
     private readonly NpcGeigerCounters npcCounters;
     private readonly Decontamination decontamination;
 #if CLIENT && DEBUG
@@ -35,6 +36,7 @@ public sealed class Plugin : IBarotraumaPlugin
         avoidance.Planner = planner;
         tasks.Radiation = new RadiationPolicy(planner, tasks, protection, events, radiationResponse.Merchants);
         cleanup = new CleanupAssignments(protection, events, tasks, radiationResponse.InspectInventory, planner);
+        fuel = new FuelHandling(cleanup);
         decontamination = new Decontamination(radiationResponse, protection, cleanup, tasks, planner);
         tasks.PatientChanged = decontamination.RequestReview;
         radiationResponse.IsAwaitingSelfTreatment = decontamination.IsAwaitingSelfTreatment;
@@ -141,6 +143,8 @@ public sealed class Plugin : IBarotraumaPlugin
         if (GameMain.GameSession is { RoundEnding: false } && Level.Loaded != null)
         {
             RadiationHooks.Active = tasks.Radiation;
+            RadiationHooks.Reports = radiationResponse;
+            RadiationHooks.Fuel = fuel;
             Diagnostics.Tick();
             tasks.Radiation.Update();
             tasks.Update();
@@ -151,6 +155,7 @@ public sealed class Plugin : IBarotraumaPlugin
             submarineResponse.Update(deltaTime);
             decontamination.Update();
             npcCounters.Update();
+            fuel.Update();
             tasks.Schedule();
             tasks.ReleaseUnusedEquipment();
         }
@@ -183,6 +188,7 @@ public sealed class Plugin : IBarotraumaPlugin
         radiationResponse.Reset();
         avoidance.Reset();
         threats.Reset();
+        fuel.Reset();
         cleanup.ResetFailures();
         tasks.Reset();
         if (!keepOutpostStock) { protection.Reset(); }

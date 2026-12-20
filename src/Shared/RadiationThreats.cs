@@ -63,8 +63,10 @@ internal sealed record ExposedRod(Item Rod, Hull? Room, Character? Carrier, Radi
             (container.GetComponent<Reactor>() == null && !IsShielding(container));
     }
 
+    internal static bool IsNew(Item rod) => HasFuel(rod) && rod.IsFullCondition && !IsActive(rod);
+
     // A migration prefab may inherit an active tag from a save. It has no rod radiation effects.
-    private static bool IsRod(Item item) => !item.Removed && item.HasTag(FuelRod) &&
+    internal static bool IsRod(Item item) => !item.Removed && item.HasTag(FuelRod) &&
         !(item.Prefab.HideInMenus && item.Prefab.Tags.Contains(Cartridge));
 
     internal static bool IsActive(Item rod) => IsRod(rod) && rod.HasTag(ActiveRod);

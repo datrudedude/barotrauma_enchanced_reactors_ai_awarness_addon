@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <infotexts language="English" translatedname="English">
+  <ordername.reporterairadiation>Report radiation</ordername.reporterairadiation>
+  <orderdialog.reporterairadiation>Radiation in [roomname]!</orderdialog.reporterairadiation>
   <enhancedreactorai.warning>Active fuel rod! Secure it in a shielded crate or leave the station!</enhancedreactorai.warning>
   <enhancedreactorai.warning.crate>That rod is radioactive! Put it in a shielded crate!</enhancedreactorai.warning.crate>
   <enhancedreactorai.warning.leave>Radiation! Get that rod off the station!</enhancedreactorai.warning.leave>
@@ -15,4 +17,10 @@
   <enhancedreactorai.decon.shower.finished>I'm clear of contamination.</enhancedreactorai.decon.shower.finished>
   <enhancedreactorai.decon.spray.started>I'm starting decontamination on [target].</enhancedreactorai.decon.spray.started>
   <enhancedreactorai.decon.spray.finished>Decontamination complete for [target].</enhancedreactorai.decon.spray.finished>
+  <enhancedreactorai.reactor.storage>No safe place to put the spent rod. Leaving it in the reactor.</enhancedreactorai.reactor.storage>
+  <enhancedreactorai.reactor.risk>Too much radiation to unload this rod safely.</enhancedreactorai.reactor.risk>
+  <enhancedreactorai.reactor.access>I can’t reach the spent rod safely.</enhancedreactorai.reactor.access>
+  <enhancedreactorai.reactor.full>All slots contain usable fuel. I’m leaving it in place.</enhancedreactorai.reactor.full>
+  <enhancedreactorai.reactor.refuel>I can’t refuel the reactor.</enhancedreactorai.reactor.refuel>
+  <enhancedreactorai.reactor.overheat>Reactor overheating! Check the fuel load!</enhancedreactorai.reactor.overheat>
 </infotexts>

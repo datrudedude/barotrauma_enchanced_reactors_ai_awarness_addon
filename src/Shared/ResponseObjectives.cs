@@ -6,6 +6,9 @@ namespace EnhancedReactorAI;
 
 internal static class ResponseObjectives
 {
+    internal const float CleanupPriority = 80;
+    internal const float CounterPriority = 3;
+
     // Classify the root, never a GoTo nested under an order or an emergency.
     internal static bool Background(Character npc, AIObjectiveManager manager, AIObjective goal)
     {
@@ -23,11 +26,14 @@ internal static class ResponseObjectives
         };
     }
 
-    internal static float Priority(ResponseTaskKind kind) => kind switch
+    internal static float TreatmentPriority(Character patient) =>
+        Math.Min(79, 45 + 0.34f * RadiationSources.Contamination(patient));
+
+    internal static float Priority(TaskKey key) => key.Kind switch
     {
-        ResponseTaskKind.Treatment => 45,
-        ResponseTaskKind.RodCleanup => 80,
-        ResponseTaskKind.CounterPickup => 3,
+        ResponseTaskKind.Treatment => TreatmentPriority((Character)key.Target),
+        ResponseTaskKind.RodCleanup => CleanupPriority,
+        ResponseTaskKind.CounterPickup or ResponseTaskKind.ReactorSupply => CounterPriority,
         _ => 0
     };
 

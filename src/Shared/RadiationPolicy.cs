@@ -149,6 +149,9 @@ internal sealed partial class RadiationPolicy
         return skipped;
     }
 
+    internal bool TargetBlocked(AIObjective goal, Entity target, float priority) =>
+        excluded.Count != 0 && excluded.TryGetValue(Identity(goal, target), out var block) && priority < block.Required;
+
     // Priority reads only inspect existing decisions. Never search for gear or mutate a loop here.
     internal bool Suppressed(AIObjective goal, float priority)
     {
@@ -158,14 +161,12 @@ internal sealed partial class RadiationPolicy
             bool any = false;
             foreach (var item in goal.SubObjectives)
             {
-                if (Target(goal, item) is not { } target || !IsBlocked(target)) { return false; }
+                if (Target(goal, item) is not { } target || !TargetBlocked(goal, target, priority)) { return false; }
                 any = true;
             }
             return any;
         }
-        return Target(goal, goal.CurrentSubObjective) is { } direct && IsBlocked(direct);
-
-        bool IsBlocked(Entity entity) => excluded.TryGetValue(Identity(goal, entity), out var block) && priority < block.Required;
+        return Target(goal, goal.CurrentSubObjective) is { } direct && TargetBlocked(goal, direct, priority);
     }
 
     internal bool Eligible(Character npc, TaskKey key, float priority)

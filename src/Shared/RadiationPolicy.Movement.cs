@@ -207,6 +207,15 @@ internal sealed partial class RadiationPolicy
         return false;
     }
 
+    internal Item? UnloadSuit(Character npc, Item rod)
+    {
+        var work = new Work(Assigned(npc, new(ResponseTaskKind.RodCleanup, rod)), ResponseObjectives.CleanupPriority, true);
+        var field = planner.For(npc);
+        return FindSuit(work, field, field.Target(rod), BreathingFor(work, ExposedRod.GetRoom(rod)));
+    }
+
+    internal bool CanExtract(Character npc, Item rod, bool tongs) => planner.CanExtract(npc, rod, tongs);
+
     private Item? FindSuit(Work work, Field field, Danger danger, BreathingNeeds needs,
         bool local = false, Item? skip = null)
     {

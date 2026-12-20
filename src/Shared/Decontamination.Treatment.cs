@@ -568,7 +568,7 @@ internal sealed partial class Decontamination
                 }
                 var selected = landing != null && IsSuitable(landing) ? landing :
                     WayPoint.WayPointList.Where(IsSuitable)
-                        .OrderBy(point => coordinator.planner.For(character).NeedsProtection(point, ResponseTaskKind.Treatment))
+                        .OrderBy(point => coordinator.planner.For(character).NeedsProtection(point, ResponseObjectives.TreatmentPriority(Target)))
                         .ThenBy(point => Vector2.DistanceSquared(character.WorldPosition, point.WorldPosition)).FirstOrDefault();
                 if (selected == null)
                 {

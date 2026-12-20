@@ -3,7 +3,7 @@ using Barotrauma;
 
 namespace EnhancedReactorAI;
 
-internal enum ObservationMethod { Visual, Geiger, Symptoms, KnownExposure, PlayerSymptoms, PlayerExposure, Report }
+internal enum ObservationMethod { Visual, Geiger, Symptoms, KnownExposure, PlayerSymptoms, PlayerExposure, Report, PlayerReport }
 
 // Personal exposure outlives the encounter. It does not grant knowledge of the cause.
 internal sealed class RadiationAwareness(Character observer, Character patient)

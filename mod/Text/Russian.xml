@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <infotexts language="Russian" translatedname="Русский">
+  <ordername.reporterairadiation>Сообщить о радиации</ordername.reporterairadiation>
+  <orderdialog.reporterairadiation>Радиация в отсеке [roomname]!</orderdialog.reporterairadiation>
   <enhancedreactorai.warning>Активный топливный стержень! Уберите его в защитный ящик или покиньте станцию!</enhancedreactorai.warning>
   <enhancedreactorai.warning.crate>Этот стержень фонит! Уберите его в защитный ящик!</enhancedreactorai.warning.crate>
   <enhancedreactorai.warning.leave>Радиация! Унесите стержень со станции!</enhancedreactorai.warning.leave>
@@ -15,4 +17,10 @@
   <enhancedreactorai.decon.shower.finished>Обработка в душе завершена. Заражение снято.</enhancedreactorai.decon.shower.finished>
   <enhancedreactorai.decon.spray.started>Начинаю обработку деконсолом. Цель — [target].</enhancedreactorai.decon.spray.started>
   <enhancedreactorai.decon.spray.finished>Обработка деконсолом завершена. Заражение снято у цели «[target]».</enhancedreactorai.decon.spray.finished>
+  <enhancedreactorai.reactor.storage>Некуда безопасно убрать отработанный стержень. Оставляю его в реакторе.</enhancedreactorai.reactor.storage>
+  <enhancedreactorai.reactor.risk>Слишком сильное излучение, стержень не вынимаю.</enhancedreactorai.reactor.risk>
+  <enhancedreactorai.reactor.access>Не могу безопасно достать отработанный стержень.</enhancedreactorai.reactor.access>
+  <enhancedreactorai.reactor.full>Все слоты заняты рабочим топливом. Оставляю его в реакторе.</enhancedreactorai.reactor.full>
+  <enhancedreactorai.reactor.refuel>Не могу дозаправить реактор.</enhancedreactorai.reactor.refuel>
+  <enhancedreactorai.reactor.overheat>Реактор перегревается! Проверьте загрузку топлива!</enhancedreactorai.reactor.overheat>
 </infotexts>

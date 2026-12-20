@@ -124,6 +124,117 @@ internal sealed partial class OutpostScenarios
         Check(Knows(witness, emitter), "The reported source expired while the counter was drained.");
     }
 
+    private static void ReportRadiation(Character player, Hull hull)
+    {
+        var prefab = OrderPrefab.Prefabs["reporterairadiation".ToIdentifier()];
+        Check(prefab.IsReport && prefab.IsVisibleAsReportButton, "Missing native radiation report button.");
+        var order = new Order(prefab, hull, targetItem: null, orderGiver: player);
+        GameMain.GameSession!.CrewManager!.AddOrder(order, order.FadeOutTime);
+    }
+
+    private void PlayerRadiationReport()
+    {
+        var hull = GetSubmarineRoom();
+        var other = Hull.HullList.Where(h => h.Submarine == hull.Submarine && h.WaterPercentage < 5)
+            .MaxBy(h => Vector2.DistanceSquared(h.WorldPosition, hull.WorldPosition))!;
+        var player = SpawnCharacter("captain", 0, player: true, compartment: hull);
+        var local = SpawnCharacter("engineer", 35, compartment: hull);
+        var remote = SpawnCharacter("assistant", 0, compartment: other);
+        var item = SpawnItem("irradiator".ToIdentifier(), 60, hull);
+        var outside = SpawnItem("irradiator".ToIdentifier(), 0, other);
+        Contaminate(player, 18);
+        Check(!Knows(remote, player) && !Knows(remote, item), "The remote bot already knew the sources.");
+        ReportRadiation(player, hull);
+        foreach (var npc in new[] { local, remote })
+        {
+            Check(Knows(npc, player) && Knows(npc, item) && !Knows(npc, outside), "Wrong report scope.");
+        }
+        Contaminate(local, 18);
+        ReportRadiation(player, hull);
+        Check(Knows(remote, local), "Refreshing the active marker missed the new source.");
+    }
+
+    private void PlayerReportFire(bool reignite)
+    {
+        var hull = GetSubmarineRoom();
+        var start = NearbyRoom(hull);
+        var player = SpawnCharacter("captain", 0, player: true, compartment: start);
+        var worker = SpawnCharacter("engineer", 0, compartment: start);
+        worker.GodMode = true;
+        var manager = ((HumanAIController)worker.AIController).ObjectiveManager;
+        var storage = reignite ? Hull.HullList.First(h => h.Submarine == hull.Submarine && h.RoomName == "roomname.armory") : start;
+        if (reignite)
+        {
+            var card = SpawnItem("idcard".ToIdentifier(), 0, start);
+            Check(worker.Inventory.TryPutItem(card, worker, card.AllowedSlots), "Missing crew ID card.");
+        }
+        var crate = SpawnItem(CrateId, 40, storage);
+        var extinguisher = HoldExtinguisher(worker);
+        Until(() => manager.GetObjective<AIObjectiveExtinguishFires>() != null, 5, "No native fire loop.");
+        manager.WaitTimer = 0;
+        var loop = manager.GetObjective<AIObjectiveExtinguishFires>()!;
+        var rod = SpawnItem(SpentRodId, 0, hull);
+        ReportRadiation(player, hull);
+        Check(!loop.ReportedTargets.Contains(hull), "A radiation report invented a fire.");
+        var fire = new FireSource(RoomCenter(hull), hull)
+            { Size = new Vector2(65, 30), DamagesCharacters = false, DamagesItems = false };
+        try
+        {
+            float charge = extinguisher.Condition;
+            int markers = GameMain.GameSession!.CrewManager!.ActiveOrders.Count;
+            ReportRadiation(player, hull);
+            ReportRadiation(player, hull);
+            Check(loop.ReportedTargets.Contains(hull) && GameMain.GameSession.CrewManager.ActiveOrders.Count == markers,
+                "Refreshing the report missed the fire or added another marker.");
+            RunPluginUpdate();
+            Check(CleanupObjective(worker) == null, "Pickup started in a burning room.");
+            Until(() => extinguisher.Condition < charge, 20, "The worker did not fight the reported fire.");
+            Until(() => fire.Removed, 12, "The reported fire did not go out.");
+            if (reignite)
+            {
+                Until(() => CleanupObjective(worker) != null && worker.CurrentHull == storage,
+                    15, "No crate trip after the first all-clear.");
+                loop = manager.GetObjective<AIObjectiveExtinguishFires>()!;
+                Check(!loop.ReportedTargets.Contains(hull), "The original fire target is still known.");
+                fire = new FireSource(RoomCenter(hull), hull)
+                    { Size = new Vector2(65, 30), DamagesCharacters = false, DamagesItems = false };
+                // Advance only the addon: no native sighting or second player report.
+                RunPluginUpdate();
+                Check(loop.ReportedTargets.Contains(hull) && rod.ParentInventory == null,
+                    "The worker did not learn about the new fire remotely.");
+                Until(() => NativeFireSelected(worker), 8, "The new fire did not interrupt the crate trip.");
+                Until(() => fire.Removed, 25, "The second fire did not go out.");
+            }
+            Until(() => rod.ParentInventory == crate.OwnInventory && crate.HasTag(Shielding), 35,
+                "Cleanup did not shield the rod after firefighting.");
+        }
+        finally { if (!fire.Removed) { fire.Remove(); } }
+    }
+
+    private void ReportTreatmentPriority()
+    {
+        RemoveDecontaminationSupplies();
+        var hull = GetSubmarineRoom();
+        var player = SpawnCharacter("captain", 100, player: true, compartment: hull);
+        var worker = SpawnCharacter("engineer", -100, compartment: hull);
+        EquipProtection(worker);
+        var sprayer = SpawnItem(SprayerId, -100, hull);
+        var tank = SpawnItem(DeconsolId, -100, hull);
+        Check(sprayer.OwnInventory.TryPutItem(tank, worker) && worker.Inventory.TryPutItem(sprayer, worker, Hands),
+            "Could not equip the loaded sprayer.");
+        var manager = ((HumanAIController)worker.AIController).ObjectiveManager;
+        GivePlayerWaitOrder(worker, player);
+        Contaminate(player, 18);
+        ReportRadiation(player, hull);
+        Advance(3);
+        Check(manager.CurrentObjective == manager.CurrentOrder && TreatmentOf(worker) == null,
+            "Low contamination interrupted the wait order.");
+        Contaminate(player, 100);
+        ReportRadiation(player, hull);
+        Until(() => TreatmentOf(worker) != null, 5, "Severe contamination did not interrupt the order.");
+        Check(manager.CurrentObjective.Priority == 79 && manager.CurrentOrder != null, "Wrong treatment cap or lost order.");
+    }
+
     private void OutpostRadiationAlerts()
     {
         var carrier = SpawnCharacter("assistant", -135, player: true);
@@ -137,8 +248,7 @@ internal sealed partial class OutpostScenarios
         merchant.CampaignInteractionType = CampaignMode.InteractionType.Store;
         var counter = CarryCounter(carrier);
         Contaminate(first, 18);
-        Advance(1.5f);
-        Check(!Knows(merchant, first), "Weak background radiation caused a new alarm.");
+        Until(() => Knows(merchant, first), 4, "A fresh Low pulse did not alert the remote merchant.");
         Contaminate(first, 45);
         Contaminate(second, 45);
         Until(() => Knows(merchant, first), 3, "The distant merchant did not receive the first alarm.");

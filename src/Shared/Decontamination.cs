@@ -190,7 +190,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
             return null;
         }
         var field = planner.For(npc);
-        bool NeedsGear(Item item) => field.NeedsProtection(item, ResponseTaskKind.Treatment);
+        bool NeedsGear(Item item) => field.NeedsProtection(item, ResponseObjectives.TreatmentPriority(target));
         var supplies = Item.ItemList.Where(item => (IsChargedTank(item) || (shower ?
                  item.Prefab.Identifier == ShowerId : item.Prefab.Identifier == SprayerId)) && !IsReserved(item, current) &&
             tasks.CanPlan(item, npc)).ToArray();
@@ -249,7 +249,7 @@ internal sealed partial class Decontamination(IndirectRadiationResponse radiatio
     private Item? FindRefill(Treatment job) => Item.ItemList
         .Where(item => IsChargedTank(item) && IsLooseTank(item) && !IsReserved(item, job) &&
             tasks.CanPlan(item, job.Worker) && Room(AccessPoint(item)) is { } room && ThreatAvoidance.IsSafeFor(job.Worker, room))
-        .OrderBy(item => planner.For(job.Worker).NeedsProtection(item, ResponseTaskKind.Treatment))
+        .OrderBy(item => planner.For(job.Worker).NeedsProtection(item, ResponseObjectives.TreatmentPriority(job.Target)))
         .ThenBy(item => Vector2.DistanceSquared(AccessPoint(item).WorldPosition, job.Worker.WorldPosition))
         .ThenBy(item => item.ID).FirstOrDefault();
 

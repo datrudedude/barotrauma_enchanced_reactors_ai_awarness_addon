@@ -85,16 +85,8 @@ internal sealed class DebugSnapshot
 
         // RadiationThreats.Rods also performs housekeeping. Never force a gameplay sample here.
         var rods = Item.ItemList.Where(ExposedRod.IsExposed).ToDictionary(item => item, ExposedRod.Capture);
-        var sources = RadiationSources.Capture(rods, recordLeaks: false).GroupBy(source => new ThreatKey(
-            source.IsRod ? RadiationThreatKind.ExposedRod : RadiationThreatKind.GeigerDetected, source.Entity))
+        var sources = RadiationSources.Capture(rods, recordLeaks: false).GroupBy(source => source.Key)
             .ToDictionary(group => group.Key, group => group.Max(source => source.Range));
-        foreach (var npc in Character.CharacterList)
-        {
-            if (!npc.Removed && !npc.IsDead && RadiationSources.Contamination(npc) >= RadiationSources.AlertDose)
-            {
-                sources[new(RadiationThreatKind.GeigerDetected, npc)] = RadiationSources.ContaminatedCharacterRange;
-            }
-        }
         var detected = radiation.DebugThreats.ToDictionary(t => t.Key);
         var markers = new List<Marker>();
         foreach (var key in sources.Keys.Union(detected.Keys).Union(trace.Cleared.Keys))

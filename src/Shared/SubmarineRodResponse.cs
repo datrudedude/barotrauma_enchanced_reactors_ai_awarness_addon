@@ -50,7 +50,7 @@ internal sealed class SubmarineRodResponse(RadiationThreats threats,
             }
             if (task.Abandon || !CanRespond(npc) || !ResponseEligibility.CanWork(npc) || npc.BothHandsDisabled ||
                 npc.CurrentHull?.Submarine != task.Submarine ||
-                !job.IsClosingCrate && ((rod.ParentInventory != null && rod.GetRootInventoryOwner() != npc) ||
+                !job.IsClosingCrate && job.PendingUnload is not { Valid: true } && ((rod.ParentInventory != null && rod.GetRootInventoryOwner() != npc) ||
                     !hazards.Any(source => source.Rod == rod && source.Room?.Submarine == task.Submarine)))
             {
                 task.DebugReason = task.Abandon ? "objective abandoned" : npc.BothHandsDisabled ? "hands disabled" :

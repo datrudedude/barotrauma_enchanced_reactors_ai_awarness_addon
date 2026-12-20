@@ -89,8 +89,8 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
             return Near(RoomOf(access), access.WorldPosition);
         }
 
-        internal bool NeedsProtection(Entity target, ResponseTaskKind kind) =>
-            Known.Length > 0 && Target(target).Priority(RiskFactor) > ResponseObjectives.Priority(kind);
+        internal bool NeedsProtection(Entity target, float priority) =>
+            Known.Length > 0 && Target(target).Priority(RiskFactor) > priority;
 
         internal double Penalty(WayPoint first, WayPoint second)
         {
@@ -142,6 +142,23 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
 
     internal bool Knows(Character npc, Item rod, Hull room) => knowledge.KnowsRodAt(npc, rod, room);
 
+    internal bool CanExtract(Character npc, Item rod, bool tongs)
+    {
+        var field = For(npc);
+        double background = field.Current().Level;
+        double carried = RadiationSourceProfile.Rod(rod).Intensity * (tongs ? 1 - TongsProtection : 1);
+        double risk = Risk(npc, null);
+        float avoid = new Danger(background + carried, null).Priority(risk);
+        bool allowed = avoid <= ResponseObjectives.CleanupPriority;
+        if (Diagnostics.Detailed)
+        {
+            try { DebugTelemetry.Current?.Record("reactor.forecast", npc, rod,
+                new { background, carried, tongs, risk, avoid, allowed }, true, "Calculated", response: ResponseTaskKind.RodCleanup); }
+            catch (Exception error) { Diagnostics.Fault(error); }
+        }
+        return allowed;
+    }
+
     internal float AvoidancePriority(Character npc, Hull? room, Entity? source)
     {
         var field = For(npc);
@@ -177,6 +194,18 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
     internal sealed record RefugePlan(Hull Start, Hull Destination, WayPoint? Anchor, double Level, double Initial)
     {
         internal bool Hold => Anchor == null;
+        internal RefugeSearch? Search { get; init; }
+    }
+
+    internal sealed class RefugeSearch
+    {
+        public ushort? CurrentNode { get; init; }
+        public int Rooms { get; set; }
+        public int AllowedRooms { get; set; }
+        public int Indexed { get; set; }
+        public int Evaluated { get; set; }
+        public int Insufficient { get; set; }
+        public object? StartIndex { get; set; }
     }
 
     private readonly Dictionary<(Character Npc, WayPoint Node), double> failed = new();
@@ -210,9 +239,12 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
         WayPoint? best = null;
         double bestLevel = 0;
         float closest = float.PositiveInfinity;
+        var search = Diagnostics.Detailed ? new RefugeSearch { CurrentNode = current.Node?.ID } : null;
         foreach (var room in rooms)
         {
+            if (search != null) { search.Rooms++; }
             if (!canEnter(room)) { continue; }
+            if (search != null) { search.AllowedRooms++; }
             if (room == start)
             {
                 stay = true;
@@ -220,12 +252,18 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
             }
             foreach (var node in Nodes.In(room))
             {
+                if (search != null) { search.Indexed++; }
                 if (node == current.Node || !ThreatAvoidance.IsRefugePoint(node) ||
                     node.CurrentHull != room || Rejected(npc, node)) { continue; }
                 float distance = Vector2.DistanceSquared(npc.WorldPosition, node.WorldPosition);
                 if (distance > closest || distance == closest && node.ID >= best?.ID) { continue; }
                 var value = field.At(node);
-                if (value.Priority(field.RiskFactor) > Safe && value.Level > current.Level * (1 - Improvement)) { continue; }
+                if (search != null) { search.Evaluated++; }
+                if (value.Priority(field.RiskFactor) > Safe && value.Level > current.Level * (1 - Improvement))
+                {
+                    if (search != null) { search.Insufficient++; }
+                    continue;
+                }
                 best = node;
                 closest = distance;
                 bestLevel = value.Level;
@@ -233,9 +271,14 @@ internal sealed class RadiationRoutePlanner(IndirectRadiationResponse knowledge)
         }
         if (stay && (best == null || current.Priority(field.RiskFactor) <= Safe))
         {
-            return new(start, start, null, current.Level, current.Level);
+            if (search != null && current.Node == null && Diagnostics.Level == LogLevel.Diagnostic)
+            {
+                try { search.StartIndex = Nodes.InspectIndex(start); }
+                catch (Exception error) { Diagnostics.Fault(error); }
+            }
+            return new(start, start, null, current.Level, current.Level) { Search = search };
         }
-        return best == null ? null : new(start, best.CurrentHull, best, bestLevel, current.Level);
+        return best == null ? null : new(start, best.CurrentHull, best, bestLevel, current.Level) { Search = search };
     }
 
     internal static Hull? RoomOf(ISpatialEntity target) => target switch
